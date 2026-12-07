@@ -9,7 +9,7 @@
 | Compilador C e linker | GCC 13.3.0 e GNU ld 2.42. Um programa C mínimo foi compilado, linkado e executado com retorno 0. |
 | Rust | rustup 1.29.3, Rust e Cargo 1.100.1, rustfmt 1.11.0-stable e Clippy 0.1.100 em `x86_64-unknown-linux-gnu`. A instalação estável existente foi usada para as verificações locais. |
 | cargo-deny | 0.19.0. O responsável executou o verificador no seu terminal com aprovação dos quatro checks, incluindo advisories da base RustSec. O terminal da sessão assistida havia falhado ao resolver `github.com`. |
-| Plataformas da CI proposta | Ubuntu 24.04 x64, Windows Server 2022 x64, macOS 15 arm64 e Intel. Execuções pendentes. |
+| Plataformas da CI proposta | Ubuntu 24.04 x64, Windows Server 2022 x64, macOS 26 arm64 e macOS 15 Intel. A execução no runner macOS 26 arm64 está pendente. |
 
 A verificação do pin usou um diretório temporário de rustup com a instalação existente de 1.100.1, sem alterar a instalação do usuário. Para preparar a instalação usual pelo rustup, siga o [README](../../README.md). Os componentes de CI e a homologação das demais plataformas aguardam validação.
 
