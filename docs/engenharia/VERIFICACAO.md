@@ -44,6 +44,10 @@ O verificador foi executado com Cargo/Rust 1.100.1, selecionado pelo pin do proj
 | CI para PR e main | Pendente de repositório privado autorizado e execução. Todos os runners são propostas de execução. |
 | Homologação de editor, SO e desempenho | Pendente dos incrementos correspondentes e dos ambientes reais. Consulte a matriz e roteiro manual em [AMBIENTE.md](AMBIENTE.md). |
 
+## Verificação no terminal do responsável
+
+O responsável relatou a saída de `RUSTUP_TOOLCHAIN=stable sh scripts/verify.sh` após `805958e`. Formatação, compilação, Clippy e os três testes passaram. O cargo-deny retornou `advisories ok, bans ok, licenses ok, sources ok`. Os quatro avisos `license-not-encountered` indicam licenças permitidas ainda não usadas pelo workspace sem dependências externas.
+
 ## Checklist do roteiro, seção 10
 
 | Item | Estado e evidência |
@@ -56,7 +60,7 @@ O verificador foi executado com Cargo/Rust 1.100.1, selecionado pelo pin do proj
 | Workspace compilado, toolchain fixa e lockfile real | OK. Rust 1.100.1, build aprovada e lockfile gerado pelo Cargo. |
 | Teste significativo e Red/Green demonstrados | OK. E0432 no Red e três testes passando no Green. |
 | Verificador único falha em situação inválida | OK. Retornos 127 e 42 demonstrados localmente. |
-| Gates locais aprovados | Parcial. Formatação, compilação, Clippy e testes passaram. Licenças, origens e dependências proibidas passaram. O gate integral de cargo-deny aguarda a consulta à base RustSec. |
+| Gates locais aprovados | OK. Os cinco gates passaram, conforme a saída enviada pelo responsável. |
 | Git, arquivos relevantes, ignore, histórico e conferência de dados | OK para o escopo local. Main local criada, ignore exercitado, árvore revisada e commit inicial registrado. |
 | Modelos de tarefa, defeito, PR e ADR | OK. Modelos em `.github` e `docs/adr`. |
 | CI versionada e coerente com verificação local | OK na árvore local. O workflow versionado usa o verificador comum. Execução remota pendente. |

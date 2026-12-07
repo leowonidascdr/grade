@@ -5,7 +5,7 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 ## ENG-001 — Fundação
 
 - Tipo — engenharia. Prioridade — marco 0.
-- Estado — Em desenvolvimento. Quatro gates Rust aprovados, além dos checks de licenças, origens e dependências proibidas. Advisories, CI remota e revisão pendentes.
+- Estado — Verificação/aceite. Cinco gates locais aprovados conforme saída do terminal do responsável. CI remota, proteção de main e revisão pendentes.
 - Vínculos — roteiro §§2–11, diretrizes §§7–9 e §13, LIS-01 (quantidade positiva), [ADR-0001 proposta](../adr/0001-ambiente-de-verificacao.md).
 - Escopo — referências fiéis, Git, documentação operacional, Cargo Workspace, regra mínima com teste, verificação local e CI.
 - Fora do escopo — interface, importação, banco, licenciamento, conectores, empacotamento e decisões D01–D10.
