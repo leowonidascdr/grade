@@ -12,10 +12,10 @@ Sessão local de 7 de dezembro de 2026 em Linux Mint 22.3 x86_64. Consulte [ambi
 | Configuração | TOML e YAML analisados localmente. Conferidos matriz, gatilhos, permissão de leitura, SHA do checkout, componentes da toolchain e uso do mesmo verificador na CI. O Cargo resolveu o workspace com o lockfile. A execução da CI está pendente. |
 | Links locais | 58 destinos de links em Markdown resolvidos no workspace. |
 | Sintaxe do verificador | `sh -n scripts/verify.sh` retornou 0. |
-| Falta de ferramenta | Na primeira sessão, o verificador retornou 127 com Cargo ausente. Na retomada, retornou 101 no quinto gate porque o cargo-deny está ausente. |
+| Falta de ferramenta | Na primeira sessão, o verificador retornou 127 com Cargo ausente. Na retomada, retornou 101 no quinto gate por ausência do cargo-deny. Após a instalação de 0.19.0, os quatro primeiros gates voltaram a passar, e o verificador retornou 1 ao tentar buscar a base RustSec. |
 | Propagação de falha | Em diretório temporário e com `PATH` isolado para a prova, um substituto de Cargo retornou 0 para `fmt` e 42 para `check`. O verificador retornou 42 e nenhum gate seguinte foi invocado. O substituto serviu exclusivamente para testar a orquestração do shell. |
 | Lockfile | `cargo generate-lockfile --offline` gerou o lockfile com Cargo 1.100.1. `cargo metadata --offline --locked --format-version 1 --no-deps` e `cargo build --workspace --locked` passaram. |
-| Git | `git status --short --branch` confirma `main` sem commits. `git remote -v` sem entradas. `git var GIT_AUTHOR_IDENT` falha por identidade ausente. `git check-ignore` confirmou exclusão de saídas, banco, credenciais e ambiente de teste, e inclusão potencial de Cargo.lock, manifesto e testes. Os 32 arquivos da fundação, incluindo o lockfile, estão no índice. `git diff --cached --check` e `git diff --exit-code` retornaram 0. |
+| Git | A identidade Git configurada pelo responsável foi confirmada com `git var GIT_AUTHOR_IDENT` e `git var GIT_COMMITTER_IDENT`. O commit inicial em `main` é `b84b499`. `git remote -v` não apresentou entradas. `git check-ignore` confirmou exclusão de saídas, banco, credenciais e ambiente de teste, e inclusão potencial de Cargo.lock, manifesto e testes. Os 32 arquivos da fundação, incluindo o lockfile, estão no índice. `git diff --cached --check` e `git diff --exit-code` retornaram 0. |
 
 ## Rastrear e reproduzir o teste de LIS-01
 
@@ -39,7 +39,8 @@ O verificador foi executado com Cargo/Rust 1.100.1, selecionado pelo pin do proj
 | `cargo check --workspace --all-targets --locked` | Passou. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Passou com warnings tratados como erros. |
 | `cargo test --workspace --locked` | Passou. 3 testes de comportamento, 0 falhas. |
-| `cargo deny check` | Bloqueado. Cargo retornou 101 por subcomando ausente. A tentativa de `cargo +stable install cargo-deny --version 0.19.0 --locked`, em diretório temporário, falhou ao resolver `index.crates.io`. A base RustSec ainda precisa ser consultada. |
+| `cargo deny check` | Bloqueado na busca da base RustSec. Com cargo-deny 0.19.0, o verificador retornou 1 ao tentar acessar `https://github.com/RustSec/advisory-db`. O diagnóstico com curl confirmou falha de resolução de `github.com`. |
+| `cargo deny check bans licenses sources` | Passou isoladamente, com quatro avisos de licenças permitidas ainda não usadas. O workspace mínimo só contém o crate privado e não depende de crates externos. |
 | CI para PR e main | Pendente de repositório privado autorizado e execução. Todos os runners são propostas de execução. |
 | Homologação de editor, SO e desempenho | Pendente dos incrementos correspondentes e dos ambientes reais. Consulte a matriz e roteiro manual em [AMBIENTE.md](AMBIENTE.md). |
 
@@ -55,10 +56,10 @@ O verificador foi executado com Cargo/Rust 1.100.1, selecionado pelo pin do proj
 | Workspace compilado, toolchain fixa e lockfile real | OK. Rust 1.100.1, build aprovada e lockfile gerado pelo Cargo. |
 | Teste significativo e Red/Green demonstrados | OK. E0432 no Red e três testes passando no Green. |
 | Verificador único falha em situação inválida | OK. Retornos 127 e 42 demonstrados localmente. |
-| Gates locais aprovados | Parcial. Formatação, compilação, Clippy e testes passaram. Gate cargo-deny bloqueado. |
-| Git, arquivos relevantes, ignore, histórico e conferência de dados | Parcial. Main local criada, ignore exercitado e árvore revisada. Commit pendente de identidade local. |
+| Gates locais aprovados | Parcial. Formatação, compilação, Clippy e testes passaram. Licenças, origens e dependências proibidas passaram. O gate integral de cargo-deny aguarda a consulta à base RustSec. |
+| Git, arquivos relevantes, ignore, histórico e conferência de dados | OK para o escopo local. Main local criada, ignore exercitado, árvore revisada e commit inicial registrado. |
 | Modelos de tarefa, defeito, PR e ADR | OK. Modelos em `.github` e `docs/adr`. |
-| CI versionada e coerente com verificação local | Parcial. Workflow usa o verificador comum e aguarda histórico e CI real. |
+| CI versionada e coerente com verificação local | OK na árvore local. O workflow versionado usa o verificador comum. Execução remota pendente. |
 | Privacidade do remoto, CI executada e proteção de main | Bloqueado. Provedor, destino privado, autorização e disponibilidade de acesso pendentes. |
 | Ambientes, plataformas e verificações não cobertos identificados | OK. [AMBIENTE.md](AMBIENTE.md) e tabela de gates. |
 | Nenhuma D01–D10 fechada | OK. Pendências preservadas e referenciadas em [ESTADO.md](ESTADO.md). |
