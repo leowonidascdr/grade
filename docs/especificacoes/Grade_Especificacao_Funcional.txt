@@ -1,0 +1,733 @@
+Grade — Especificação funcional de interação
+
+Versão de revisão 1.0   /   7 de dezembro de 2026
+
+O designer transforma uma lista de produção em peças personalizadas por vestimenta, tamanho e registro. O automatizador administra os dados e as regras. Um editor vetorial, comandado por um plugin, executa a geometria e devolve resultados verificáveis.
+
+Como revisar e aplicar uma regra
+
+Cada função tem um identificador estável, uma condição de entrada, a ação do usuário, o efeito observável e o tratamento de exceções. Edite a ficha pelo identificador, procure suas referências e ajuste o cenário de aceite correspondente. Para dividir uma regra, mantenha o identificador original e acrescente outro para o novo comportamento.
+
+Para derivar a interface, ofereça somente ações permitidas pelo estado atual. Mostre o motivo de um bloqueio e o caminho de correção. Seleção, confirmação, cancelamento e persistência são eventos distintos quando a ficha assim determinar. A especificação prescreve o comportamento e deixa a apresentação a cargo da equipe.
+
+Como interpretar o estado de cada função
+
+Local.  Comportamento executável no protótipo. Os dados persistem no navegador que mantém o projeto.
+
+Demonstração.  A tela permite explorar exemplos, configurar campos ou simular transições. O efeito de produção indicado como real depende da integração.
+
+Previsto.  Contrato do produto derivado do anexo e das decisões registradas. Uma ficha com dois estados explicita onde termina o comportamento atual.
+
+Em aberto.  Decisão técnica ou de negócio que exige revisão humana. Os itens D01–D10 no final delimitam escolhas que a implementação não deve resolver por suposição.
+
+Base desta revisão
+
+Protótipo Grade, versão 16, revisão de origem 3914763. Documento de referência: Contexto consolidado para retomada do projeto, versão 1.0, de 13/11/2026, seções 0–22. Decisões posteriores desta conversa definem o fluxo a partir da lista, o catálogo único, as variações explícitas e a busca hierárquica.
+
+Guia de consulta
+
+Use o navegador de títulos do editor de texto para chegar a uma função. Os identificadores abaixo permanecem válidos se a paginação mudar.
+
+01 Projetos e entrada no trabalho  PRJ-01 a PRJ-04
+
+02 Catálogo compartilhado e seleção  CAT-01 a CAT-04
+
+03 Edição, movimentação e exclusão do catálogo  CAT-05 a CAT-08
+
+04 Entrada de planilhas  IMP-01 a IMP-04
+
+05 Registros, vestimentas e variações do projeto  LIS-01 a LIS-04
+
+06 Grupos, tamanhos e inferência  TAM-01 a TAM-04
+
+07 Medidas e proporções  MED-01 a MED-04
+
+08 Biblioteca, peças e vínculos  MOD-01 a MOD-04
+
+09 Origem geométrica e operação por peça  GEO-01 a GEO-04
+
+10 Cobertura e recorte  COB-01 a COB-04
+
+11 Áreas inteligentes e referências  ARE-01 a ARE-04
+
+12 Objetos, texto e personalização  ELE-01 a ELE-04
+
+13 Sessão de editor, capacidades e preferências  PLG-01 a PLG-04
+
+14 Prévia, pré-voo e aprovação  VAL-01 a VAL-04
+
+15 Saída, lotes e execução  SAI-01 a LOT-04
+
+16 Interrupção, recuperação e resultados  REC-01 a REC-04
+
+Verificação e decisões
+
+Após as fichas: cenários de aceite para catálogo, lista e medidas e para as operações A–O do anexo. Em seguida: decisões em aberto e fases propostas. Antes das fichas: escopos de dados e estados de interação.
+
+Dados, escopos e estados
+
+Catálogo compartilhado.  Seção possui identidade e pai opcional. Vestimenta pertence a uma seção. Grupo pertence a uma vestimenta. Tamanho pertence a um grupo e reúne rótulo, medidas e percentuais por dimensão. Seção organiza a navegação. Grupo determina as opções de tamanho para produção.
+
+Projeto.  Reúne nome, cliente, descrição, preferência de editor, vestimentas incluídas, variações por vestimenta, peças, lista e configurações. Incluir uma vestimenta cria uma associação com o catálogo. Retirar a associação não exclui a definição global.
+
+Peça, molde, modelo.  Peça é um componente físico, como uma manga. Molde é sua geometria de produção para um tamanho. Modelo é uma configuração reutilizável e revisável, que pode incluir várias peças. Variação é uma escolha de produção por registro, cadastrada para aquela vestimenta do projeto.
+
+Registro, unidade, lote, saída.  Registro descreve uma demanda. Quantidade 3 significa três unidades. Cada unidade recebe as peças previstas pelo modelo. Lote é o conjunto temporário usado para execução. O perfil de saída determina o agrupamento dos arquivos. Não inferir número de arquivos a partir do número de linhas.
+
+Área, âncora e vínculo.  Área delimita uma região utilizável na peça. Âncora estabelece uma referência para posição. Vínculo identifica o objeto real do editor. Nome funcional igual em dois modelos não garante que ambos usam o mesmo objeto.
+
+Transições que atravessam várias funções
+
+Preparação.  Rascunho do projeto → estrutura escolhida → lista em edição → tamanhos identificados → peças e regras → prévia → pré-voo → autorização. O usuário pode retornar para corrigir o dado que originou uma pendência.
+
+Operação transacional.  Editar catálogo → rascunho → salvar aplica, cancelar descarta. Editar linha ou medida local → atualizar valor válido e recomputar dependências. Excluir definitivamente → verificar impedimentos → explicitar efeito → confirmar ou conservar.
+
+Execução real.  Unidade pendente → em andamento → saída provisória → exportada e validada → conclusão registrada. Falha exige registro próprio. Pedido de pausa ou cancelamento tem efeito em ponto seguro. Detalhes em LOT-02 e REC-01–03.
+
+01 Projetos e entrada no trabalho
+
+PRJ-01   Abrir, localizar e renomear projeto   [Local]
+
+Entrada e ação.  Com o espaço de projetos aberto, digitar parte do nome ou escolher um projeto salvo. No projeto ativo, solicitar Renomear, alterar o nome e salvar.
+
+Efeito.  A busca por nome restringe os resultados. Abrir restaura a lista e o contexto do projeto escolhido. Ao salvar um nome válido, o projeto mantém sua identidade, seus registros e suas configurações.
+
+Condições e desvios.  Busca sem correspondência permite alterar ou limpar o termo. Nome vazio impede salvar. O filtro por estado exibido no protótipo ainda não filtra efetivamente os projetos.
+
+PRJ-02   Definir a estrutura inicial   [Local]
+
+Entrada e ação.  Acionar Novo projeto. Informar nome obrigatório, cliente ou referência, descrição e editor opcionais. Percorrer seções do catálogo e selecionar zero, uma ou mais vestimentas.
+
+Efeito.  Entrar em uma seção revela seus filhos diretos. Voltar retorna ao nível anterior. Selecionar uma vestimenta alterna sua inclusão no rascunho. Apontar para um item já selecionado revela a ação de remoção direta. Acioná-la tira apenas aquele item do rascunho.
+
+Condições e desvios.  Criar sem nome mantém o rascunho para correção. Com nome válido, cria o projeto e abre a etapa de lista. Escolher editor aqui registra preferência, sem abrir sessão de automação.
+
+PRJ-03   Iniciar pela lista e liberar o contexto técnico   [Local]
+
+Entrada e ação.  Após criar o projeto, escolher importar arquivo ou preencher registros manualmente. Sem registros com tamanho informado, tentar abrir uma etapa técnica dependente da lista.
+
+Efeito.  O acesso dependente retorna à entrada da lista. Projetos, catálogo, configuração de tamanhos, revisão de registros, importação, mapeamento e diagnóstico podem ser acessados para preparar os dados.
+
+Condições e desvios.  No protótipo, um rótulo de tamanho preenchido já libera a navegação técnica. Isso não valida a linha nem libera produção. A validação de grupo, tamanho, quantidade e vínculo ocorre em regras próprias.
+
+PRJ-04   Consultar resumo e navegar por pendências   [Local]
+
+Entrada e ação.  Abrir o resumo do projeto ou selecionar uma etapa no mapa de telas.
+
+Efeito.  O resumo conta registros e unidades, lista tamanhos identificados e oferece acesso à origem de cada pendência. O mapa abre a função solicitada respeitando a condição de entrada de PRJ-03.
+
+Condições e desvios.  Apenas navegar não resolve pendências. Após correção na origem, o resumo deve refletir os dados atuais. Aprovação de produção segue VAL-02.
+
+02 Catálogo compartilhado e seleção
+
+CAT-01   Consultar a mesma árvore em todos os seletores   [Local]
+
+Entrada e ação.  Na estrutura inicial, na inclusão de vestimenta pela lista ou em Tamanhos e grupos, consultar o catálogo.
+
+Efeito.  As três entradas leem as mesmas seções e vestimentas. Na lista, o usuário pode ampliar o projeto para outras seções do catálogo. Uma vestimenta já incluída permanece identificável e não pode ser adicionada duas vezes.
+
+Condições e desvios.  Exemplo inicial: Esportiva contém Parte Superior e Parte Inferior. Camisa esportiva, Regata e Top pertencem à superior. Calção, Saia esportiva e calções de futebol, futsal, basquete e vôlei pertencem à inferior. Outras peças e Outras vestimentas também podem existir.
+
+CAT-02   Navegar por nível no gerenciamento   [Local]
+
+Entrada e ação.  Abrir Catálogo de vestimentas, entrar numa seção, voltar um nível ou escolher um ancestral no caminho percorrido.
+
+Efeito.  Cada nível oferece apenas seus filhos imediatos para navegação e cadastro. O caminho identifica o contexto. A ação de edição de cada item é independente da ação de entrar nele.
+
+Condições e desvios.  Em seção vazia, oferecer criação no contexto atual. Disponibilizar uma única ação de cada tipo de criação naquele nível. O retorno hierárquico desfaz um nível por vez.
+
+CAT-03   Buscar vestimenta e conservar o contexto   [Local]
+
+Entrada e ação.  Em Tamanhos e grupos, abrir Vestimenta e digitar partes do nome, da seção ou de seus ancestrais, inclusive em ordem diferente.
+
+Efeito.  Atualizar a cada entrada, ignorando diferenças de caixa e acento. Exibir uma única ocorrência de cada seção por identidade e ramo. Agrupar todos os filhos correspondentes dentro dela. Manter os ancestrais mesmo para um resultado único.
+
+Condições e desvios.  Setas percorrem vestimentas na ordem apresentada. Enter escolhe a ativa, Escape fecha e restaura a seleção anterior. Sem resultado, permitir alterar a consulta. Escolher uma vestimenta atualiza seus grupos e o tamanho em edição.
+
+CAT-04   Criar seção ou vestimenta no contexto   [Local]
+
+Entrada e ação.  No nível desejado, iniciar Nova seção ou Nova vestimenta. Informar nome e destino. Na abertura a partir de outro fluxo, conservar o projeto ou a lista que deu origem à ação.
+
+Efeito.  Uma seção pode ficar na raiz ou sob outra seção. Uma vestimenta exige seção pai. Confirmar cria o item e o torna disponível no catálogo compartilhado. Uma vestimenta nova recebe o grupo Padrão com PP, P, M, G e GG.
+
+Condições e desvios.  Recusar nome vazio e duplicata do mesmo tipo no mesmo pai. No novo projeto, o cadastro contextual inclui a vestimenta no rascunho. Na lista, ela volta selecionada para confirmar Adicionar ao projeto. Cancelar descarta a criação.
+
+03 Edição, movimentação e exclusão do catálogo
+
+CAT-05   Editar propriedades e escolher representação   [Local]
+
+Entrada e ação.  Solicitar a edição de seção ou vestimenta. Alterar nome, escolher ícone na biblioteca livre Lucide ou enviar imagem PNG, JPEG ou WebP de até 400 KB.
+
+Efeito.  A escolha substitui a representação no rascunho. O usuário pode pesquisar ícones, ampliar os resultados e voltar à edição. Os seletores que representam o item usam a identificação salva.
+
+Condições e desvios.  Rejeitar tipo ou tamanho de imagem inválido. Remover imagem durante a edição afeta o rascunho. Salvar alterações confirma o conjunto. Cancelar ou fechar a edição conserva a versão anterior.
+
+CAT-06   Alterar a seção pai sem quebrar a árvore   [Local]
+
+Entrada e ação.  Na edição, consultar a hierarquia de destinos. Escolher o pai diretamente, pelo teclado ou arrastando o item sobre o destino.
+
+Efeito.  A seleção ou a soltura atualiza apenas o destino proposto. Salvar alterações move o item mantendo sua identidade. Os descendentes acompanham uma seção movida e o novo caminho aparece na busca.
+
+Condições e desvios.  Impedir mover uma seção para si mesma ou para qualquer descendente e escolher a raiz para uma vestimenta. Impedir colisão de nome no novo pai. Cancelar mantém a hierarquia original.
+
+CAT-07   Excluir definitivamente seção ou vestimenta   [Local]
+
+Entrada e ação.  Na edição de um item existente, solicitar remoção. Identificar a operação como destrutiva e distinta de cancelar ou salvar. Verificar referências antes de pedir confirmação.
+
+Efeito.  Se permitido, perguntar se o usuário quer remover a seção ou vestimenta, informar o alcance e a irreversibilidade. Somente “Sim, tenho certeza” efetiva a exclusão. Para vestimenta, remover também seus grupos e tamanhos.
+
+Condições e desvios.  Impedir exclusão de seção com filhos, da última vestimenta ou de vestimenta em uso em projeto. Cancelar a confirmação retorna à edição. A retirada de uma vestimenta de um projeto é outra operação, definida em LIS-03.
+
+CAT-08   Revisar cadastros anteriores   [Local]
+
+Entrada e ação.  Ao abrir dados legados em que um grupo ainda não pertence a uma vestimenta identificada, selecionar a referência de revisão.
+
+Efeito.  O protótipo preserva o grupo e suas medidas sob “Sem vestimenta (revisar)”. O usuário pode movê-lo para a vestimenta correta. Ao resolver o último grupo, a referência de revisão deixa de ser necessária.
+
+Condições e desvios.  Essa referência administrativa não é opção para montar uma nova vestimenta de projeto. Nomes de grupo em conflito no destino exigem correção antes da mudança.
+
+04 Entrada de planilhas
+
+IMP-01   Ler arquivo e selecionar aba   [Local]
+
+Entrada e ação.  Escolher um CSV ou XLSX. Em arquivo com mais de uma aba, inspecionar e selecionar a aba de trabalho.
+
+Efeito.  Usar inicialmente a primeira aba com cabeçalho e dados. Mostrar origem, amostra e quantidade de linhas antes de aplicar. O leitor de CSV aceita separadores comuns e campos entre aspas. A escolha de outra aba troca a amostra.
+
+Condições e desvios.  Arquivo incompatível, ilegível ou sem linhas utilizáveis gera mensagem e permite escolher outro. A leitura sozinha não substitui os registros existentes.
+
+IMP-02   Mapear e confirmar colunas   [Local]
+
+Entrada e ação.  Para cada coluna, revisar a sugestão de destino, corrigir ou ignorar. Destinos atuais: nome, número, vestimenta, grupo, tamanho, variação e quantidade.
+
+Efeito.  Exemplo: Jogador → Nome, Nº → Número, Tam. → Tamanho, Qtd. → Quantidade. Exigir uma coluna de tamanho. Cada destino, exceto Ignorar, só pode receber uma coluna. Manter a amostra para decidir.
+
+Condições e desvios.  Colunas extras podem ser ignoradas. Preservar zeros disponíveis no texto ou no formato numérico de Excel reconhecido. Um zero já perdido no arquivo de origem não pode ser inferido. Campos personalizados e mapeamentos por cliente pertencem a IMP-04.
+
+IMP-03   Adicionar ou substituir uma lista   [Local]
+
+Entrada e ação.  Com mapeamento válido, confirmar a importação. Se já houver registros, escolher entre acrescentar, substituir ou cancelar.
+
+Efeito.  Acrescentar preserva as linhas e incorpora as novas. Substituir troca os registros da lista pela importação. Cancelar mantém a lista anterior. Quantidade sem coluna recebe 1. Com coluna mapeada, valor vazio ou inválido exige revisão.
+
+Condições e desvios.  Vestimenta reconhecida na coluna pode passar a integrar o projeto. Um grupo só é reconhecido na vestimenta correta. Conservar textos não reconhecidos para associação explícita, inclusive variação. Após importar, recalcular tamanhos e abrir revisão.
+
+IMP-04   Reutilizar mapeamento e tratar ambiguidades   [Previsto]
+
+Entrada e ação.  Ao receber nova lista de um cliente, recuperar o mapeamento anterior quando existir e confrontá-lo com os cabeçalhos e a amostra atuais.
+
+Efeito.  Permitir corrigir antes de confirmar. Indicar registros duplicados suspeitos, conflito de modelo e campos opcionais ausentes. Resolver a ambiguidade com o usuário antes de aplicar uma associação que altere a produção.
+
+Condições e desvios.  Definir na revisão os campos extras configuráveis, a chave de duplicidade e a política para vestimentas homônimas em seções diferentes. O protótipo procura a primeira vestimenta pelo nome e não comprova desambiguação automática.
+
+05 Registros, vestimentas e variações do projeto
+
+LIS-01   Criar e editar linhas por vestimenta   [Local]
+
+Entrada e ação.  Criar a planilha manualmente ou abrir a existente. Em Registros, usar Adicionar linha no conjunto da vestimenta desejada. Informar nome, número, grupo, tamanho, variação opcional e quantidade.
+
+Efeito.  A nova linha herda a vestimenta do conjunto. Repetir a inclusão acrescenta outra linha ao mesmo conjunto. O comando de inclusão permanece após a última linha. Nome e número são opcionais. O número é texto. A quantidade deve ser inteira e positiva.
+
+Condições e desvios.  Grupo e tamanho vêm do cadastro. O grupo restringe os tamanhos. Trocar um grupo já associado exige rever o tamanho anterior. Remover uma linha requer confirmação e recalcula as contagens. Sem vestimenta, permitir incluí-la antes de preencher.
+
+LIS-02   Associar linhas importadas em conjunto   [Local]
+
+Entrada e ação.  Abrir registros sem vestimenta resolvida. Escolher um conjunto pelo valor de origem e indicar uma vestimenta já adicionada ao projeto.
+
+Efeito.  A confirmação associa todas as linhas daquele conjunto à vestimenta. Ao mudar uma associação incompatível, conservar dados de origem para revisão e limpar seleções inválidas de grupo, tamanho ou variação.
+
+Condições e desvios.  Não adivinhar um destino quando há várias alternativas. Sem vestimenta disponível, encaminhar à inclusão. Linhas pendentes continuam contabilizadas e não são consideradas prontas para produzir.
+
+LIS-03   Adicionar ou retirar vestimenta do projeto   [Local]
+
+Entrada e ação.  Junto à importação de arquivo, acionar Adicionar vestimenta, percorrer o catálogo e confirmar a escolha. O mesmo fluxo oferece cadastrar nova vestimenta.
+
+Efeito.  Adicionar cria um contexto de registros próprio. Retirar do projeto exige confirmar o efeito sobre as linhas. Os registros existentes permanecem para reorganização e o cadastro global permanece disponível.
+
+Condições e desvios.  Impedir adição repetida. Quando uma vestimenta está apenas fora do projeto, usar esta ação para incluí-la. CAT-07 é reservada à exclusão definitiva do catálogo.
+
+LIS-04   Manter variações por vestimenta no projeto   [Local]
+
+Entrada e ação.  Escolher a vestimenta do projeto e cadastrar uma variação de nome único, como Raglan. Para um registro, selecionar uma das variações dessa vestimenta ou deixar sem variação.
+
+Efeito.  A variação aplica-se à linha selecionada. Uma Regata pode existir como vestimenta no catálogo. Raglan não se torna automaticamente opção de Camisa esportiva. O cadastro explícito decide seu uso como variação.
+
+Condições e desvios.  Remover variação exige confirmação. Linhas que a usavam precisam de revisão. Variação importada sem equivalente permanece pendente. Uma variação de outro projeto ou vestimenta não satisfaz o vínculo.
+
+06 Grupos, tamanhos e inferência
+
+TAM-01   Definir os grupos da vestimenta   [Local]
+
+Entrada e ação.  Selecionar uma vestimenta em Tamanhos e grupos. Criar um grupo, dar nome e escolher se começa vazio ou com PP, P, M, G e GG. Renomear atua no grupo selecionado.
+
+Efeito.  O nome deve ser único dentro da vestimenta. Camisa esportiva vem com Goleiro, Jogador e Reserva. Calção vem com Infantil e Adulto. Quando a série padrão é usada, M inicia como referência, com medidas a preencher.
+
+Condições e desvios.  O grupo de tamanhos é independente da seção pai do catálogo. Um mesmo rótulo G pode ter medidas diferentes entre grupos. O sistema não atribui dimensões físicas a partir da letra.
+
+TAM-02   Mover ou remover grupo   [Local]
+
+Entrada e ação.  Selecionar o grupo e indicar outra vestimenta de destino, ou solicitar remoção e revisar o impacto apresentado.
+
+Efeito.  Mover conserva tamanhos, medições e referência do grupo. Bloquear nome já utilizado no destino. Remover, após confirmação, exclui o grupo, seus tamanhos e respectivas medidas.
+
+Condições e desvios.  Manter as linhas de produção. Se uma linha passa a referenciar um grupo ausente ou pertencente a outra vestimenta, sinalizar a necessidade de associação e invalidar a revisão anterior.
+
+TAM-03   Cadastrar, renomear e retirar tamanho   [Local]
+
+Entrada e ação.  No grupo desejado, acrescentar rótulo alfabético, infantil, numérico ou personalizado. Selecionar tamanho para editar suas medidas ou seu identificador.
+
+Efeito.  Rejeitar nome vazio ou repetido no grupo. Um rótulo novo fica disponível para seleção nas linhas daquele contexto. Ao renomear ou remover, conferir registros que guardavam o rótulo anterior.
+
+Condições e desvios.  Confirmar exclusão. A referência usada por proporções ativas não pode ser excluída antes de trocar a base. A remoção de tamanho não apaga registros.
+
+TAM-04   Inferir demanda a partir das linhas   [Local]
+
+Entrada e ação.  Criar, importar, corrigir ou excluir registros com tamanho informado.
+
+Efeito.  Agrupar por vestimenta, grupo e rótulo de tamanho. Somar separadamente o número de linhas e as quantidades. Mostrar os tamanhos pertinentes à vestimenta ativa em peças e graduação.
+
+Condições e desvios.  Um rótulo importado fora do grupo fica para revisão. Permitir cadastrar o tamanho no grupo correto ou corrigir a linha. Inferir demanda não implica inferir medidas, modelagem, grupo ou proporção.
+
+07 Medidas e proporções
+
+MED-01   Cadastrar dimensões do grupo   [Local]
+
+Entrada e ação.  Com um grupo selecionado, escolher Adicionar medida e nomear a dimensão, por exemplo manga ou cintura. Selecionar um tamanho para preencher.
+
+Efeito.  Largura e altura são dimensões iniciais. A nova dimensão passa a existir em todos os tamanhos daquele grupo. Cada tamanho conserva o seu próprio valor por dimensão.
+
+Condições e desvios.  Bloquear nome vazio ou repetido. Valor ausente permanece não informado. Distinguir medidas configuradas de medidas calculáveis.
+
+MED-02   Informar valor físico ou percentual   [Local]
+
+Entrada e ação.  Para a dimensão de um tamanho, escolher medida física em cm/mm ou proporção percentual da mesma dimensão no tamanho de referência.
+
+Efeito.  Medida final = medida física da referência × percentual ÷ 100. Exemplo: largura de M igual a 50 cm e largura de G igual a 110% de M resultam em 55 cm. Altura tem regra independente.
+
+Condições e desvios.  Exigir valor finito e positivo ou permitir limpar o campo. Percentual sem medida física de base fica “Aguardando base”. Impedir percentual na própria referência. Alterar unidade preserva o comprimento real.
+
+MED-03   Trocar tamanho de referência   [Local]
+
+Entrada e ação.  Selecionar outra base do grupo. Quando existem proporções ativas, revisar a referência anterior e a nova antes de confirmar.
+
+Efeito.  Confirmar reaponta os percentuais à nova base e invalida cálculos dependentes, prévia e conferência. Cancelar conserva a base. Um alvo com medidas percentuais ativas não pode ser promovido diretamente a referência.
+
+Condições e desvios.  Se a base for retirada ou se faltar alguma dimensão, não substituir o valor ausente por zero. Mostrar os tamanhos afetados para revisão.
+
+MED-04   Consultar medidas usadas na graduação   [Local]
+
+Entrada e ação.  Selecionar vestimenta e peça do projeto e consultar os tamanhos encontrados na planilha, seus grupos e dimensões.
+
+Efeito.  Exibir valor absoluto ou calculado com unidade e indicação proporcional. Permitir ir ao grupo que precisa de ajuste. Uma medida resolvida representa um dado de entrada para graduação.
+
+Condições e desvios.  Se o molde G requer mudanças de ombro, cava e altura, uma proporção de largura isolada não define a geometria. A construção segue GEO-03 e requer método validado.
+
+08 Biblioteca, peças e vínculos
+
+MOD-01   Aplicar ou versionar um modelo   [Demonstração + previsto]
+
+Entrada e ação.  Na biblioteca, localizar um modelo e escolher a revisão que será usada no projeto. Para reaproveitar um trabalho, salvar peças, tamanhos, vínculos, âncoras, zonas, regras e perfis como revisão.
+
+Efeito.  O protótipo aplica o modelo de exemplo ao rascunho. Criar modelo apresenta a função prevista. No produto, alterar um modelo cria uma revisão identificável e cada produção registra a revisão escolhida.
+
+Condições e desvios.  Projetos anteriores conservam a referência à revisão usada. Ao reutilizar com nova arte, revalidar vínculos e resolver objetos ausentes antes de gerar. Regras de migração do arquivo de projeto aguardam definição.
+
+MOD-02   Definir peças independentes por vestimenta   [Local]
+
+Entrada e ação.  Em Peças e tamanhos, escolher uma vestimenta do projeto. Cadastrar uma peça como Frente, Costas, Manga ou Cós. Selecioná-la para consultar a demanda e definir o modo.
+
+Efeito.  Nome único por vestimenta. Frente da Camisa e Frente do Calção podem coexistir com regras distintas. Apresentar os tamanhos da lista no contexto corrente, inclusive o grupo de origem.
+
+Condições e desvios.  Sem vestimenta, pedir inclusão antes da peça. Peça anterior sem associação pode ser atribuída explicitamente. Bloquear colisão com peça homônima no destino. Não replicar a configuração da outra vestimenta.
+
+MOD-03   Vincular fonte, molde, fundo e objetos   [Previsto]
+
+Entrada e ação.  Com sessão habilitada, selecionar o mestre, identificar página, camada, peça, tamanho e papel do objeto. Associar a seleção devolvida pelo editor e conferir identidade e dimensões.
+
+Efeito.  Conservar a associação por contexto e permitir consultá-la antes de produzir. Usar o fundo como arte a adaptar e o contorno como molde quando o modo exigir. O mestre serve de referência para cópias temporárias.
+
+Condições e desvios.  No protótipo, a lista de associações mostra vínculos pendentes e encaminha à conexão. Sem objeto, papel ou capacidade válidos, impedir a operação dependente.
+
+MOD-04   Resolver mudança no documento de origem   [Demonstração + previsto]
+
+Entrada e ação.  Ao reabrir ou atualizar uma fonte, comparar a referência anterior com o objeto encontrado. Identificar vínculos ausentes, alterados ou ambíguos e listar as dependências.
+
+Efeito.  Solicitar reassociação ou cancelamento. Quando confirmada, validar a nova referência e marcar áreas, prévias e pré-voo dependentes para revisão. Cancelar mantém a referência anterior como pendente se ela continua inválida.
+
+Condições e desvios.  Um objeto parecido não autoriza substituição automática. A tela atual ilustra um brasão desaparecido. A detecção e a identificação estável após edição dependem da integração.
+
+09 Origem geométrica e operação por peça
+
+GEO-01   Combinar origem e operação   [Local + previsto]
+
+Entrada e ação.  Selecionar a peça. Escolher uma origem: moldes prontos, tamanho base com graduação ou retângulo de impressão. Escolher independentemente a operação: somente personalizar, adaptar arte, ou adaptar e personalizar.
+
+Efeito.  Salvar as duas escolhas no contexto da peça. A origem determina o insumo geométrico. A operação determina as transformações e substituições a executar. Uma peça pode seguir um fluxo diferente de outra no mesmo projeto.
+
+Condições e desvios.  No protótipo, continuar encaminha à graduação, à cobertura ou à tipografia conforme a origem. A execução real deve considerar ambas as escolhas. Não exigir configuração avançada de zonas para uma adaptação global simples.
+
+GEO-02   Usar moldes prontos   [Previsto]
+
+Entrada e ação.  Para cada peça e tamanho demandados, associar o molde pronto. Para personalização, vincular apenas os objetos e campos variáveis necessários.
+
+Efeito.  Duplicar a composição em cópia temporária e aplicar nome, número e quantidade do registro. Preservar geometria e conteúdo sem regra de alteração. Reaproveitar preparação equivalente de peça, revisão e tamanho.
+
+Condições e desvios.  Se um tamanho demandado carecer de molde e não houver geração configurada, bloquear aquela produção e encaminhar à associação ou à mudança do modo.
+
+GEO-03   Gerar tamanho a partir de uma base   [Previsto]
+
+Entrada e ação.  Informar peça base, tamanho de origem, tamanhos de destino e método. Fornecer tabela validada ou medidas e incrementos por região. Escala geométrica simples requer escolha explícita.
+
+Efeito.  Calcular os parâmetros de cada destino, executar no editor só com capacidade compatível e pedir conferência da geometria obtida. Após aceitar o molde, aplicar o mesmo fluxo de personalização dos moldes prontos.
+
+Condições e desvios.  Medidas incompletas, algoritmo não validado ou capacidade ausente impedem o teste real. Escalar uniformemente não satisfaz uma regra de gradação regional. A tela atual permite consultar medidas, sem gerar moldes.
+
+GEO-04   Produzir retângulo de impressão   [Previsto]
+
+Entrada e ação.  Para peça sem contorno vetorial, fornecer dimensões físicas mínimas por peça e tamanho, orientação e sangria. Indicar se a saída será o retângulo integral ou um recorte quando houver contorno.
+
+Efeito.  Adaptar a arte até cobrir os limites horizontais e verticais. Manter as sobras no modo integral. Executar recorte apenas se solicitado e se o molde e a capacidade estiverem confirmados.
+
+Condições e desvios.  Área numérica maior não garante cobertura. Sem largura e altura reais ou geometria equivalente, pedir esses dados. Uma frente retangular pode coexistir com costas de molde pronto.
+
+10 Cobertura e recorte
+
+COB-01   Calcular escala com sangria   [Local]
+
+Entrada e ação.  Informar largura e altura positivas da arte (Wa, Ha) e do alvo (Wm, Hm), na mesma unidade. Informar sangrias esquerda, direita, superior e inferior, todas não negativas.
+
+Efeito.  Largura requerida W = Wm + esquerda + direita. Altura requerida H = Hm + superior + inferior. Escala S = máximo entre W/Wa e H/Ha. Dimensões finais = Wa × S e Ha × S.
+
+Condições e desvios.  Com arte 50 × 70 cm, alvo 58 × 84 cm e sangrias nulas, S = 1,20 e a arte resulta em 60 × 84 cm. Dimensões inválidas impedem o cálculo. Estes números são exemplo de conferência.
+
+COB-02   Alinhar a composição e conferir cobertura   [Local + previsto]
+
+Entrada e ação.  Escolher centralização horizontal e alinhamento inferior para reproduzir o procedimento manual. Partir da referência inferior esquerda do alvo, escalar sem distorcer e redistribuir o excedente.
+
+Efeito.  No exemplo COB-01, sobram 2 cm de largura, 1 cm de cada lado, e a base coincide com a do alvo. O protótipo calcula excedentes para essa referência. A arte real precisa ser posicionada e conferida pelo plugin.
+
+Condições e desvios.  Permitir opções de alinhamento ou deslocamento explícito. Revalidar após deslocar. Sangria assimétrica, contornos girados e sistemas de origem exigem referência física definida antes de autorizar o recorte.
+
+COB-03   Aplicar transformação global ou individual   [Previsto]
+
+Entrada e ação.  Escolher ampliar tudo proporcionalmente quando todos os objetos devem acompanhar a arte. Para preservar brasão, número ou patrocínio, classificar os objetos e indicar suas regras antes de adaptar.
+
+Efeito.  Na alternativa global, uma ampliação de 20% também amplia os objetos incluídos. Na individual, transformar a arte-base, resolver as âncoras do destino, aplicar posição e dimensões dos objetos marcados e então personalizar.
+
+Condições e desvios.  Evitar aplicar duas vezes a transformação a um objeto dentro de grupo. Confirmar relações entre grupos e elementos antes da operação. Ver ELE-01 e ELE-02.
+
+COB-04   Recortar no limite do molde   [Previsto]
+
+Entrada e ação.  Com cobertura validada e contorno associado, solicitar recorte no molde. Sem esse pedido, conservar a saída retangular escolhida.
+
+Efeito.  O automatizador pede uma operação universal. O plugin CorelDRAW usa PowerClip e o de outro editor usa o recurso equivalente homologado. Conferir contorno, conteúdo, ordem dos objetos e dimensões.
+
+Condições e desvios.  Sem contorno ou suporte comprovado, explicar a indisponibilidade e bloquear o recorte. Uma saída integral só é aceitável se o usuário a escolher. O protótipo mantém o recorte real indisponível.
+
+11 Áreas inteligentes e referências
+
+ARE-01   Criar, identificar e ajustar uma área   [Demonstração + previsto]
+
+Entrada e ação.  Selecionar modelo, peça e tamanho. Obter prévia calibrada do editor. Delimitar um retângulo, atribuir identificador funcional e informar X, Y, largura e altura em unidade física.
+
+Efeito.  Mover pelo ponteiro ou pelas setas, redimensionar por gesto ou por valor numérico e conferir o resultado. Permitir selecionar, salvar e excluir a área. A edição das regras ocorre no automatizador e a execução gráfica ocorre no editor.
+
+Condições e desvios.  O protótipo cria e seleciona áreas de exemplo, altera nome e dimensões, move por arraste e por setas. Na demonstração, a seta move 0,1 cm e Shift com seta move 1 cm. Desenho calibrado, exclusão completa e inserção real são requisitos do produto.
+
+ARE-02   Converter posição da prévia em posição física   [Previsto]
+
+Entrada e ação.  Ao alterar zoom, resolução, página, orientação ou unidade, relacionar a prévia exibida às coordenadas físicas da mesma peça.
+
+Efeito.  Mover ou medir o mesmo ponto antes e depois do zoom deve produzir a mesma coordenada física. Trocar cm por mm converte a apresentação. Conferir origem, rotação e transformações da peça antes de enviar o posicionamento ao editor.
+
+Condições e desvios.  Sem correspondência calibrada, manter o ajuste como ilustrativo e impedir inserção precisa. Tolerância de posicionamento e convenção de eixos devem ser homologadas.
+
+ARE-03   Definir âncora e herança por tamanho   [Demonstração + previsto]
+
+Entrada e ação.  Escolher uma referência da peça, como base da gola, peito, centro da manga, costura, eixo ou barra. Definir origem manual ou calculada, alinhamento, deslocamento e rotação quando aplicável.
+
+Efeito.  Guardar a regra por modelo, peça e tamanho. A área pode acompanhar a âncora, ter adaptação proporcional ou ter uma exceção manual específica. Alterar a âncora exige revisar os dependentes.
+
+Condições e desvios.  Sem geometria suficiente para derivar uma referência no destino, solicitar mapeamento manual daquele tamanho. O protótipo mostra referências de exemplo e campos de coordenadas. Criar âncora real depende do produto integrado.
+
+ARE-04   Associar objeto e resolver encaixe   [Previsto]
+
+Entrada e ação.  Na área identificada, associar um ou mais objetos vetoriais, margem interna, alinhamentos e modo de encaixe. Calcular o espaço útil após descontar as margens.
+
+Efeito.  Ajustar dentro preserva proporção e contém o objeto completo. Preencher preserva proporção, cobre o espaço e admite recorte. Dimensão exata usa a medida física definida e verifica os limites da área.
+
+Condições e desvios.  Para objeto 8 × 4 cm e área útil 6 × 6 cm, ajustar dentro resulta em 6 × 3 cm. Preencher resulta em 12 × 6 cm antes do recorte. Se a dimensão exata exceder a área, sinalizar o conflito para decisão.
+
+12 Objetos, texto e personalização
+
+ELE-01   Classificar arte existente   [Demonstração + previsto]
+
+Entrada e ação.  Selecionar objeto ou grupo existente e atribuir papel, âncora, regra e identificador. Permitir aplicar a mesma regra a vários objetos selecionados.
+
+Efeito.  Arte-base acompanha transformação global. Protegido conserva dimensão própria. Adaptativo segue regra individual de tamanho ou posição. Variável recebe conteúdo de um campo. Objeto sem marcação continua como arte-base.
+
+Condições e desvios.  A tela exemplifica Brasão, Nome e Número. Cadastrar elementos e associar objetos reais dependem da integração. Identificação assistida é opcional e exige confirmação do usuário.
+
+ELE-02   Dimensionar sem deformar o elemento   [Previsto]
+
+Entrada e ação.  Para cada elemento marcado, escolher dimensão fixa em cm/mm, proporção de uma referência explicitada, tabela por tamanho ou regra híbrida com mínimo e máximo. Escolher a posição separadamente.
+
+Efeito.  A regra híbrida calcula o valor proporcional e o limita ao intervalo. Um brasão de largura fixa de 8 cm continua com 8 cm quando o fundo cresce 20%, mas sua posição acompanha a âncora do novo tamanho.
+
+Condições e desvios.  Preservar a proporção de logos. Falta de referência, medida, valor de tabela ou espaço útil exige revisão. Um brasão fundido a PNG/JPG precisa de um objeto separado para receber proteção independente.
+
+ELE-03   Personalizar nome e número   [Demonstração + previsto]
+
+Entrada e ação.  Associar campos de nome e número a objetos de texto editáveis. Escolher fonte, altura, alinhamento, espaçamento, tratamento de caixa e limites por peça ou zona.
+
+Efeito.  Atribuir o texto da linha a cada unidade correspondente, preservando acentos e zeros à esquerda. O campo “07” continua “07”. Manter os elementos que não recebem dados e permitir peças sem nome ou número.
+
+Condições e desvios.  Quando fonte ou objeto editável está ausente, sinalizar a causa. A política para texto convertido em curvas requer decisão explícita. A amostra do protótipo é ilustrativa, sem aplicação de texto no documento mestre.
+
+ELE-04   Tratar nome longo e conflito de espaço   [Previsto]
+
+Entrada e ação.  Definir largura máxima disponível, altura mínima e política para texto longo: avisar e revisar, ajustar dentro dos limites ou bloquear. Verificar com o texto real e a fonte efetiva.
+
+Efeito.  Quando cabe, manter a regra de alinhamento e seguir. Se precisar ajustar, aplicar somente mudanças de espaçamento ou tamanho autorizadas. Apresentar o resultado para aprovação no contexto da peça e do jogador.
+
+Condições e desvios.  Se os limites forem atingidos e ainda houver transbordamento, identificar a linha e solicitar decisão. Um ajuste nunca pode reduzir o texto indefinidamente nem ser aceito como conferido sem prévia.
+
+13 Sessão de editor, capacidades e preferências
+
+PLG-01   Conectar e diagnosticar o editor   [Demonstração + previsto]
+
+Entrada e ação.  Escolher o editor e solicitar conexão. Consultar a versão do editor, do plugin e do contrato. Obter capacidades efetivamente disponíveis na sessão.
+
+Efeito.  Distinguir desconectado, sessão simulada, conectado e capacidade não verificada ou indisponível. A simulação pode ser iniciada e encerrada sem acesso a documentos. Conexão real permite selecionar a fonte e consultar objetos.
+
+Condições e desvios.  Falha ou versão incompatível deve indicar o que impede prosseguir e permitir corrigir ou reconectar. Manter o mesmo vocabulário de interação entre editores. Prioridade do produto: CorelDRAW e, depois, Illustrator.
+
+PLG-02   Executar uma intenção universal   [Previsto]
+
+Entrada e ação.  Para uma ação autorizada, enviar ao plugin o contexto, as referências e os parâmetros. Verificar previamente a capacidade necessária para aquela operação e versão.
+
+Efeito.  O plugin lê páginas, camadas, grupos, seleção e limites, fornece prévia calibrada, cria cópias, duplica, escala, alinha, posiciona, substitui textos, recorta, exporta ou limpa temporários conforme a intenção. Devolve progresso, sucesso verificável ou falha identificada.
+
+Condições e desvios.  Limitação ou erro deve indicar operação e unidade afetadas. Não simular sucesso por equivalência presumida. O núcleo mantém estado e dados do projeto. O editor executa transformações vetoriais.
+
+PLG-03   Aplicar preferências de trabalho   [Local + previsto]
+
+Entrada e ação.  Em preferências, escolher unidade de apresentação. O protótipo também apresenta precisão, passo das setas e modo de lote padrão. Salvar e voltar ao contexto de trabalho.
+
+Efeito.  A unidade global aplica-se aos campos físicos que a utilizam. Tamanhos e grupos possuem unidade própria. No produto, precisão exibida, passo e modo padrão devem produzir o comportamento escolhido sem sobrescrever uma exceção explícita do projeto.
+
+Condições e desvios.  A simulação das setas usa passos próprios e a simulação de produção usa contador. O preenchimento de preferências não comprova adaptação de carga ou precisão de um editor.
+
+PLG-04   Tratar falha de sessão durante uma operação   [Previsto]
+
+Entrada e ação.  Se o editor deixar de responder ou o plugin cair durante uma unidade, registrar a última etapa conhecida e interromper novas chamadas que exijam a sessão.
+
+Efeito.  Preservar mestre, projeto, fila e saídas já confirmadas. Permitir reconexão, reavaliar capacidades e reconciliar a unidade antes de retomar. Uma operação sem resposta conclusiva fica pendente de verificação.
+
+Condições e desvios.  Não repetir exportação por simples falta de resposta. A falha de um plugin não deve alterar estados confirmados de outro. Retomada segue REC-02.
+
+14 Prévia, pré-voo e aprovação
+
+VAL-01   Conferir uma composição   [Demonstração + previsto]
+
+Entrada e ação.  Escolher vestimenta, peça, tamanho, registro e variação quando houver. Solicitar prévia da combinação atual. O plugin precisa conseguir renderizar o contexto escolhido.
+
+Efeito.  Confrontar nome, número, cobertura, margens, posição, medidas e recorte com o esperado. Comparar tamanhos quando necessário. A aprovação identifica a configuração efetivamente conferida.
+
+Condições e desvios.  O protótipo exibe uma ilustração e dados de exemplo, sem imagem do editor e sem aprovação real. Mudança de filtro na demonstração não atesta que a unidade correspondente foi renderizada.
+
+VAL-02   Classificar bloqueios e avisos   [Demonstração + previsto]
+
+Entrada e ação.  Solicitar pré-voo para o projeto. Verificar lista, quantidades, moldes por tamanho, referências, áreas, fonte, cobertura, sobreposições relevantes, capacidades e saída.
+
+Efeito.  Apresentar cada ocorrência com gravidade, contexto e ação de correção. Erro crítico impede iniciar. Aviso exige revisão e decisão do usuário. Conferir separadamente registros, unidades e peças físicas por unidade.
+
+Condições e desvios.  Exemplo crítico: molde GG necessário e sem alternativa válida. Exemplo de aviso: nome próximo do limite, mas ainda contido. No protótipo, erros de linha são locais e editor, vínculos e saída seguem não verificados.
+
+VAL-03   Corrigir e invalidar uma aprovação   [Local + previsto]
+
+Entrada e ação.  A partir de uma ocorrência, voltar à origem e corrigir. Se lista, revisão do modelo, configuração de medida, fonte ou vínculo mudar após a aprovação, identificar o escopo afetado.
+
+Efeito.  Invalidar prévia ou pré-voo dependentes. Recalcular e solicitar nova conferência antes de usar a configuração alterada. O protótipo invalida estados locais em operações de lista e catálogo.
+
+Condições e desvios.  Aprovação anterior só serve para o estado que foi revisado. Atualizar verificação sem editor não transforma capacidades não verificadas em capacidades confirmadas.
+
+VAL-04   Autorizar a produção real   [Previsto]
+
+Entrada e ação.  Reunir prévia aprovada, ausência de erros críticos, decisão sobre avisos, sessão válida e perfil de saída verificável. Solicitar início.
+
+Efeito.  Fixar a versão dos dados, das regras, do modelo e do perfil de saída usados naquele trabalho. Calcular as unidades, registrar o início e encaminhar à fila. A etapa seguinte é LOT-01.
+
+Condições e desvios.  Recusar execução quando faltar um pré-requisito, apontando qual ação o resolve. O protótipo disponibiliza apenas a simulação descrita em LOT-04.
+
+15 Saída, lotes e execução
+
+SAI-01   Configurar formato, destino e nomes   [Demonstração + previsto]
+
+Entrada e ação.  Definir pasta, formato desejado e organização por jogador, tamanho, peça, modelo ou lote. Compor nomes com campos como tamanho, número, nome, peça, modelo e ID.
+
+Efeito.  Verificar formato declarado pelo plugin, destino gravável, nomes resultantes e colisões. O protótipo aceita configurar o perfil. Exportação real depende de sessão e pré-voo.
+
+Condições e desvios.  Em colisão, aplicar a política selecionada: bloquear para revisão, gerar nome único ou substituir com autorização. As regras exatas de unicidade e sobrescrita após falha ainda exigem especificação.
+
+LOT-01   Formar fila e dimensionar lote   [Previsto]
+
+Entrada e ação.  Transformar cada registro válido em tantas unidades quanto sua quantidade. Associar cada unidade ao registro, índice da cópia, vestimenta, variação, tamanho, peças e revisão pertinentes.
+
+Efeito.  Escolher Econômico, Equilibrado/automático, Desempenho ou Manual. No manual, configurar unidades por lote. Em carga elevada, reduzir a carga de forma segura conforme sinais disponíveis. Dez unidades são exemplo de configuração.
+
+Condições e desvios.  Ao preparar por modelo, peça e tamanho, reaproveitar apenas parâmetros compatíveis. Preservar dados específicos do jogador e rastreabilidade na ordem original. Unidade produzida e número de arquivos são contagens distintas.
+
+LOT-02   Produzir em cópia temporária   [Previsto]
+
+Entrada e ação.  Partir do mestre preservado, abrir cópia temporária, preparar o lote e duplicar as peças das unidades previstas. Aplicar regras, personalizar, recortar se solicitado e validar a composição.
+
+Efeito.  Exportar para estado provisório. Conferir integridade e dimensões, confirmar os arquivos finais, registrar checkpoint e somente então limpar as cópias temporárias. Prosseguir para o próximo lote.
+
+Condições e desvios.  Se necessário, fechar e recriar a cópia entre lotes. Arquivo incompleto não permite contar a unidade como concluída. Nunca escolher o mestre como alvo da limpeza.
+
+LOT-03   Acompanhar carga e progresso   [Previsto]
+
+Entrada e ação.  Durante a execução, consultar total, pendentes, em andamento, confirmadas, falhas e eventos de cada lote. Registrar tempo, complexidade e sinais de responsividade quando o editor os fornecer.
+
+Efeito.  No modo adaptativo, usar os sinais observados para ajustar lotes seguintes. Em modo econômico, priorizar responsividade. Em desempenho, ampliar a carga dentro dos limites seguros da sessão.
+
+Condições e desvios.  Não presumir paralelismo do editor, ganho de velocidade nem liberação imediata de memória após excluir objetos. Valores operacionais dos perfis dependem de ensaio.
+
+Estados da simulação de produção
+
+LOT-04   Executar a simulação do protótipo   [Demonstração]
+
+Entrada e ação.  Solicitar simulação, acompanhar contador, solicitar pausa, retomar ou confirmar cancelamento.
+
+Efeito.  Aguardar → executar → pausa solicitada → pausado → executar. Ao atingir o total, concluir. Cancelar mantém a quantidade simulada já alcançada. Iniciar nova simulação reinicia o contador.
+
+Condições e desvios.  O contador e os eventos são demonstrativos. Simular conexão, prévia ou lote não comprova existência de cópia temporária, checkpoint ou arquivo exportado.
+
+Ações disponíveis por estado
+
+Aguardando.  Iniciar simulação zera a contagem simulada e inicia o avanço das unidades. O total procede das quantidades da lista.
+
+Executando.  É possível solicitar pausa ou cancelamento. O progresso aumenta até o total previsto. A conclusão encerra o avanço.
+
+Pausa solicitada.  O sistema informa que aguarda um ponto seguro. A retomada só fica disponível depois que o estado muda para pausado.
+
+Pausado.  Retomar preserva o contador e volta a executar. Cancelar exige confirmação. Voltar da confirmação preserva a pausa.
+
+Cancelado ou concluído.  É possível consultar o resumo ou iniciar nova simulação. O histórico de arquivos reais exige saídas confirmadas conforme REC-04.
+
+Conferência da interação
+
+Com seis unidades previstas, solicitar pausa após a segunda. Quando o estado indicar pausa, o contador fica estável. Retomar continua a partir do valor preservado. Se o usuário preferir cancelar, o resumo conserva as unidades já simuladas.
+
+16 Interrupção, recuperação e resultados
+
+REC-01   Pausar, retomar e cancelar em ponto seguro   [Previsto]
+
+Entrada e ação.  Durante execução real, solicitar pausa ou cancelamento. Identificar o pedido imediatamente. Não iniciar novas operações incompatíveis com o pedido.
+
+Efeito.  Ao atingir ponto seguro, persistir progresso. Pausar conserva a fila para retomada. Retomar continua do último estado confirmado. Cancelar implica não iniciar novas unidades e conservar originais e resultados confirmados.
+
+Condições e desvios.  Quando o editor está ocupado em um comando, manter “solicitação pendente” até poder interromper com segurança. Não encerrar o editor à força. Confirmar cancelamento antes de alterar o estado definitivo.
+
+REC-02   Reconciliar após queda ou reinício   [Previsto]
+
+Entrada e ação.  Ao encontrar execução interrompida, carregar checkpoint e comparar cada ID de unidade e seus arquivos com a situação real do destino e dos temporários.
+
+Efeito.  Arquivo confirmado e válido: manter concluído. Arquivo parcial, inexistente ou divergente: sinalizar para revisão ou reprocessamento. Saída presente sem confirmação: verificar antes de repetir. Recalcular pendentes somente após reconciliação.
+
+Condições e desvios.  Não duplicar arquivos confirmados nem apagar originais. A recuperação atual apresenta o fluxo e mantém a retomada real indisponível sem checkpoint e editor.
+
+REC-03   Isolar falha e reprocessar unidades   [Previsto]
+
+Entrada e ação.  Se a exportação ou validação de uma unidade falhar, registrar registro, unidade, peça, revisão, etapa, erro e destino. Aplicar política de continuar ou suspender.
+
+Efeito.  Manter a unidade distinta de concluída. Após corrigir a causa, permitir reprocessar apenas falhas ou pendentes selecionadas. O progresso anterior permanece rastreável.
+
+Condições e desvios.  Se há várias peças ou arquivos por unidade, só confirmar a unidade quando todas as saídas exigidas estiverem válidas. A limpeza de temporários com falha segue política segura a definir, sem perder evidência.
+
+REC-04   Consultar resultados e repetir um trabalho   [Demonstração + previsto]
+
+Entrada e ação.  Abrir histórico ou resultados, conferir unidades previstas, confirmadas, pendentes e falhas. Consultar a relação entre registro, peça, quantidade, nome/número, tamanho, variação, revisão e arquivo final.
+
+Efeito.  Com saídas reais, abrir pasta e exportar relatório com caminhos, erros e avisos. Repetir com outra lista ou arte inicia uma nova execução sujeita a revalidação e mantém o histórico anterior.
+
+Condições e desvios.  No protótipo, o resumo mostra contadores simulados. Abrir pasta e exportar relatório ficam indisponíveis. O texto “concluído” em simulação não representa um resultado de produção.
+
+Aceite da lista e do catálogo
+
+Os exemplos abaixo são verificações locais reproduzíveis. Usar um projeto de teste e confirmar tanto o resultado salvo quanto o comportamento ao cancelar.
+
+U01  /  Projeto e seleção.  Criar projeto com Camisa esportiva e Calção. Remover a primeira seleção ainda no rascunho e confirmar. Esperado: apenas Calção no projeto. Em Adicionar vestimenta, Esportiva continua disponível. Adicionar Camisa uma vez e verificar impedimento de duplicação. PRJ-02, CAT-01 e LIS-03.
+
+U02  /  Hierarquia e busca.  Com Camisa esportiva, Regata e Top em Parte Superior, abrir busca sem filtro. Esperado: um só pai com as três vestimentas. Buscar “top” mantém Esportiva e Parte Superior, cada qual uma vez. Criar uma subseção e confirmar que a mesma regra se aplica no novo nível. CAT-02–04.
+
+U03  /  Edição reversível.  Arrastar uma seção em edição para outro pai e trocar o ícone. Cancelar mantém o caminho e o ícone anteriores. Repetir e salvar aplica ambos em todos os seletores. Tentar mover para um descendente deve impedir o ciclo. CAT-05–06.
+
+U04  /  Retirada e exclusão.  Retirar vestimenta do projeto com dois registros mantém os dois para associação. Solicitar exclusão de seção com filho é bloqueado. Em seção vazia, cancelar a confirmação preserva a seção. Confirmar remove-a do catálogo. CAT-07 e LIS-02–03.
+
+U05  /  Entrada contextual.  Adicionar linha no conjunto Camisa. Escolher grupo Jogador e tamanho M. Mudar para outro grupo e conferir os tamanhos disponíveis. Raglan só pode ser selecionada após cadastro nessa vestimenta do projeto. LIS-01 e LIS-04.
+
+U06  /  Medida e referência.  Definir M com largura 50 cm e G com 110%. Esperado: G = 55 cm ou 550 mm. Limpar largura de M deixa G aguardando base. A referência não aceita percentual de si própria. Não excluir a base em uso. MED-01–03 e TAM-03.
+
+U07  /  Importação e escopo.  Importar duas linhas iguais em rótulo M mas de grupos distintos, com quantidades 1 e 2. Esperado: duas demandas contextualizadas e três unidades. Substituir a lista exige decisão explícita quando já há registros. IMP-02–03 e TAM-04.
+
+Aceite do produto integrado · A a H
+
+Referência: cenários A–O da seção 20 do anexo. Estes critérios aceitam a integração real apenas quando o resultado correspondente puder ser observado no editor ou no arquivo final.
+
+A   Moldes prontos.  Dadas frente e costas P/M/G/GG e uma lista com quantidades, personalizar por registro. Conferir peças e textos de cada unidade e a preservação da geometria de origem. GEO-02, ELE-03, LOT-02.
+
+B   Molde base.  Partir de uma única base com medidas por região. Produzir dois destinos cujos incrementos não sejam uniformes. Conferir cada dimensão e bloquear método sem validação. GEO-03, MED-04.
+
+C   Retângulo integral.  Usar o exemplo 50 × 70 → 58 × 84 cm. Sem sangria, obter 60 × 84 cm, base alinhada e 1 cm de sobra em cada lateral. Com sangria, recalcular usando os quatro lados. Exportar o retângulo completo. GEO-04, COB-01–02.
+
+D   Retângulo com recorte.  Com a mesma cobertura e um contorno válido, solicitar recorte. Conferir a retirada das sobras no resultado e a integridade da arte dentro do contorno. COB-04.
+
+E   Elemento protegido.  Ampliar fundo em 20% com brasão fixo de 8 cm. Conferir a largura final do brasão, a nova posição pela âncora e as dimensões próprias de número e patrocínio. ELE-01–02.
+
+F   Área inteligente.  Definir área Brasão sobre prévia calibrada, ajustar com ponteiro, setas e valores físicos, associar vetor e conferir inserção em dois tamanhos. Trocar unidade preserva o tamanho real. ARE-01–04.
+
+G   Planilha flexível.  Mapear Jogador, Nº, Tam. e Qtd. Importar Gabriel/10/M/2, Lucas/07/G/1 e Rafael/9/GG/3. Após resolver vestimenta e grupo, conferir três registros, seis unidades e número 07 intacto. IMP-01–03.
+
+H   Nome longo.  Aplicar texto que ultrapassa a largura máxima. Ajustar somente dentro dos limites permitidos. Se ainda não couber, identificar registro e impedir aprovação silenciosa. ELE-04, VAL-01–02.
+
+Aceite do produto integrado · I a O
+
+I   Carga elevada.  Produzir 300 ou mais unidades com lote de exemplo de 10. Registrar o máximo simultâneo de temporários, confirmar saídas por lote e conferir que o mestre conserva seus objetos originais. LOT-01–03.
+
+J   Interrupção.  Solicitar pausa durante um comando, retomar após ponto seguro e testar cancelamento e reinício em execução separada. Reconciliar cada unidade. Nenhum arquivo final confirmado deve aparecer em duplicidade. REC-01–02.
+
+K   Falha de exportação.  Forçar falha entre a escrita provisória e a confirmação. A unidade permanece não concluída. Após corrigir a causa, reprocessar somente o necessário e verificar a saída antes da limpeza. LOT-02, REC-03.
+
+L   Equivalência entre plugins.  Executar a mesma intenção de recorte em dois editores homologados e comparar contorno, conteúdo e medidas. Em plugin sem recorte, verificar a explicação da indisponibilidade e o bloqueio. COB-04, PLG-02.
+
+M   Objeto ausente.  Após vincular um brasão, remover ou substituir o objeto na origem. Reabrir o projeto e atualizar. Esperado: vínculo em revisão e reassociação explícita, seguida de nova prévia. MOD-04, VAL-03.
+
+N   Imagem achatada.  Tentar proteger um brasão incorporado aos pixels do fundo. Atribuição isolada requer ativo separado. Confirmar que o sistema não afirma ter separado o elemento. ELE-01–02.
+
+O   Frente e costas mistas.  No mesmo projeto, produzir frente como retângulo integral e costas como molde pronto. Conferir origem, operação e personalização próprias de cada peça, rastreadas sob a mesma unidade. GEO-01, GEO-02 e GEO-04.
+
+Decisões que exigem revisão humana
+
+Registrar a escolha, o escopo afetado e o critério mensurável na ficha indicada antes de implementar o comportamento dependente. Estes itens não são padrões de interface já aprovados.
+
+D01   Identidade e persistência  Definir formato e migração de projetos, retenção de revisões, referência ou incorporação de arquivos e recuperação de vínculos quebrados. PRJ-01, MOD-01 e MOD-04.
+
+D02   Documento e seleção  Definir identidade estável de objetos editados, suporte a múltiplos documentos e páginas, detecção de troca do original e tratamento de grupos transformados. MOD-03–04.
+
+D03   Coordenadas e sangria  Definir origem por página, rotação, calibragem da prévia, tolerâncias e referência da base com sangria assimétrica. A zona inicial é retangular. Outras formas aguardam decisão. COB-02, ARE-01–02.
+
+D04   Graduação construtiva  Homologar tabelas por cliente, regiões anatômicas, transformação da base e tolerância de medidas por peça antes de disponibilizar geração avançada. GEO-03.
+
+D05   Texto e fidelidade  Definir fontes ausentes, textos em curvas, política para campos opcionais vazios, cores, perfis, transparências, efeitos e limites de equivalência gráfica entre editores. ELE-03–04, PLG-02.
+
+D06   Reconciliação de dados  Definir como distinguir vestimentas homônimas na importação, confirmar duplicados suspeitos, mapear campos adicionais por cliente e detectar alteração de arte depois da aprovação. IMP-04, VAL-03.
+
+D07   Contrato de plugins  Homologar versões mínimas dos editores, negociar capacidades e equivalências, isolar falhas e decidir como reconectar quando o editor está indisponível. PLG-01–04.
+
+D08   Carga e temporários  Definir sinais confiáveis, limites de cada perfil, quando reduzir o lote e quando recriar documento por peça ou por lote. Calibrar com arquivos pesados reais. LOT-01–03.
+
+D09   Arquivo e confirmação  Definir nome único entre execuções, autorização de substituição, prova de integridade e dimensões, amostragem visual e ordem de confirmação dos múltiplos arquivos de uma unidade. SAI-01, REC-02–03.
+
+D10   Fases propostas  Priorizar moldes prontos, contrato e plugin CorelDRAW, marcação manual, zonas, lista, prévia, lotes e recuperação. Graduação avançada, Illustrator e relatórios ampliados vêm em expansão. Outros editores, heurísticas, IA opcional para listas e encaixe em área de impressão dependem de validação. O fluxo essencial deve funcionar sem IA ou serviço de rede obrigatório.

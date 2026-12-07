@@ -1,0 +1,24 @@
+[advisories]
+unmaintained = "all"
+unsound = "all"
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+deny = [
+    { crate = "web-view", reason = "The desktop interface is native (Slint)." },
+    { crate = "wry", reason = "The desktop interface is native (Slint)." },
+]
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause"]
+include-build = true
+include-dev = true
+
+[licenses.private]
+# Only private workspace crates are excluded. External dependencies need compatible licenses.
+ignore = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

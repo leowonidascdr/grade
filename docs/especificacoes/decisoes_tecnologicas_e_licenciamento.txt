@@ -1,0 +1,328 @@
+Decisões tecnológicas e de licenciamento
+
+Automatizador modular de gradeamento e personalização de vestimentas
+
+07 de dezembro de 2026
+
+Versão 1.0 — Registro de decisões aprovadas
+
+Este documento consolida as decisões tomadas para o desenvolvimento do automatizador desktop, com foco em eficiência, estabilidade e compatibilidade multiplataforma. Complementa o planejamento funcional existente; não o substitui. A arquitetura detalhada, a implementação específica das integrações e a metodologia de engenharia de software serão tratadas em etapas posteriores.
+
+Convenção: decisões aprovadas são diretrizes do projeto. Metas numéricas de desempenho e parâmetros iniciais de execução são critérios de partida, sujeitos à validação experimental, não garantias de desempenho já comprovado. Elementos expressamente pendentes não constituem especificações fechadas.
+
+1. Tecnologias fundamentais
+
+| Componente | Decisão |
+| Linguagem do núcleo | Rust |
+| Interface desktop | Slint |
+| Concorrência e I/O assíncrona | Tokio |
+| Banco de dados local | SQLite, via rusqlite |
+| Comunicação núcleo–plugin | IPC por stdin/stdout; JSON-RPC 2.0 |
+| Organização de código Rust | Cargo Workspace |
+| Monitoramento de recursos | sysinfo, complementado por APIs nativas |
+| Cache | quick_cache |
+| Buffers compartilháveis | bytes |
+| Perfil de alocações em testes | dhat |
+| Empacotamento e atualização | cargo-packager; cargo-packager-updater como solução a validar |
+| Licenças e dependências | cargo-deny e cargo-about |
+
+Rust será a linguagem principal por oferecer compilação nativa, ausência de coletor de lixo obrigatório e garantias de segurança de memória verificadas pelo compilador. Isso não elimina todos os vazamentos nem falhas em bibliotecas externas. O núcleo não dependerá de JVM, Electron ou WebView para sua execução.
+
+O Slint foi escolhido pela combinação de renderização nativa, arquitetura reativa, componentes personalizáveis, ferramentas de pré-visualização durante o desenvolvimento e disponibilidade de renderizadores por CPU ou GPU. A interface será desenvolvida pelo responsável pelo produto, com identidade visual própria. A configuração do renderizador será determinada por testes equivalentes, considerando RAM, CPU, GPU, responsividade e compatibilidade com gráficos integrados. A opção de renderização por software deverá ser considerada quando a aceleração gráfica não estiver disponível; suas limitações visuais precisarão ser verificadas.
+
+A utilização exclusiva de Rust não será imposta às integrações. Cada plugin poderá recorrer às tecnologias e aos SDKs necessários para seu editor, desde que respeite o contrato universal. O primeiro editor a integrar será o CorelDRAW; Illustrator e os demais editores virão posteriormente. A implementação específica desses conectores permanece fora do escopo deste documento.
+
+2. Plataforma, hardware e escopo de suporte
+
+2.1. Referência inicial
+
+| Requisito | Referência aprovada |
+| RAM | 8 GB mínimo oficial; 16 GB recomendado |
+| CPU Intel | Core i3 de 7ª geração ou equivalente |
+| CPU AMD | Ryzen 3 2200G ou equivalente |
+| CPU Apple | Apple M1 ou superior |
+| GPU | Integrada; o automatizador não exigirá placa dedicada |
+| Arquiteturas | x86-64; ARM64 nativo no macOS |
+| Windows | Windows 10 22H2, Windows 10 Enterprise LTSC 2021 e Windows 11 |
+| macOS | macOS 14 Sonoma ou superior; Intel e Apple Silicon |
+| Linux | Ubuntu 24.04 LTS como distribuição de referência |
+
+Os requisitos mínimos constituem a matriz inicial de validação do automatizador, não uma declaração de que todos os editores rodarão nessa configuração. A compatibilidade de um conector dependerá da versão, plataforma, API e requisitos do editor correspondente. Não se presume suporte de CorelDRAW ou Illustrator para Linux.
+
+Rust possui alvo de compilação nativo para Apple Silicon. A ausência de uma GPU dedicada é um requisito do automatizador; limitações de VRAM, drivers e APIs gráficas exigidas pelo editor deverão ser avaliadas separadamente. A manutenção do suporte a Windows 10 e macOS 14 deverá ser acompanhada em função dos ciclos de suporte das plataformas e das dependências.
+
+2.2. Máquinas de 4 GB
+
+Não haverá bloqueio arbitrário baseado apenas na quantidade de RAM instalada. Máquinas com 4 GB constituirão um cenário experimental, enquanto 8 GB permanece o mínimo oficial. A possibilidade de operar em produção real com 4 GB deverá ser determinada por testes com o editor, documentos representativos e sistema operacional em execução. Não anunciar suporte comercial de 4 GB antes de validar a operação conjunta.
+
+3. Desempenho e gerenciamento adaptativo
+
+3.1. Metas de consumo do automatizador
+
+| Métrica | Repouso | Operação normal |
+| RAM | Até 100 MiB | Até 300 MiB |
+| CPU | Até 1% | Até 15% |
+| GPU | Próximo de 0% | Até 15% |
+
+A referência de alerta de RAM será 500 MiB, abrangendo o automatizador e seus conectores externos em execução. O consumo interno do CorelDRAW, Illustrator ou outro editor é monitorado separadamente e não deve ser atribuído ao processo principal.
+
+Percentuais de CPU serão normalizados em relação à capacidade total do processador, e não à utilização de apenas um núcleo. A utilização de GPU será medida quando a plataforma oferecer telemetria confiável; gráficos integrados e diferentes mecanismos de renderização impedem uma comparação universal sem controlar as condições de teste.
+
+As metas serão verificadas em builds de distribuição, usando cenários equivalentes e observando picos, consumo sustentado, responsividade e comportamento após repetidas produções. Não serão impostas como limites rígidos de alocação ou quotas de CPU, pois falhas de alocação e interrupções abruptas podem comprometer a estabilidade. As escolhas de renderizador e alocador serão orientadas por medições.
+
+3.2. Estados de pressão de recursos
+
+| Estado | Referências iniciais | Comportamento |
+| Normal | RAM disponível acima de 25% e CPU abaixo de 75% | Processar normalmente dentro dos limites configurados. |
+| Atenção | RAM disponível de 15% a 25% ou CPU acima de 75% de forma sustentada | Reduzir concorrência, lotes e frequência de prévias; eliminar caches dispensáveis. |
+| Crítico | RAM disponível abaixo de 15%, pressão crítica de memória ou saturação acompanhada de perda de responsividade do editor | Interromper a emissão de novas operações e alcançar um ponto seguro. |
+
+Em uma máquina de 8 GB, 15% correspondem a aproximadamente 1,2 GB de RAM disponível. Os estados são deliberadamente conservadores e deverão ser calibrados. CPU alta, isoladamente, não comprova risco de travamento: pode representar trabalho útil do editor. GPU saturada poderá justificar reduzir as prévias, mas não é, por si só, motivo para cancelar uma produção.
+
+O monitoramento deverá considerar o estado global do computador, incluindo disputa de recursos com outros aplicativos. Serão coletadas métricas relevantes de RAM disponível, uso de CPU, processos envolvidos e, quando viável, GPU, pressão de memória e responsividade. O macOS também utilizará os sinais nativos de pressão de memória.
+
+Durante a produção, o intervalo inicial de amostragem será de dois segundos; a retomada gradual será considerada após quinze segundos de condições estáveis. Picos transitórios não devem provocar oscilações contínuas do tamanho de lote. Os parâmetros serão configuráveis internamente, sem exigir alterações no código-fonte, e ajustados após testes.
+
+3.3. Segurança em caso de pressão crítica
+
+1. Não iniciar novas operações ou lotes.
+2. Aguardar a conclusão segura da operação corrente, quando viável.
+3. Confirmar e registrar os resultados efetivamente concluídos por checkpoint.
+4. Liberar recursos temporários e caches dispensáveis.
+5. Suspender novos comandos ao editor até que as condições melhorem.
+6. Retomar gradualmente a fila, sem duplicar arquivos já concluídos.
+
+Nunca encerrar o editor vetorial à força nem interromper arbitrariamente uma exportação. O automatizador não controla diretamente a memória interna do editor. Limitar a intensidade e a quantidade dos comandos, e gerenciar os lotes, reduz o risco de falhas, mas não garante que o editor nunca travará.
+
+4. Arquitetura: decisões de alto nível
+
+A arquitetura aprovada é um monólito modular com princípios de arquitetura hexagonal e conectores executados em processos isolados. Esta seção registra os limites já decididos; o desenho técnico detalhado será desenvolvido em outro documento.
+
+- Os módulos internos do automatizador serão compilados em conjunto, evitando comunicação entre processos onde ela não agrega benefícios.
+- O núcleo Rust não dependerá da interface Slint, de SQLite ou de APIs específicas de editores; sua comunicação com essas dependências ocorrerá por contratos definidos e adaptadores.
+- Os conectores externos serão carregados sob demanda como processos separados e supervisionados pelo automatizador. Se uma API do editor exigir uma extensão dentro do próprio editor, essa particularidade será tratada na integração específica, sem contaminar o núcleo.
+- A falha de um conector não deverá derrubar diretamente o automatizador ou comprometer seus projetos. O isolamento de processo não impede que o editor subjacente falhe.
+- Cargo Workspace organizará os pacotes relevantes e o gerenciamento de dependências em comum.
+- Não se adotará microsserviços como estrutura da aplicação desktop nem camadas artificiais de abstração sem finalidade concreta.
+
+A aplicação continua sendo um automatizador de editores existentes: não implementará um motor vetorial próprio nem substituirá a geometria, renderização ou exportação realizadas pelo editor.
+
+4.1. Comunicação com conectores
+
+O núcleo iniciará e supervisionará o processo do plugin escolhido. A comunicação será exclusivamente local, sem servidor HTTP ou porta TCP para essa finalidade.
+
+| Canal | Finalidade |
+| stdin | Comandos do núcleo para o conector |
+| stdout | Respostas, notificações, progresso e eventos do protocolo |
+| stderr | Logs e diagnósticos, separados do protocolo |
+| JSON-RPC 2.0 | Formato de solicitações, respostas, identificadores e erros |
+
+Leitura e escrita serão assíncronas. O stdout será reservado ao protocolo, sem mensagens de depuração misturadas. O enquadramento das mensagens, versionamento, negociação de capacidades, limites de tamanho, timeouts, recuperação e compatibilidade entre versões serão especificados na próxima etapa de arquitetura.
+
+Os conectores poderão ser substituídos ou atualizados independentemente, desde que mantenham compatibilidade com o contrato universal. Named Pipes e Unix Domain Sockets ficam como alternativas futuras caso uma integração exija reconexão ou comunicação entre processos independentes; não são o transporte escolhido para o núcleo–plugin inicial.
+
+5. Concorrência e execução
+
+A decisão final é utilizar Tokio para reduzir o volume de infraestrutura manual de concorrência. Ele será utilizado somente onde agrega valor, com recursos habilitados seletivamente e runtime configurado para não criar threads desnecessárias.
+
+| Responsabilidade | Estratégia |
+| Interface Slint | Thread principal; nunca bloquear com processamento ou I/O. |
+| Orquestração da produção | Tarefas Tokio e filas coordenadas. |
+| Monitoramento | Tarefas periódicas leves em Tokio. |
+| IPC | tokio::process e I/O assíncrona de stdin/stdout/stderr. |
+| Operações computacionais pesadas | Threads ou pool limitado, separado do executor assíncrono. |
+| Operações bloqueantes | Threads dedicadas ou execução bloqueante controlada. |
+| Editor vetorial | Inicialmente, operações sequenciais por sessão. |
+
+Serão utilizados canais de capacidade limitada, semáforos, timeouts e cancelamento cooperativo. O CancellationToken pertence ao ecossistema tokio-util. Quantidades de trabalho pendente, threads e tarefas bloqueantes deverão ter limites explícitos. O fato de Tokio ter um runtime assíncrono não torna seguras chamadas bloqueantes nem permite interromper automaticamente operações já executadas por uma thread; o cancelamento continuará respeitando pontos seguros.
+
+A implementação deverá evitar crescimento indefinido de filas, concorrência ilimitada ou paralelização de chamadas ao editor sem validação de que sua API suporta tal execução. A quantidade inicial de workers e a política de paralelismo serão calibradas em testes.
+
+6. Persistência local
+
+O banco local escolhido é SQLite com rusqlite, em configuração incorporada ao executável (feature bundled), evitando dependência de uma instalação de SQLite no computador do cliente. Inicialmente serão utilizadas consultas SQL diretas, sem ORM.
+
+| Dados | Destino |
+| Configurações do aplicativo | SQLite global |
+| Biblioteca de modelos | SQLite global |
+| Dados de um projeto | SQLite individual por projeto |
+| Fila, histórico operacional e checkpoints | Banco do projeto |
+| Artes originais e arquivos gráficos | Sistema de arquivos |
+| Pré-visualizações temporárias | Cache em disco |
+| Exportações finais | Sistema de arquivos |
+
+Operações de banco não deverão bloquear a interface. O esquema terá versionamento, migrações automáticas e estratégia de backups consistentes. Transações de produção privilegiarão durabilidade e integridade. A opção específica de journal, sincronização e frequência dos checkpoints será definida e testada, sem ignorar riscos de perda por falha de energia ou armazenamento.
+
+A recuperação após uma falha deverá reconciliar o banco com arquivos exportados: uma transação SQLite não torna automaticamente transacionais arquivos externos. O original permanece preservado e a conclusão de uma unidade só deve ser confirmada após a validação do resultado. A especificação detalhada do formato de projeto e das migrações permanece para a arquitetura.
+
+7. Gerenciamento de memória
+
+Será utilizado o alocador padrão da plataforma inicialmente. Não será implementado um gerenciador de memória próprio. Alocadores alternativos como mimalloc e jemalloc só serão considerados caso medições reproduzíveis justifiquem sua adoção.
+
+| Estratégia | Finalidade |
+| Ownership, RAII e escopos de vida | Liberar recursos de maneira previsível. |
+| Carregamento sob demanda | Evitar ocupar RAM com dados não utilizados. |
+| Streaming | Processar arquivos e conjuntos de dados sem carregá-los integralmente quando possível. |
+| Cache com orçamento em bytes | Evitar crescimento ilimitado; considerar dados decodificados e referências compartilhadas. |
+| Paginação e virtualização | Limitar elementos de interface materializados simultaneamente. |
+| Buffers reutilizáveis e compartilháveis | Evitar cópias e alocações repetidas. |
+| Descarte sob pressão | Liberar rapidamente memória não essencial. |
+
+Bibliotecas aprovadas:
+
+- sysinfo: métricas de sistema e processos em produção, com complementos nativos para sinais não disponíveis.
+- quick_cache: cache de capacidade ponderada pelo tamanho estimado dos itens, com descarte automático.
+- bytes: buffers compartilháveis sem cópias desnecessárias quando aplicável.
+- dhat: perfil de alocações e investigação de retenção de memória em desenvolvimento e testes, sem ativação nas builds distribuídas.
+
+Um orçamento de cache não equivale ao limite total da RAM do processo: referências ainda em uso, bibliotecas, estruturas auxiliares e recursos gráficos podem permanecer alocados. O consumo real também será medido externamente.
+
+8. Compilação, distribuição e atualização
+
+O empacotador escolhido é cargo-packager. A aplicação será distribuída com binários nativos por plataforma e arquitetura, sem exigir Rust, Cargo ou ferramentas de compilação no computador do cliente.
+
+| Plataforma | Formatos aprovados |
+| Windows | Instalador NSIS (.exe) e MSI |
+| macOS | DMG contendo aplicativo Universal para Intel e Apple Silicon |
+| Linux | Pacote Debian (.deb) e AppImage |
+
+A construção de componentes, testes e geração de instaladores serão automatizados por CI/CD em ambientes apropriados de cada sistema. A escolha do provedor de CI/CD pertence à etapa de engenharia de software.
+
+- Windows: assinatura digital de executáveis e instaladores.
+- macOS: assinatura Developer ID e notarização pela Apple; incluir componentes distribuídos e conectores sujeitos a assinatura.
+- Linux: assinatura e verificação de integridade dos artefatos distribuídos.
+- Atualizador: cargo-packager-updater foi aceito como candidato, com validação de seu suporte ao fluxo definitivo e aos formatos de pacotes.
+
+Atualizações serão autenticadas criptograficamente; instalação ocorrerá somente quando não houver produção em andamento, preservando projetos, configurações e compatibilidade entre versões. Plugins devem poder ser atualizados separadamente, sem introduzir um serviço de atualização permanente. A estratégia específica de atualização independente, recuperação de atualização interrompida e gestão de chaves será definida na arquitetura e na etapa de distribuição.
+
+9. Licenciamento das dependências
+
+O produto será comercial e de código fechado. A seleção de dependências deverá priorizar licenças permissivas compatíveis com essa distribuição, incluindo MIT, Apache 2.0 e BSD. Dependências diretas e transitivas serão verificadas; não se deverá incorporar código que imponha obrigações incompatíveis com o modelo de negócio.
+
+Para Slint, será utilizado o licenciamento Royalty-free para desktop, observando os termos de atribuição aplicáveis, por meio do widget AboutSlint acessível ou do badge público autorizado pela licença. A versão dos termos adotados deverá ser conferida antes da distribuição.
+
+| Ferramenta | Finalidade |
+| cargo-deny | Política de licenças, advisories de segurança, origens e dependências proibidas. |
+| cargo-about | Geração dos avisos de licenciamento das dependências distribuídas. |
+
+Ambas serão ferramentas de desenvolvimento/CI e não exigirão execução no computador do cliente.
+
+10. Licenciamento comercial do aplicativo
+
+10.1. Modelo e autoridade
+
+O aplicativo será comercializado por assinatura mensal. Cada plano definirá a quantidade de dispositivos autorizados. Planos com mais de um dispositivo permitirão sessões simultâneas, respeitando a quantidade contratada. O servidor de licenciamento será a autoridade sobre assinaturas, períodos pagos, revogações, dispositivos autorizados e extensão de acesso.
+
+A plataforma de pagamentos comunicará a situação da assinatura ao servidor; o cliente não decidirá se uma mensalidade foi paga. A primeira ativação exige internet e registro do dispositivo. O processamento gráfico e os dados dos projetos permanecem locais; o requisito de internet aplica-se ao licenciamento, não à execução ordinária de uma produção com autorização vigente.
+
+Deverão ser controladas as ativações de novos dispositivos e as sessões simultâneas. A regra de realocação de uma vaga não poderá conceder silenciosamente acesso adicional enquanto uma autorização offline anterior ainda permanecer válida; a política exata de desativação e substituição será definida no servidor.
+
+10.2. Autorização online e offline
+
+Haverá duas datas distintas: o vencimento comercial da assinatura e o vencimento da autorização temporária de uso offline. A autorização normal não poderá exceder nenhum desses prazos.
+
+| Evento | Política aprovada |
+| Primeira ativação | Online obrigatória. |
+| Abrir a aplicação | Tentar validar online; admitir autorização offline ainda válida e com continuidade temporal comprovada. |
+| Iniciar uma produção | Não exige internet por si só, se a autorização vigente for válida. |
+| Durante o uso com rede | Revalidar periodicamente e atualizar automaticamente a autorização. |
+| Perda de conexão | Permitir uso offline por até 7 dias consecutivos (168 horas) desde a última validação online válida, reduzindo o limite para 72 horas na última semana da licença. Respeitar sempre o vencimento comercial. |
+| Alteração da data do sistema | Não pode ampliar o prazo autorizado. |
+| Reiniciar/desligar o computador | Validar online se não for possível comprovar continuidade temporal; em emergência, admitir reautorização administrativa. |
+| Vencimento, revogação confirmada ou prazo offline expirado | Bloquear acesso às operações protegidas; não iniciar nova produção. |
+
+A última semana começa exatamente 7 dias (168 horas) antes do vencimento comercial, segundo o horário autenticado do servidor. Nesse instante, mesmo sem conexão, entra em vigor o contador de 72 horas. Se já houver uma autorização offline em curso, seu vencimento será o mais próximo entre o prazo anterior de 7 dias, o início da última semana acrescido de 72 horas e o vencimento comercial. Uma validação online válida na última semana reinicia o contador de 72 horas, sem ultrapassar o vencimento comercial. A transição não reinicia nem prolonga uma autorização já expirada. A frequência ordinária das verificações online será determinada tecnicamente, sem vigilância excessiva. A proposta anterior de exigir conectividade antes de toda produção e renovar autorizações a cada dois minutos por apenas cinco minutos foi substituída pela política acima.
+
+A comunicação com o servidor usará HTTPS. A ausência de conexão, inclusive por firewall, não criará nova autorização nem estenderá por si só a anterior. Enquanto estiver offline, uma revogação ainda desconhecida poderá surtir efeito apenas ao revalidar ou expirar a autorização em curso.
+
+Quando a autorização deixar de ser válida durante uma produção, o automatizador impedirá novas operações, concluirá somente a etapa segura em andamento quando possível, salvará checkpoints e suspenderá a execução. Não eliminará projetos, artes originais ou exportações confirmadas, nem encerrará o editor à força. A suspensão segura prevalece sobre uma interrupção abrupta que poderia causar perdas.
+
+10.3. Autorizações assinadas, tempo e armazenamento
+
+O servidor emitirá uma autorização assinada criptograficamente. Ela incluirá identificadores da assinatura e do dispositivo, emissão e vencimento fornecidos pelo servidor em UTC e prazo offline. O cliente terá a chave pública de verificação, jamais a chave privada de assinatura do servidor.
+
+O prazo não será armazenado como uma data em texto cuja alteração seja suficiente para habilitar o aplicativo. Será utilizado armazenamento apropriado à plataforma para material de autorização e registros auxiliares, com integridade verificável e vínculo ao dispositivo. Um arquivo local pode ser alterado, apagado ou restaurado por quem controla a máquina: a proteção está em rejeitar modificações inválidas e evitar que antigos dados reiniciem a validade, não em prometer que nenhum arquivo possa ser modificado fisicamente. A licença renovável não será inserida por modificação no executável assinado.
+
+A referência temporal virá do horário autenticado do servidor, avançado pelo tempo transcorrido medido por relógio monotônico do sistema, inclusive durante a suspensão quando suportada. Não usar a hora civil editável como fonte de autorização.
+
+| Sistema | API de referência |
+| Windows | QueryInterruptTimePrecise |
+| Linux | CLOCK_BOOTTIME |
+| macOS | mach_continuous_time (ou API contínua equivalente) |
+
+A continuidade será preservada ao fechar e reabrir o aplicativo durante a mesma inicialização do sistema, mediante registros e identificação da sessão de boot apropriados. Após desligamento ou reinicialização, os relógios monotônicos não estabelecem de forma confiável quanto tempo transcorreu com a máquina desligada. Por segurança, quando a continuidade não puder ser comprovada será exigida validação online ou a autorização emergencial administrativa. Nunca restabelecer o prazo simplesmente confiando na hora local ou começando um novo contador.
+
+10.4. Defesa em profundidade
+
+A verificação de licença será incorporada desde o início ao núcleo, aos conectores e às operações protegidas. Não se limitará a uma condição na interface gráfica.
+
+- Servidor autoritativo: verificar estado comercial, plano e ativações antes de emitir autorizações.
+- Criptografia assimétrica: verificar autenticidade e integridade das autorizações; proteger a chave privada exclusivamente no servidor.
+- Vínculo ao dispositivo e antirreplay: impedir que a troca de computador, a cópia de dados ou a repetição de uma resposta antiga concedam nova autorização legítima.
+- Núcleo: utilizar tipos de autorização e pontos de validação explícitos, evitando uma simples variável booleana global.
+- Plugins: exigir autorização correspondente e válida antes de operações protegidas, inclusive quando invocados fora do fluxo habitual.
+- Binários e atualizações: assinatura digital, verificações de integridade e ofuscação seletiva para dificultar modificações e engenharia reversa.
+- Custo operacional: evitar proteções invasivas ou excessivamente pesadas, respeitando as metas de desempenho e a privacidade dos clientes.
+
+Nenhuma proteção local, inclusive o sistema de tipos do Rust, pode oferecer garantia absoluta de inviolabilidade em um computador controlado pelo atacante. Essas medidas elevam a dificuldade de bypass; a aplicação não deve prometer resistência absoluta a binários adulterados, máquinas virtuais restauradas ou manipulação persistente do ambiente.
+
+11. Autorizações emergenciais administrativas
+
+11.1. Créditos e renovação por mensalidade
+
+Cada licença terá três créditos de emergência gerados aleatoriamente e mantidos exclusivamente no lado administrativo. A quantidade de créditos é por licença e não por dispositivo.
+
+| Crédito | Prazo de extensão | Quantidade por período pago |
+| Emergencial 1 | 24 horas | 1 |
+| Emergencial 2 | 72 horas | 1 |
+| Emergencial 3 | 7 dias (168 horas) | 1 |
+
+Os três créditos serão restaurados a cada nova mensalidade efetivamente paga, não sendo cumulativos. Créditos não utilizados do período anterior não serão somados ao novo período; a renovação repõe um crédito de cada tipo. Cada emissão está vinculada ao período comercial correspondente. Apenas o administrador poderá decidir qual crédito autorizar. O usuário não poderá gerar, selecionar ou consumir uma extensão por iniciativa própria.
+
+Os créditos emergenciais poderão cobrir o período restante até o vencimento comercial, inclusive durante a última semana, conforme a duração autorizada pelo administrador. O prazo emergencial não ultrapassará o vencimento comercial da assinatura, salvo extensão comercial expressamente autorizada pelo administrador. Os três segredos administrativos não serão enviados ao computador do cliente nem revelados a ele.
+
+11.2. Fluxo de desafio e resposta sem internet no cliente
+
+1. O aplicativo offline gera um desafio único e imprevisível para o dispositivo e a solicitação.
+2. O cliente transmite o desafio ao administrador por um meio externo ao aplicativo.
+3. O administrador consulta o estado da assinatura e escolhe o crédito apropriado.
+4. O servidor consome atomicamente o crédito disponível e emite uma resposta assinada, com identificadores de licença, dispositivo, desafio, concessão, período pago e validade autorizada.
+5. O administrador fornece a resposta ao cliente, que a introduz na aplicação sem internet.
+6. O aplicativo valida a assinatura com sua chave pública, verifica a vinculação ao desafio e estabelece a autorização com prazo fixo.
+
+Os códigos de uso único administrativos permanecem no servidor. O cliente recebe apenas a resposta correspondente a seu desafio. O consumo do crédito ocorre na emissão pelo servidor, e não em um evento de ativação offline que o servidor não conseguiria observar imediatamente. O estado de consumo e o histórico de concessões serão persistidos de modo transacional e auditável.
+
+11.3. Reutilização, reinicialização e expiração
+
+- Um crédito consumido não poderá emitir uma nova extensão no mesmo período pago.
+- Colar novamente a resposta anterior não reiniciará a contagem. Ela não poderá liberar outra licença, outro dispositivo ou um desafio incompatível.
+- O prazo da concessão será fixado pelo servidor e não poderá ser deslocado por atraso na aplicação do código.
+- Se o computador reiniciar enquanto o cliente continua offline, o administrador poderá responder a um novo desafio para reautorizar apenas o prazo restante da mesma concessão, sem consumir outro crédito e sem aumentar o prazo original.
+- A aplicação de uma autorização emergencial seguirá os mesmos controles de assinatura, tempo monotônico e segurança das autorizações comuns.
+- Após voltar à internet, a autorização e seus registros serão reconciliados com o servidor; revogações confirmadas e vencimentos comerciais prevalecerão.
+
+O modelo administra o uso único no servidor, reduzindo a dependência de marcadores locais manipuláveis. A aplicação offline não tem como garantir, isoladamente, proteção absoluta contra restauração do estado de uma máquina controlada por terceiros.
+
+12. Itens deliberadamente pendentes
+
+O presente registro fixa as decisões macro. Os seguintes detalhes serão especificados nas próximas etapas, sem reabrir as escolhas aprovadas:
+
+- Arquitetura detalhada: interfaces, módulos, contratos, formato de mensagens, limites e gestão de falhas; especificação do plugin CorelDRAW por plataforma/versão.
+- Configurações concretas de renderização Slint, número de threads, tamanhos de filas, orçamentos de cache, políticas de lotes e parâmetros de desempenho, calibrados em hardware real.
+- Esquema do banco, formato de projeto, migrações, durabilidade e recuperação coordenada de arquivos e banco.
+- Stack, hospedagem, autenticação, estrutura e disponibilidade do servidor de licenciamento; provedor de pagamento, validação de eventos, modelo de ativação de dispositivos, formato dos tokens, algoritmos e rotação de chaves; política de falhas do servidor e frequência de revalidação.
+- Processo de build, atualização dos plugins, assinatura, distribuição, rollback e compatibilidade com sistemas operacionais.
+- Metodologia de desenvolvimento, testes, revisão de código, padrões de qualidade, versionamento e CI/CD.
+
+Referências técnicas
+
+Documentação de apoio para as capacidades e restrições técnicas discutidas. A escolha das ferramentas e as políticas de produto decorrem das decisões aprovadas, não de uma obrigação imposta por essas referências.
+
+- Rust: Ownership <https://doc.rust-lang.org/book/ch04-01-what-is-ownership.html>, alvos de compilação <https://doc.rust-lang.org/rustc/platform-support.html> e Cargo Workspace <https://doc.rust-lang.org/cargo/reference/workspaces.html>.
+- Slint: backends e renderizadores <https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backend_winit/>, licenciamento <https://slint.dev/terms-and-conditions>.
+- Ambiente: CorelDRAW Graphics Suite <https://www.coreldraw.com/en/product/coreldraw/>, Illustrator — requisitos técnicos <https://helpx.adobe.com/illustrator/desktop/get-started/learn-the-basics/technical-requirements.html>, Windows 10 — versões e suporte <https://learn.microsoft.com/windows/release-health/release-information>, Ubuntu 24.04 LTS <https://documentation.ubuntu.com/release-notes/24.04/>.
+- IPC e concorrência: JSON-RPC 2.0 <https://www.jsonrpc.org/specification>, Microsoft — comunicação entre processos <https://learn.microsoft.com/en-us/windows/win32/ipc/interprocess-communications>, Tokio — canais <https://tokio.rs/tokio/tutorial/channels>, Tokio — configuração do runtime <https://docs.rs/tokio/latest/tokio/runtime/struct.Builder.html>.
+- Persistência: SQLite como formato de arquivo <https://www.sqlite.org/appfileformat.html>, rusqlite <https://github.com/rusqlite/rusqlite>.
+- Memória: sysinfo <https://docs.rs/sysinfo/>, quick_cache <https://docs.rs/quick_cache/>, bytes <https://docs.rs/bytes/>, dhat <https://docs.rs/dhat/>.
+- Distribuição e licenças: cargo-packager <https://github.com/crabnebula-dev/cargo-packager>, Apple — notarização <https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution>, cargo-deny <https://github.com/EmbarkStudios/cargo-deny>, cargo-about <https://github.com/EmbarkStudios/cargo-about>.
+- Segurança: RFC 8725 — boas práticas para tokens assinados <https://www.rfc-editor.org/rfc/rfc8725.html>, RFC 9449 — proteção contra replay <https://www.rfc-editor.org/rfc/rfc9449.html>, relógio monotônico no Windows <https://learn.microsoft.com/en-us/windows/win32/sysinfo/interrupt-time>, Linux CLOCK_BOOTTIME <https://www.man7.org/linux/man-pages/man3/clock_gettime.3.html>, Apple mach_continuous_time <https://developer.apple.com/documentation/kernel/1646199-mach_continuous_time>.

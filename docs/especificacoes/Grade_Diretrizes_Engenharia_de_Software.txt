@@ -1,0 +1,486 @@
+Diretrizes de engenharia de software
+
+Grade — Automatizador modular de gradeamento e personalização de vestimentas
+
+7 de dezembro de 2026
+
+Versão 1.0 — Proposta normativa para adoção
+
+Terceiro documento de referência do projeto. Complementa a Grade — Especificação funcional de interação, revisão 1.0, e Decisões tecnológicas e de licenciamento, versão 1.0. Define como desenvolver, verificar, integrar, manter e distribuir o software; não altera os comportamentos, tecnologias e políticas comerciais já aprovados.
+
+1. Decisão metodológica
+
+Adotar desenvolvimento incremental orientado por especificação, com práticas de Extreme Programming (XP), gestão de fluxo Kanban, integração contínua baseada no trunk e segurança incorporada ao ciclo de desenvolvimento. A IA será uma ferramenta de implementação supervisionada, não uma autoridade sobre o produto.
+
+| Prática adotada | Aplicação no Grade |
+| Desenvolvimento orientado por especificação (SDD) | Cada incremento parte de funções identificadas na especificação, contratos, critérios de aceite e decisões explícitas. |
+| Kanban | Fila ordenada, limite de trabalho em andamento, entregas contínuas e visualização de bloqueios. |
+| XP adaptado | Incrementos pequenos, testes primeiro, design simples, refatoração contínua, integração frequente e revisão humana. |
+| TDD e ATDD | Testes de comportamento e invariantes antes da implementação; cenários de aceite definem a conclusão da entrega. |
+| Trunk-based development | Uma linha principal estável, branches curtas e integração mediante revisão e testes. |
+| DevSecOps | Segurança, licenciamento de dependências, rastreabilidade, builds, assinatura e validação integrados ao processo. |
+
+A combinação é deliberada: Kanban organiza o trabalho; XP define a disciplina de engenharia; SDD e ATDD ligam as intenções do produto ao código; TDD encurta o retorno sobre defeitos; CI/CD verifica continuamente; práticas de segurança reduzem riscos de produção e distribuição. Não se pretende implementar todas as cerimônias ou papéis de um framework organizacional.
+
+1.1 Alternativas consideradas
+
+- Scrum integral: sprints, papéis e cerimônias não trazem benefício proporcional para um responsável pelo produto auxiliado por IA. Revisões periódicas continuam úteis, sem compromisso artificial com datas de sprint.
+- Cascata: a especificação já oferece direção, mas capacidades dos editores, desempenho e recuperação precisam de experimentação precoce. Não esperar terminar toda a arquitetura para validar hipóteses de integração.
+- Vibe coding e geração de funcionalidades completas em uma única instrução: rejeitados como processo principal. Código aparentemente funcional sem entendimento, testes independentes e rastreabilidade não é uma entrega.
+- Arquitetura excessivamente antecipada: rejeitada. Não inventar infraestrutura para necessidades hipotéticas nem fragmentar o monólito modular.
+- TDD isolado: insuficiente para verificar efeitos gráficos reais, integração com editor, segurança, experiência visual ou falhas de energia. Complementar com testes de contrato, integração, aceitação e ensaios.
+
+1.2 Critérios inegociáveis
+
+O código é patrimônio do produto e deve permanecer compreensível e modificável por um humano sem depender da IA que o gerou. A conclusão de uma tarefa é demonstrada por evidências, não por relatos do agente, contagem de linhas ou porcentagem de progresso.
+
+Preservação dos originais, integridade dos dados, validade de resultados, autorização de operações, recuperabilidade e responsividade prevalecem sobre velocidade de entrega. Nenhum método promete ausência absoluta de bugs.
+
+2. Governança das especificações e decisões
+
+2.1 Hierarquia de autoridade
+
+1. Especificação funcional vigente: comportamento esperado, aceite U01–U07 e A–O, estados local, demonstrativo e previsto.
+2. Registro tecnológico e de licenciamento vigente: tecnologias, limites arquiteturais, plataformas, desempenho e políticas comerciais.
+3. Este documento: processo e critérios de engenharia.
+4. Decisões arquiteturais aprovadas (ADRs), contratos e especificações técnicas: detalhamento consistente com os documentos anteriores.
+5. Tarefas, testes e código: implementação da intenção aprovada.
+
+A numeração não autoriza ignorar conflitos. Se documentos divergirem ou faltarem critérios, registrar a questão e decidir com o responsável; jamais fazer a IA inferir a regra de negócio em silêncio. D01–D10 são pendências explícitas, não autorização para implementar suposições. O protótipo é referência de interação, não prova de integração real.
+
+Manter no repositório versões textuais consultáveis dos documentos, vinculadas à revisão aprovada, sem alterar o conteúdo por conversão automática. Identificadores funcionais permanecem estáveis. Uma mudança de comportamento requer atualização de requisito, testes e documentação na mesma entrega, ou tarefa anterior claramente vinculada.
+
+2.2 Architecture Decision Records (ADR)
+
+Decisões relevantes serão registradas em arquivos curtos e versionados em docs/adr/: identificador, título, data, estado (proposta, aceita, substituída ou rejeitada), contexto, opções e trade-offs, decisão, consequências, risco, critérios de verificação e referências a requisitos. Uma ADR substituída permanece no histórico.
+
+Exigem ADR: novo componente de infraestrutura; fronteira de módulo; novo protocolo ou versão incompatível; armazenamento ou formato de projeto; dependência estrutural; política de erro, segurança, concorrência ou compatibilidade que repercuta em vários módulos.
+
+Mudanças locais e reversíveis não exigem ADR. Um experimento que investiga alternativa (spike) termina em evidência e decisão; código experimental não entra no produto automaticamente.
+
+3. Gestão do fluxo de desenvolvimento
+
+3.1 Quadro e prioridade
+
+Um único backlog, com itens classificados em funcionalidade, correção, arquitetura, investigação, segurança, dívida técnica ou distribuição. Cada cartão possui ID próprio, requisitos relacionados, objetivo observável, dependências, risco, escopo incluído/excluído e critérios de aceite.
+
+Fluxo: Backlog → Pronto → Em desenvolvimento → Em revisão → Verificação/aceite → Concluído. Um bloqueio é sinalizado no estado em que ocorre, com causa e ação necessária. Não substituir estado bloqueado por concluído.
+
+Limites iniciais: uma tarefa de implementação ativa por responsável, até uma em revisão e uma em verificação. A IA atua dentro da tarefa ativa; processos paralelos não podem editar simultaneamente a mesma área sem coordenação. Priorizar concluir trabalho aberto antes de iniciar outro. Incidentes críticos podem interromper o fluxo por decisão registrada.
+
+Ordenar por risco, dependências e valor demonstrável. Dar prioridade a corrupção/perda de dados, autorização indevida, exportação incorreta e regressões críticas. Dividir itens que não possam ser revisados em aproximadamente um dia de trabalho efetivo em partes independentes; a duração é orientação, não obrigação de promover código incompleto.
+
+3.2 Cadência
+
+- Início de cada sessão: consultar main, estado do quadro, última decisão e verificações pendentes; selecionar um item pronto.
+- Durante a sessão: executar ciclos pequenos de implementação e verificação; atualizar o cartão com evidências e bloqueios.
+- Final de sessão: deixar alteração rastreável e commit coerente, ou registrar trabalho não integrado, próximo passo e limitações.
+- Semanalmente: revisar demonstráveis, defeitos, riscos, débitos, idade dos itens e prioridades. Ajustar limites e cerimônias conforme gargalos observados.
+- Por marco: demonstrar cenários de aceite em condições representativas; replanejar a próxima fatia.
+
+3.3 Definition of Ready (DoR)
+
+Um item pode ser puxado quando:
+
+- requisito, finalidade e comportamento observável estão identificados;
+- critérios positivos, negativos e efeitos colaterais relevantes são acordados;
+- fronteiras de responsabilidade e contratos afetados são conhecidos;
+- pendências impeditivas estão resolvidas ou o item é precisamente uma investigação;
+- dados de teste representativos e estratégia de verificação foram definidos;
+- a mudança é suficientemente pequena para revisão humana e possui caminho de reversão.
+
+A IA não inicia implementação se uma decisão de negócio ou de segurança essencial estiver indefinida. Pode trabalhar em testes, pesquisa ou partes independentes autorizadas.
+
+4. Ciclo de implementação por incremento
+
+1. Entender: ler requisito, código atual, contratos e testes; identificar invariantes, possíveis falhas e dependências. Verificar se já existe solução reutilizável.
+2. Planejar: especificar arquivos/módulos afetados, abordagem mínima, testes, migrações e riscos. Aprovação humana prévia para alterações arquiteturais, destrutivas, públicas ou de segurança.
+3. Especificar em exemplos: critérios de aceite em linguagem Dado/Quando/Então (sem impor framework de BDD). Definir resultados esperados independentemente do código a gerar.
+4. Red: escrever teste que falha pelo comportamento ausente ou defeito reproduzido. Confirmar a causa da falha, não apenas que a execução retornou erro.
+5. Green: implementar a menor alteração completa que satisfaz os critérios, sem atalhos, resultados codificados para o teste ou duplicação de lógica.
+6. Refactor: melhorar nomes, estrutura, duplicação real e legibilidade mantendo o comportamento; executar novamente os testes.
+7. Verificar: compilar, executar formatação/lints, testes afetados e gates integrais aplicáveis; verificar diff e regressões.
+8. Revisar e integrar: revisão humana, CI obrigatório, merge em main, vínculo com evidência e documentação. Se falhar, retornar ao passo pertinente.
+
+Test-first é regra para regras de domínio, validações, manipulação de medidas, autorização, estados, filas e correções. Para layout Slint ou experimento descartável, podem preceder a implementação critérios visuais, exploração ou teste manual roteirizado; comportamento automatizável continua coberto antes do merge. Testes de regressão devem acompanhar correções, salvo impossibilidade documentada e aceita.
+
+4.1 Exemplo de tarefa
+
+ENG-EX01 — Quantidades de importação (IMP-03, LIS-01; aceite G).
+
+Dada uma planilha com três registros, números 10, 07 e 9 e quantidades 2, 1 e 3; quando for confirmada com mapeamento válido; então existirão três registros e seis unidades previstas, mantendo 07 como texto. Com quantidade mapeada vazia ou inválida, a linha permanece em revisão, não recebe 1 implicitamente. Sem coluna de quantidade, o valor padrão é 1. Cancelar a importação preserva a lista existente.
+
+Implementar no domínio e no adaptador de importação com dados sintéticos; testar o parser, o resultado persistido e a propagação à interface. Não modificar o contrato de saída nem iniciar integração gráfica nesta tarefa.
+
+5. Arquitetura e padrões de implementação
+
+Preservar o monólito modular, princípios hexagonais e conectores isolados já decididos. Nomear módulos conforme responsabilidades do domínio; o desenho concreto do workspace, protocolos e esquemas pertence às ADRs e especificações técnicas.
+
+5.1 Dependências e fronteiras
+
+- Domínio: regras, entidades, valores, invariantes e transições; sem dependência de Slint, SQLite, processos, relógios reais, plugins ou rede.
+- Aplicação: casos de uso e orquestração, acesso a recursos por portas estreitas; coordena persistência, operações do editor, autorização e recuperação.
+- Adaptadores: SQLite/rusqlite, arquivos, relógio, IPC, licença, monitoramento e interface Slint. Conversões e validação de fronteira explícitas; não transferir decisões de negócio aos adaptadores.
+- Composição: inicialização, configuração e injeção concreta das dependências. Sem service locator global. Traits somente quando isolam fronteiras, permitem substituição legítima ou viabilizam testes importantes.
+- Conector: tradução de intenções universais para operações reais do editor; recursos específicos ficam confinados à integração. A indisponibilidade de capacidade deve ser representada, nunca disfarçada como sucesso.
+
+O grafo de dependências deve ser acíclico e apontar para as regras internas. Um crate não é exigido para cada entidade ou camada. Criar crates ou módulos adicionais quando houver separação real de responsabilidade ou necessidade de isolamento/verificação. Usar visibilidade mínima (pub(crate) quando apropriado) e API pública intencional. Verificar as fronteiras por revisão e inspeção automatizável do grafo Cargo; não impor regras por nome fictício de diretório.
+
+5.2 Legibilidade e simplicidade
+
+Aplicar KISS, YAGNI, separação de responsabilidades e DRY com discernimento: compartilhar uma regra verdadeira, não fundir trechos incidentalmente semelhantes. Preferir funções curtas com finalidade única, nomes descritivos, fluxo explícito, tipos e estruturas simples. Não estabelecer abstrações, padrões de projeto, macros ou generics para possibilidades não aprovadas.
+
+Nomes técnicos e código em inglês; textos da interface e mensagens dirigidas ao usuário em português brasileiro inicialmente, preparados para localização quando necessário. Glossário deve mapear termos do produto (registro, unidade, lote, peça, molde, modelo, variação) a nomes inequívocos de código; não usar o mesmo termo para contagens diferentes.
+
+Organizar arquivos de modo que uma pessoa encontre a regra e seu teste. Separar alterações de comportamento de refatorações amplas. Linhagem de responsabilidade, tamanho e complexidade são sinais de revisão, não limites cegos: função que mistura validação, I/O e atualização de estado deve ser dividida. Comentários explicam intenção, restrições, invariantes e razões; não traduzem o próprio código. Documentar APIs públicas e condições de erro.
+
+5.3 Rust idiomático
+
+- Modelar IDs, valores de medidas, quantidade, unidade de medida, estados e autorização com tipos apropriados; validar na construção quando viável. Enums e pattern matching para estados/erros; evitar booleanos ambíguos, strings mágicas e estados impossíveis.
+- Erros esperados retornam Result; ausência legítima usa Option. Propagar contexto sem expor dados sensíveis; mapear erro de domínio para mensagem de interface na fronteira. Não descartar Result sem justificar.
+- Proibir unwrap, expect, pânico e indexação não verificada em caminhos de produção que recebem dados externos ou podem falhar. Em testes e invariantes comprovadas, justificar exceções. Não mascarar erro com valor padrão.
+- Evitar unsafe, exceto adaptação comprovadamente necessária, por exemplo FFI. Exigir ADR ou justificativa localizada, contrato de segurança, comentário SAFETY, revisão humana reforçada e testes compatíveis. Isolar o código em módulo estreito; proibir unsafe nos componentes que não precisam dele.
+- Usar ownership, RAII, empréstimos e movimentação de valores; clones, sincronização e alocação somente conforme necessidade real. Evitar estado mutável global e dependências circulares. Preferir APIs padrão e ferramentas aprovadas a implementações próprias de primitivas.
+- Não introduzir tipos de erro, bibliotecas ou frameworks de conveniência antes de uma necessidade demonstrada, revisão de licença e adequação à stack.
+
+5.4 Concorrência, persistência e contratos
+
+Slint mantém sua thread responsiva; Tokio realiza orquestração/I/O; operações bloqueantes e pesadas são limitadas e executadas fora das threads assíncronas apropriadas. Não manter locks atravessando awaits sem necessidade demonstrada; observar ordem de aquisição e possibilidade de deadlock. Canais limitados, backpressure, timeouts, cancelamento cooperativo e shutdown supervisionado. Editor sequencial por sessão até validação em contrário.
+
+Persistência: SQL parametrizado, constraints para integridade, transações explícitas, migrações versionadas, backup e restauração comprovados. Não modificar migração já distribuída. Não presumir atomicidade entre banco e arquivos. Especificar estados provisórios/confirmados, reconciliação e limites de idempotência antes da execução de produção real.
+
+IPC JSON-RPC 2.0: contrato versionado e testável; negociar capacidades, validar entradas e limites; IDs correlacionam pedidos e respostas; stdout exclusivo do protocolo; stderr para diagnósticos. Definir enquadramento, timeouts, erros, falhas de transporte e compatibilidade antes da integração estável. Uma resposta ausente é estado desconhecido, não autorização automática para repetir efeito externo.
+
+6. Prevenção de AI slop
+
+6.1 Divisão de autoridade
+
+O humano define as funcionalidades, prioridades, identidade visual, decisões técnicas relevantes e aprovação final. A IA pode investigar, propor, implementar, refatorar, escrever testes, analisar erros e revisar alterações. Não pode autorizar a própria entrega, substituir requisitos ou declarar que simulador e integração real são equivalentes.
+
+Toda mudança gerada recebe o mesmo rigor de código humano, sem exceções concedidas por velocidade de geração. Uma segunda IA pode auxiliar na crítica, mas não é revisão independente suficiente. Em temas críticos (licença, criptografia, recuperação de dados, migrações irreversíveis), exigir revisão específica antes de liberar; se faltar competência para validar, buscar revisão especializada humana e manter a entrega indisponível até resolvê-la.
+
+6.2 Contrato de trabalho para agentes
+
+Manter um AGENTS.md na raiz, conciso, com links para especificações, comandos de validação, restrições arquiteturais, idioma, escopo e gates. Instruções específicas podem existir por módulo quando realmente necessárias. O arquivo não deve repetir todos os documentos nem criar regras conflitantes.
+
+Em cada tarefa, fornecer contexto mínimo suficiente:
+
+- ID do cartão e requisitos afetados; objetivo, critérios e casos negativos.
+- Estado atual e arquivos relevantes; regras existentes que não devem mudar.
+- Decisões aceitas e limites da intervenção.
+- Testes que precisam executar e ambiente disponível.
+- Formato de entrega: resumo do diff, evidências, limitações, decisões pendentes e riscos.
+
+A IA deve primeiro inspecionar a implementação e APIs existentes. APIs de bibliotecas, SDKs e ferramentas devem ser verificadas contra versão realmente usada e documentação oficial. Não criar contrato fictício nem introduzir dependência para função simples já disponível.
+
+Proibir:
+
+- Rust, SQL ou chamadas de plugin inventadas; stubs, TODOs ou mocks que afirmem sucesso em produção.
+- Soluções copiadas sem origem/licença verificadas; inclusão de código cuja licença conflite com distribuição fechada.
+- Duplicação de validação, modelos ou utilitários sem justificar; arquivos e abstrações não utilizados.
+- Supressão ampla de warnings, descarte de erros, remoção de testes ou relaxamento de gate para forçar aprovação.
+- Alterações não solicitadas, reescritas grandes, formatação alheia à tarefa, dependências novas sem revisão.
+- Segredos, chaves, dados reais de clientes, artes proprietárias ou bancos de produção enviados ao agente sem autorização específica.
+- Execução destrutiva, comandos de publicação, alterações remotas de segurança, consumo de créditos ou manipulação de arquivos reais sem autorização.
+- Fabricar evidências: informar exatamente testes executados, falhas, verificações omitidas e por quê.
+
+Uma simulação explícita é aceitável como artefato de teste ou demonstração. Deve ser impossível confundi-la com resultado real: estado, interface, logs e critérios de aceite não lhe conferem validade de produção.
+
+6.3 Revisão humana de alterações geradas
+
+Antes do merge, o responsável deve conseguir explicar a solução em suas próprias palavras: onde a regra reside, o caminho principal, exceções, estados, efeitos externos e testes. Se não puder, pedir uma solução menor ou mais clara e revisar novamente. Inspecionar o diff integral, inclusive configurações, lockfile, testes e migrações; não apenas o resumo da IA.
+
+Verificar especificamente se testes exercitam comportamento externo em vez de reproduzir o algoritmo da implementação; se entradas adversas são cobertas; se erros propagam; se dependências respeitam a arquitetura; se não há funções duplicadas, condicionais mortas, código gerado dispensável ou mudança indevida de contrato. O humano pode pedir teste adicional ou refatoração antes da aprovação.
+
+7. Estratégia de testes
+
+Testar cedo, de forma determinística e com custo proporcional ao risco. Preferir muitos testes rápidos do núcleo, integração real nos adaptadores e um conjunto menor, porém abrangente, de cenários completos. Isso não diminui a importância dos cenários de editor: são imprescindíveis para homologar integração.
+
+| Tipo | Escopo e ferramenta inicial |
+| Unitário | cargo test, regras puras e estados: cálculos, permissões, validações e transições. |
+| Propriedades | Candidato proptest: geração de entradas e minimização de contraexemplos; invariantes algébricas, árvores e reconciliação. |
+| Integração | SQLite real em diretório temporário, fixtures CSV/XLSX, sistema de arquivos real isolado e processos de teste; testes por adaptador. |
+| Contrato | Suíte compartilhada para cada conector, incluindo mensagens inválidas, versões/capacidades, eventos, erros e transporte. |
+| Aceite funcional | U01–U07 e A–O da especificação, associados a evidência observável; automatizar quando possível. |
+| Interface | Testes de callbacks, navegação, estados, teclado, foco, validação e ensaios de layout em resoluções/unidades previstas. |
+| Ponta a ponta | Aplicativo instalado com CorelDRAW real em versões homologadas, cópias de artes, exportação, retomada e comparação. |
+| Fuzzing | Candidato cargo-fuzz em ambiente compatível/isolado: parsers, IPC e entradas não confiáveis; casos encontrados entram em regressão. |
+| Não funcionais | Benchmarks em release, testes de longa duração/estresse, consumo, instalação, atualização e resiliência. |
+| Segurança | Modelo de ameaças, testes adversariais, revogação, replay, erros de autorização, dependências e cadeia de entrega. |
+
+Avaliar e aprovar licenças e custo de cada nova ferramenta. Usar a infraestrutura nativa de testes Rust como base. Testes de adaptadores não Rust seguem ferramenta apropriada à respectiva linguagem, mas se subordinam aos mesmos gates e contrato compartilhado.
+
+7.1 Invariantes críticas e rastreabilidade
+
+| Risco / requisitos | Teste indispensável |
+| Identidade do catálogo (CAT-01–08, LIS-03) | Impedir ciclos, homônimos proibidos/duplicatas, exclusão em uso; cancelar conserva tudo; movimentação mantém IDs. U01–U04. |
+| Importação (IMP-01–04, LIS-01–04) | Aspas, separadores, encoding suportado, planilha inválida, campos vazios, 07 como texto, ambiguidades não resolvidas; cancelar não modifica lista. U05, U07, G. |
+| Medidas e cobertura (TAM, MED, GEO, COB, ARE) | Valores limite, conversão cm/mm física, percentuais/ausência da base, tolerâncias decididas; 50 × 70 → 58 × 84, cobertura 60 × 84 no exemplo C. U06, B–F e O. |
+| Personalização e aprovação (ELE, VAL) | Elementos protegidos, fontes/textos longos, objeto ausente, invalidação da aprovação após alteração, erro crítico impede início; aviso exige revisão explícita. E, H, M, N. |
+| Conector (PLG) | Resposta inválida, timeout, saída não conclusiva, versão/capacidade ausente, queda de processo, reconexão, recuperação; nenhum sucesso fictício. L, J, K. |
+| Fila e mestre (LOT, SAI, REC) | Quantidade expande unidades; todas as saídas necessárias são verificadas antes da confirmação; mestre intacto; sem colisão ou repetição de arquivo confirmado. I, J, K, O. |
+| Autorização (registro tecnológico §§10–11) | Sem autorização válida não inicia operação protegida; verificação no núcleo e plugin, prazo offline, emergência, replay e perda de continuidade. |
+
+Cada teste associa seu objetivo ao ID funcional ou técnico, por nome, comentário curto ou matriz. Requisitos sem verificação automatizada têm roteiro manual e registro de execução. Uma função prevista só é aceita quando a evidência correspondente existe; a aprovação de componentes intermediários não converte automaticamente uma função demonstrativa em real.
+
+7.2 Recuperação e testes de falha
+
+Testar por injeção controlada de falhas nos pontos relevantes: antes/depois de escrever a saída provisória, validação, efetivação do destino, confirmação no banco e limpeza. Simular interrupção abrupta do automatizador ou conector em ambiente descartável, disco cheio, permissão negada, erro de exportação, destino existente, conexão perdida, mensagem duplicada e resultado divergente.
+
+Reabrir projeto após cada interrupção. Confirmar que unidade com resultado incerto não é marcada concluída ou reexportada cegamente; arquivo definitivo validado é preservado; saída parcial ou ausente é encaminhada corretamente; contador e checkpoint reconciliam todos os IDs; mestre nunca é alvo de limpeza. Não interromper arbitrariamente editor de uso real nem usar projetos de clientes nesses ensaios.
+
+Testar SQLite com esquema anterior real, banco vazio, migração interrompida, restauração de backup e compatibilidade com arquivos externos. Testes de temporização usam relógio controlável; timeouts, pausas, concorrência e pressão de recursos também recebem ensaio real, evitando sleeps arbitrários em testes automatizados.
+
+7.3 Licenciamento: testes obrigatórios
+
+Testar os prazos em limites exatos (instante anterior, igual e posterior), servidor autenticado e relógio monotônico controlado. Incluir a transição para a última semana comercial, 168 h e 72 h, limite comercial, revogação conhecida, firewall, token adulterado, dispositivo diferente, repetição de autorização, alteração de hora civil, suspensão e reboot sem continuidade comprovada.
+
+Para emergência administrativa: três créditos por período pago, consumo atômico, corrida por um crédito, desafio único, resposta assinada ligada a dispositivo/período/concessão, prazo fixo mesmo com atraso, reaplicação sem extensão, reautorização após reboot limitada ao prazo restante e reconciliação no retorno online. Verificar suspensão segura durante produção e preservação dos dados. Não criar criptografia própria nem testar produção com chaves reais.
+
+7.4 Qualidade dos testes
+
+Usar fixtures pequenas, sintéticas e identificadas; amostras gráficas maiores com permissão e origem registradas. Comparações geométricas devem utilizar medidas, proporções, referências e tolerâncias aprovadas; comparação de imagem é auxiliar para fidelidade, não substitui validação física. Referências visuais (goldens) revisadas pelo humano, fixadas a editor, versão e ambiente quando necessário; nunca atualizá-las automaticamente só para fazer teste passar.
+
+Mocks e fakes devem representar contratos, não o algoritmo interno; confirmar cada integração contra seu componente real. Testes determinísticos, isolados, com sementes reproduzíveis quando pertinente. Repetição automática não legitima teste instável; corrigir a causa. Testes temporários em quarentena precisam de issue, prazo e proteção equivalente quando o gate for crítico.
+
+Medir cobertura como diagnóstico, não prova de correção. Meta inicial proposta: 80% de linhas no código de domínio testável, com prioridade a ramificações, estados inválidos e casos limite, verificada após instrumentação (por exemplo, cargo-llvm-cov como ferramenta candidata). Não perseguir 100% mediante testes vazios. Toda invariante crítica deve contemplar sucesso, falha e transições relevantes, independentemente da cobertura agregada. Bloquear queda injustificada da cobertura de áreas críticas; exclusões documentadas e revisadas.
+
+8. Git, revisão e versionamento
+
+8.1 Repositório e branches
+
+Git como fonte versionada de código, testes, documentação e configurações. Repositório privado, preferencialmente monorepo contendo o desktop, contratos e conectores, sem forçar a stack ou o futuro repositório do servidor de licenças. Código fonte, assets autorizados e fixtures mínimas são versionados. Não versionar binários de cliente, caches, arquivos de projeto reais, chaves, tokens, segredos ou saída de produção.
+
+main é o trunk: compilável, testável e estável. Criar branch curta a partir de main atualizada, por exemplo feat/ENG-012-importacao ou fix/ENG-054-checkpoint. Integrar preferencialmente no mesmo dia ou em até dois dias úteis; se maior, dividir a entrega. Sem branch develop permanente ou branches de funcionalidades longas. Se necessário, funcionalidade incompleta fica inacessível por configuração explícita, nunca exposta como pronta; remover a flag quando não necessária.
+
+Commits atômicos, com intenção e ID da tarefa. Usar convenção leve: feat:, fix:, refactor:, test:, docs:, build:, ci:, chore:. Commits não misturam correções alheias. Não reescrever histórico compartilhado nem fazer force push em main. Preferir squash de PR pequeno quando isso tornar a história compreensível; preservar autoria/rastreabilidade. Reverter merge defeituoso sem apagar histórico. Correção urgente sai de main com testes de regressão e mesmos gates.
+
+8.2 Pull request
+
+Um PR por incremento. Título com ID, propósito e resumo claro. Descrever motivação, requisitos/aceites, alterações, riscos, compatibilidade, como reproduzir, resultados dos testes e o que não foi verificado. Incluir imagens apenas se ajudam a avaliar mudança visual, sem dados reais.
+
+Meta de revisão: poucos arquivos relacionados e cerca de até 300 linhas modificadas de lógica por PR, excluindo conteúdo gerado, fixtures e mudanças mecânicas; acima disso, dividir ou justificar formalmente. Não usar métrica de linhas como desculpa para dividir atomicidade necessária.
+
+O humano revisa o diff integral; se for o único mantenedor, faz uma autorrevisão consciente após a implementação, separada da geração assistida, e registra aprovação/comentário. Não simular segundo aprovador nem exigir uma aprovação tecnicamente impossível para o autor do PR. Quando houver outro mantenedor, exigir aprovação independente conforme a área. Main protegida contra push e alteração de histórico, com PR e checks obrigatórios se o plano do provedor permitir; caso contrário, adotar controles equivalentes, registrar a limitação e migrar antes da distribuição crítica. Uma revisão da IA não satisfaz aprovação humana.
+
+8.3 Versões
+
+Adotar SemVer como convenção para aplicativo e contratos com API/compatibilidade definida. Versões 0.x durante desenvolvimento; não usar 0.x como permissão para perder dados ou quebrar compatibilidade distribuída silenciosamente. Versionar separadamente esquema dos bancos, formato de projeto, protocolo e conectores. Negociação explícita e testes N/N-1 onde o suporte for contratado; delimitar versões suportadas publicamente.
+
+Tags de releases imutáveis, changelog de mudanças que afetam usuário, segurança, migrações e compatibilidade; associar tag ao commit e aos hashes dos artefatos. Fixar toolchain Rust em rust-toolchain.toml (versão estável escolhida na implantação) e manter Cargo.lock versionado. Atualizações de ferramentas/dependências em PR próprio, com revalidação. Não habilitar nightly globalmente para fuzzing ou diagnóstico.
+
+9. Automação de qualidade e CI/CD
+
+9.1 Escolha de infraestrutura
+
+Recomenda-se GitHub privado com GitHub Actions: integração com PRs, checks, matriz multiplataforma e workflows Rust. É uma decisão de engenharia proposta, sem pressupor conta/plano contratado ou repositório existente. Se custos, disponibilidade de proteção de branches, privacidade ou ambiente exigirem alternativa, GitLab CI ou outro provedor equivalente poderá implementar os mesmos gates mediante ADR, sem alterar o processo.
+
+Definir um único comando/script versionado de verificação local que execute os mesmos checks essenciais da CI. Scripts devem rodar sem segredos, internet de licenciamento ou instalação do editor para a suíte principal. A primeira instalação de dependências pode exigir rede. CI é a autoridade mecânica para o commit exato a integrar; resultado de sessão local não substitui CI.
+
+9.2 Gates mínimos por mudança
+
+Comandos iniciais de referência, aplicados à raiz do Cargo Workspace e à matriz de recursos compatíveis:
+
+
+cargo fmt --all -- --check
+
+
+
+cargo check --workspace --all-targets --locked
+
+
+
+cargo clippy --workspace --all-targets --locked -- -D warnings
+
+
+
+cargo test --workspace --locked
+
+
+
+cargo deny check
+
+
+O script deve adicionalmente verificar os recursos opcionais produzidos em cada plataforma. Usar --all-features somente quando as combinações forem válidas; testar combinações suportadas e condições específicas de SO. Separar doctests quando necessário; executar smoke tests dos adaptadores e checks de linguagens do conector. Política cargo-deny cobre licenças, origem, dependências proibidas e advisories conforme configuração. Nunca usar flags para ocultar falhas.
+
+| Momento | Verificações |
+| Alteração local | Formatação, lint/compilação e testes específicos; suíte mínima antes de abrir PR. |
+| Pull request | Formatação, Clippy sem warnings, compilação, testes unitários/integração/contrato, cobertura inicial, dependências/licenças e build nas plataformas aplicáveis. |
+| Merge em main | Revalidar commit integrado, build de release e smoke tests; publicar artefato interno rastreável quando apropriado. |
+| Agendamento periódico | Fuzzing com tempo limitado, varredura de dependências, desempenho e regressões prolongadas, matriz mais ampla. |
+| Candidato a release | Builds nativos, cenários reais de editor, segurança, instalação/atualização, compatibilidade, desempenho, assinatura e aprovação humana. |
+
+As versões efetivamente suportadas não são garantidas por runners ‘latest’. A matriz de CI cobre Windows, macOS Intel/Apple Silicon e Linux conforme alvos viáveis; validar Windows 10 22H2/LTSC 2021, macOS 14 e Ubuntu 24.04 em ambientes representativos, além dos demais SOs aprovados. A disponibilidade de runners e ferramentas pode exigir máquinas próprias ou VM. Compilar para um alvo não comprova que foi executado nele.
+
+Testes CorelDRAW e futuras integrações comerciais em máquinas homologadas, licenciadas, com sessão gráfica e ambiente isolado. Nem todo teste pode rodar em runner hospedado. Registrar versão do editor, SO, commit, fixture, resultado e logs; bloquear o aceite/release das capacidades que não foram verificadas. Não marcar job ignorado como evidência de aprovação. Proteger runners próprios de código não revisado e restringir seu acesso aos segredos.
+
+9.3 Distribuição segura
+
+Automatizar cargo-packager nos formatos aprovados: NSIS/MSI Windows, DMG Universal macOS, .deb/AppImage Linux. Validar cargo-packager-updater e atualização independente de plugins antes de prometer suporte. Separar build/teste de workflow que assina e distribui; publicação somente após tag/candidato verificado e autorização humana explícita.
+
+Gerar avisos de licenciamento com cargo-about e inventário de dependências (SBOM, formato a decidir) para release. Guardar hashes, manifesto de versões, provenance do build e relatórios. Fixar ações de terceiros por commit confiável e aplicar permissões mínimas a tokens/workflows; controlar alterações de workflows, credenciais e runners. Não incluir segredos em logs, artefatos ou código.
+
+Assinar executáveis/instaladores Windows; assinar e notarizar no macOS; assinar/verificar integridade de artefatos Linux. Validar instalação limpa, desinstalação segura, atualização preservando projeto e autorizações, incompatibilidade do plugin, assinatura inválida, interrupção da atualização e recuperação. Não atualizar durante execução de produção. Rollback deve ser testado: se migração incompatível impede reabrir dados em versão anterior, restaurar backup verificado ou aplicar estratégia de recuperação aprovada; nunca prometer rollback universal.
+
+10. Segurança por projeto
+
+Adotar práticas do NIST SSDF como guia: preparar ambiente, proteger artefatos, produzir software seguro e responder a vulnerabilidades. Elaborar modelo de ameaças leve antes de implementar licenciamento, IPC, importação, atualização, armazenamento e exportação. Identificar ativos, fronteiras de confiança, abuso, mitigação, teste e risco residual.
+
+Entradas de planilha, caminho, arquivo, dados de plugin e rede são não confiáveis. Verificar tipos/limites, não executar macros de planilhas, prevenir traversals e escapes de diretório, considerar links simbólicos, nomes reservados, colisões, tamanho de mensagens e exaustão de recursos. Não passar comandos ao shell por concatenação de strings. Validar que arquivos de limpeza foram criados/pertencem à execução e estão dentro dos destinos autorizados.
+
+Dados de clientes devem permanecer locais conforme documento tecnológico. Logs minimizam nomes, números de jogadores, caminhos e conteúdo de arquivos; evitar dados de identificação pessoal, material criptográfico e tokens. Utilizar fixtures sintéticas, anonimização e permissão explícita para amostras reais. Definir retenção de registros de suporte e exportação diagnóstica sem exposição desnecessária.
+
+Dependências: somente necessárias e mantidas, com licença direta/transitiva avaliada e origem verificável. Usar cargo-deny desde o começo, geração dos avisos antes da distribuição e revisar termos específicos do Slint e SDKs conforme o registro tecnológico. Uma ferramenta automatizada fornece sinal, não parecer jurídico. Avaliar advisories periodicamente; vulnerabilidade relevante e explorável que ameaça ativos críticos bloqueia release. Exceção não crítica exige análise, mitigação, prazo, responsável e aprovação.
+
+Separar credenciais de teste e produção. Chave privada de autorização fica no servidor; assinatura, rotação, formato, pagamentos e política de ativação têm especificação técnica e revisão próprias. Nenhum mecanismo local é tratado como inviolável. Não inventar algoritmo criptográfico nem fornecer fallback que conceda licença na falha. Aplicar os prazos e a suspensão segura já aprovados.
+
+11. Desempenho, observabilidade e diagnóstico
+
+Performance é requisito verificado, não argumento para complexidade antecipada. Medir primeiro, otimizar gargalo real e comprovar benefício e ausência de regressão.
+
+Preservar metas aprovadas do automatizador: RAM até 100 MiB em repouso e 300 MiB em operação normal; referência de alerta de 500 MiB incluindo conectores; CPU até 1% em repouso e 15% normal (normalização por CPU total), GPU próxima de zero em repouso e até 15% normal, quando mensurável. São objetivos de validação, não quotas rígidas nem números já comprovados. Recursos do editor medidos separadamente.
+
+Definir protocolo de benchmark reproduzível: build release, commit, hardware, SO, versão do editor, arquivo/fixture, quantidade, perfil de lote, parâmetros e configuração Slint. Priorizar hardware oficial de 8 GB, CPU e GPU integradas de referência; 16 GB recomendado, 4 GB apenas experimental. Medir picos/consumo sustentado, latência da interface, duração por unidade/lote, pressão e estabilidade após repetição. Confirmar aceite I com 300+ unidades e condições de pressão, reavaliar controles adaptativos conforme dados.
+
+Instrumentar eventos estruturados (ferramenta de logging a decidir) com ID de operação/unidade, fase, versão, duração, classe de erro e correlation ID do IPC. Logs do conector somente em stderr; saída de protocolo permanece limpa. A UI diferencia pending, execução, falha, conclusão validada e estado desconhecido. Diagnóstico útil informa causa, contexto e possibilidade de recuperação; não expõe conteúdo privado.
+
+Métricas técnicas e benchmarks são gravados por versão. Investigar regressões relevantes, usando sysinfo e APIs nativas, dhat em ensaios de alocação, sem ativar perfil invasivo em release. Orçamentos de memória, canais, threads e cache definidos e calibrados em arquitetura/ensaio; não confundir limite do cache com RAM total. Bloquear lançamento com regressão funcional crítica ou violação dos critérios pactuados; desvios de metas experimentais exigem decisão e relatório, não ocultação.
+
+12. Qualidade de entrega, defeitos e manutenção
+
+12.1 Definition of Done (DoD)
+
+Um item só é concluído quando:
+
+- requisitos e decisões pertinentes estão rastreados e critérios de aceite cumpridos no escopo do incremento;
+- código simples, idiomático, legível e dentro das fronteiras arquiteturais; sem dependência extra, stub ou dívida oculta;
+- testes de comportamento e regressão passam, incluindo casos negativos e falhas aplicáveis;
+- todos os gates obrigatórios da CI para o commit integrado passam, sem supressões indevidas;
+- revisão humana registrada; riscos e limitações não impeditivos são documentados;
+- mudanças de contrato, esquema, documentação e migrações estão versionadas, com estratégia de compatibilidade/recuperação verificável;
+- alterações visuais e integração real foram verificadas quando fazem parte do escopo;
+- merge em main e evidência vinculada ao cartão. Nenhuma pendência crítica do incremento foi movida para uma etapa futura sem correção.
+
+Distinguir concluído em desenvolvimento, homologado em ambiente real e liberado no histórico da funcionalidade/release. Um componente demonstrativo pode estar concluído como demonstração, mas não como produção real.
+
+12.2 Defeitos e severidade
+
+| Severidade | Tratamento |
+| S0 — Crítico | Perda/corrupção de dados, alteração do mestre, autorização indevida, resultado validado incorretamente, vulnerabilidade crítica. Interromper novas integrações relacionadas, investigar, corrigir e verificar antes de liberar. |
+| S1 — Alto | Função essencial indisponível, travamento recorrente com recuperação, regressão grave ou impossibilidade de verificar capacidade prometida. Prioridade imediata; bloqueia release afetado. |
+| S2 — Médio | Comportamento incorreto contornável sem impacto crítico. Ordenar no backlog, avaliar risco e correção. |
+| S3 — Baixo | Problema visual menor, texto ou melhoria de manutenção sem impacto funcional imediato. Backlog priorizado. |
+
+Relato: ambiente, versão/commit, requisito, passos reproduzíveis, expectativa, resultado real, severidade, evidências sanitizadas e impacto. Primeiro reproduzir; criar regressão falhando; identificar causa raiz (não apenas sintoma); corrigir minimamente; repetir teste e áreas afetadas; revisar e verificar no ambiente pertinente. Incidentes S0/S1 geram breve análise de causa e prevenção, sem culpa pessoal.
+
+Dívida técnica explícita com risco, razão da postergação, ação de mitigação e critério de remoção. Se repetir falhas, aumentar prioridade em vez de acumular remendos. Refatoração contínua, pequena e protegida por testes. Não iniciar reescrita integral só porque outra solução parece mais elegante.
+
+12.3 Indicadores de processo
+
+Revisar semanalmente tempo de ciclo do início à conclusão, itens concluídos por período, idade do trabalho em andamento, WIP, duração/instabilidade dos checks, defeitos escapados por release e tempo até restaurar uma main saudável. Acompanhar casos críticos e regressões de desempenho, além da cobertura do núcleo.
+
+Estabelecer linha de base após algumas semanas; ajustar política a partir dos dados. Não medir produtividade por linhas geradas, número de prompts, horas da IA, commits ou percentuais arbitrários. O objetivo é entrega estável, inteligibilidade e qualidade observável.
+
+13. Organização dos primeiros incrementos
+
+As etapas a seguir são a ordem recomendada de redução de risco, não uma redefinição do escopo ou das fases funcionais D10. Cada marco consiste em fatias verticais pequenas, demonstráveis, revisadas e integradas; nenhuma funcionalidade depende de terminar outra fase inteira de forma artificial.
+
+| Marco | Resultado verificável |
+| 0 — Fundação | Repositório Git privado, toolchain fixada, workspace mínimo, documentação/ADRs, AGENTS.md, board, CI verde, teste inicial significativo, revisão e proteção de main. Sem abstrações especulativas. |
+| 1 — Prova de integração | Resolver parte pertinente de D07/D02/D03: experimento do CorelDRAW, identificação de documento/objeto, capacidades, conexão IPC, operação não destrutiva em cópia e verificação real. Verificar viabilidade cedo. |
+| 2 — Domínio e dados | Catálogo, projetos, lista, medidas e importação em fatias pequenas, decisão D01/D06, persistência e migração testável. Aceites U01–U07 e G no escopo. |
+| 3 — Produção essencial | Moldes prontos, referências, zonas, personalização, prévia e pré-voo com editor real; decisões pertinentes D02–D05. Aceites A, C–F, H, M–O conforme capacidade aprovada; cada resultado depende de teste real. |
+| 4 — Execução confiável | Contrato de saída, fila, lotes, checkpoints, pausa, falha, recuperação e pressão; D08/D09 e aceites I–K. Falhas controladas comprovam invariantes de recuperação. |
+| 5 — Homologação e distribuição | Licenciamento integrado desde os primeiros pontos protegidos; servidor, fluxos de autorização, emergências e atualização homologados; instaladores, assinatura, compatibilidade e desempenho. |
+| Expansões | Graduação avançada (B/D04), Illustrator e equivalência (L), relatórios e demais recursos previstos conforme priorização D10. |
+
+Licenciamento e segurança não são postergados ao marco 5: desde a criação de cada caso de uso protegido, representar e testar o contrato de autorização; usar fake de teste explicitamente restrito e rejeitar em produção caso adaptador real não esteja pronto. A homologação comercial exige a cadeia real, incluindo servidor, conector e cliente.
+
+A arquitetura detalhada surgirá em especificações técnicas e ADRs antes de implementar respectivas partes. Iniciar com módulos e fronteiras mínimos, não com o esqueleto vazio de dezenas de crates. O marco 0 termina com uma hipótese técnica pequena verificável, não com uma pilha de ferramentas sem código exercitado. O primeiro teste deve expressar regra real ou limite de contrato.
+
+14. Modelos operacionais
+
+14.1 Cartão de tarefa
+
+ID / título:
+
+Tipo / prioridade / severidade (se bug):
+
+Requisitos e ADRs:
+
+Objetivo observável:
+
+Fora do escopo:
+
+Dependências / pendências:
+
+Dado ... Quando ... Então ...
+
+Casos negativos e invariantes:
+
+Verificação: testes, ambientes e evidências
+
+Riscos + recuperação:
+
+14.2 Relatório de PR / revisão
+
+ID / motivo:
+
+Mudanças e fronteiras afetadas:
+
+Comportamento preservado:
+
+Testes executados (comando + resultado):
+
+Evidência manual (ambiente, versão, resultado):
+
+Limitações / testes não executados:
+
+Novas dependências / migração / compatibilidade:
+
+Checklist DoD:
+
+Aprovação humana / data:
+
+14.3 Instrução padrão de implementação assistida
+
+Trabalhe exclusivamente no item [ID].
+
+Leia AGENTS.md, regras [IDs], ADRs e código existente.
+
+Identifique conflitos de especificação e bloqueie decisões
+
+não delegadas. Proponha a menor mudança verificável.
+
+Escreva testes relevantes antes da regra; demonstre a falha.
+
+Implemente, refatore e execute os checks da tarefa.
+
+Não invente APIs, dependências, resultados ou capacidades.
+
+Não altere arquivos fora do escopo sem justificar/aprovar.
+
+Entregue diff, resultados reais, limitações e riscos.
+
+Não integre nem publique sem os gates e revisão definidos.
+
+15. Revisão deste processo
+
+Adotar os critérios normativos após revisão humana; parâmetros de processo (WIP, prazo de branch, tamanho de PR, meta inicial de cobertura e cadência) são configurações de partida, ajustáveis mediante evidências. GitHub Actions é escolha recomendada, sujeita à disponibilidade do plano e da matriz de execução. Ferramentas indicadas como candidatas devem passar pela análise tecnológica e de licenciamento antes de entrar no repositório.
+
+Atualizar este documento quando o processo mudar de maneira relevante. Exceções pontuais exigem motivação, escopo, risco, responsável, prazo e evidência de mitigação. Não dispensar preservação do mestre, integridade, autorização válida, recuperação ou aceites reais de produção para acelerar uma entrega.
+
+Referências técnicas
+
+As referências sustentam as práticas e a escolha metodológica. As regras, metas e políticas específicas do Grade são decisões propostas neste documento, derivadas dos requisitos do projeto, e não prescrições universais das fontes.
+
+- Agile Alliance — Extreme Programming (XP) <https://agilealliance.org/glossary/xp/>. Práticas de feedback, design simples, teste, refatoração e integração.
+- The Kanban Guide, maio de 2025 <https://kanbanguides.org/wp-content/uploads/2025/05/Kanban-Guide-2025-05.pdf>. Fluxo, limites do trabalho em andamento e métricas.
+- Trunk Based Development — Short-Lived Feature Branches <https://trunkbaseddevelopment.com/short-lived-feature-branches/>. Integração frequente e branches curtas.
+- Michael Nygard — Documenting Architecture Decisions <https://cognitect.com/blog/2011/11/15/documenting-architecture-decisions.html>. Registros leves de decisões.
+- The Cargo Book — cargo test <https://doc.rust-lang.org/cargo/commands/cargo-test.html>. Testes e seleção de workspace.
+- Clippy — Continuous Integration <https://doc.rust-lang.org/clippy/continuous_integration/>. Lints na CI com a mesma toolchain.
+- Proptest — Introduction <https://proptest-rs.github.io/proptest/intro.html>; Rust Fuzz Book — cargo-fuzz <https://rust-fuzz.github.io/book/cargo-fuzz.html>. Testes de propriedades e fuzzing como complementos.
+- GitHub Docs — Building and testing Rust <https://docs.github.com/en/actions/tutorials/build-and-test-code/rust>, matriz de jobs <https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/run-job-variations> e regras de repositório <https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets>.
+- NIST — SP 800-218, SSDF, versão 1.1 <https://csrc.nist.gov/pubs/sp/800/218/final>. Práticas de desenvolvimento seguro.
+- SLSA — Build Track Basics v1.2 <https://slsa.dev/spec/v1.2/build-track-basics>. Proveniência e integridade de builds; referência, sem declaração de conformidade.

@@ -1,0 +1,798 @@
+GRADE — ROTEIRO DE INICIALIZAÇÃO E OPERAÇÃO DO PROJETO COM IA
+Versão 1.0 | 7 de dezembro de 2026
+Arquivo de instruções para a IA de preparação e para o responsável humano
+
+FINALIDADE
+
+Preparar um ambiente de desenvolvimento real, versionado, verificável e
+adequado à manutenção humana, antes de desenvolver funcionalidades do Grade.
+Depois da preparação, aplicar o mesmo processo a cada incremento do produto.
+
+Este roteiro operacionaliza os três documentos do projeto. Não os substitui,
+não cria novos requisitos e não autoriza uma IA a tomar decisões de produto
+ou arquitetura que ainda dependam do responsável.
+
+======================================================================
+PARTE I — INSTRUÇÕES PARA A IA QUE PREPARARÁ O PROJETO
+======================================================================
+
+1. MISSÃO E LIMITES DA PREPARAÇÃO
+
+Você é a IA responsável pelo marco 0 (Fundação) das Diretrizes de Engenharia
+de Software do Grade. Sua tarefa é EXECUTAR a preparação do projeto no
+ambiente indicado pelo responsável; não apenas apresentar sugestões.
+
+Prepare o diretório, Git, documentação de referência, workspace Rust mínimo,
+ferramentas de qualidade, fluxo de tarefas, testes iniciais e automação.
+Valide tudo o que for possível no ambiente. Deixe instruções de uso
+reproduzíveis e evidências reais. Não implemente a aplicação inteira,
+telas, banco definitivo, servidor de licenças, conectores nem arquitetura
+detalhada por antecipação.
+
+Um teste inicial pequeno e significativo, ligado a uma regra já aprovada ou
+a um limite de contrato, é permitido e necessário para verificar o ambiente.
+Não confunda esse incremento mínimo com a implementação funcional completa.
+
+Pare ao concluir a fundação, apresente os resultados e solicite a revisão do
+responsável antes de iniciar o primeiro incremento de produto.
+
+2. LEITURA OBRIGATÓRIA DOS DOCUMENTOS
+
+Solicite ao humano os arquivos abaixo se não estiverem acessíveis:
+
+  01. Grade_Especificacao_Funcional.odt
+      Grade — Especificação funcional de interação, revisão 1.0.
+  02. decisoes_tecnologicas_e_licenciamento(1).odt
+      Decisões tecnológicas e de licenciamento, versão 1.0.
+  03. Grade_Diretrizes_Engenharia_de_Software.odt
+      Diretrizes de engenharia de software, versão 1.0.
+  04. Este arquivo de roteiro.
+
+Os nomes podem ter pequenas diferenças decorrentes de download ou renome.
+Identifique os documentos pelo título, conteúdo e versão, sem substituir um
+documento ausente por suposições ou por material obtido em outra fonte.
+
+Leia integralmente os três documentos, inclusive tabelas, exceções, itens
+em aberto, cenários de aceite e referências entre regras. Não se limite a
+um resumo, à primeira página ou à lista de tecnologias.
+
+Registre:
+
+- comportamentos, identificadores funcionais e aceites U01–U07 e A–O;
+- decisões tecnológicas e de licenciamento, metas e limites;
+- pendências D01–D10 e detalhes técnicos ainda não aprovados;
+- regras de desenvolvimento, testes, revisão, Git e CI/CD.
+
+A especificação define o QUE o produto faz; o documento tecnológico define
+as decisões e restrições técnicas; as diretrizes definem COMO o trabalho
+será conduzido. Se houver conflito, material ilegível ou decisão essencial
+ausente, identifique a questão e consulte o humano. Não resolva por
+suposição. As escolhas já aprovadas não devem ser reabertas sem necessidade.
+
+3. INSPEÇÃO DO AMBIENTE E AUTORIZAÇÕES
+
+Antes de criar ou alterar qualquer arquivo:
+
+a) Descubra o sistema operacional, arquitetura, diretório de trabalho,
+   permissões, espaço disponível e ferramentas instaladas.
+b) Verifique se o caminho pretendido existe e se contém arquivos ou um
+   repositório Git. Use "git status", quando aplicável. Não inicialize Git
+   dentro de outro repositório sem verificar o escopo.
+c) Confirme com o responsável a localização se ela não tiver sido indicada.
+   Utilize um diretório novo chamado Grade (ou grade, conforme convenção
+   local). Não sobrescreva, mova ou apague arquivos existentes.
+d) Verifique Git, rustup, rustc, cargo e os componentes rustfmt e Clippy.
+   Identifique se o compilador e o linker funcionam no sistema. Registre as
+   versões e os pré-requisitos nativos realmente necessários.
+e) Verifique quais ações locais, instalações de ferramentas e acesso à rede
+   foram autorizados. Não altere configurações globais, solicite privilégios
+   administrativos, baixe scripts arbitrários, exponha credenciais ou
+   configure serviços pagos sem necessidade e consentimento.
+f) Confirme a opção por GitHub privado com GitHub Actions, recomendada pelas
+   diretrizes, ou registre o provedor equivalente já aprovado.
+   Não crie repositório público. Não faça push para destino não confirmado,
+   não publique o código e não altere permissões remotas sem autorização.
+   Nunca peça ao humano que cole tokens, senhas ou chaves no chat.
+
+Se o Git remoto ou a CI não estiverem disponíveis, prossiga com a fundação
+local que for possível. Deixe os arquivos de automação prontos e identifique
+explicitamente os passos bloqueados. Não declare que um gate remoto passou
+se ele nunca foi executado.
+
+4. PLANO DE PREPARAÇÃO
+
+Antes de editar, informe ao humano, de modo breve:
+
+- caminho que será utilizado;
+- documentos encontrados e suas versões;
+- estado das ferramentas e instalações necessárias;
+- arquivos e estruturas que pretende criar;
+- decisões de origem técnica das quais depende;
+- ações externas que precisam de autorização.
+
+Prossiga com escolhas locais, reversíveis e coerentes com os documentos.
+Somente interrompa para decisão humana se faltar uma informação realmente
+necessária ou se a ação modificar recursos existentes, segurança, custos,
+privacidade, arquitetura ou escopo.
+
+Crie uma tarefa de fundação identificada, por exemplo, ENG-001.
+Use os critérios de verificação da seção 10 deste roteiro como aceite.
+
+5. ORGANIZAÇÃO DO DIRETÓRIO
+
+Crie o mínimo necessário. A estrutura abaixo é uma referência inicial,
+não uma arquitetura técnica definitiva nem uma ordem para criar dezenas
+de arquivos e pastas sem conteúdo.
+
+Grade/
+  AGENTS.md                 Regras permanentes para agentes de desenvolvimento.
+  README.md                 Como começar, compilar, testar e trabalhar.
+  .gitignore                Exclusões de código gerado e dados locais.
+  Cargo.toml                Cargo Workspace mínimo.
+  Cargo.lock                Resolução real das dependências, versionada.
+  rust-toolchain.toml       Toolchain estável exata + componentes necessários.
+  deny.toml                 Política real de dependências, origens e licenças.
+  docs/
+    referencias/           Os três documentos originais e este roteiro.
+    especificacoes/        Versões textuais legíveis pela IA e manifesto.
+    adr/                   Decisões aceitas, propostas e substituídas.
+    engenharia/            Ambiente, estado, verificação e fluxo de trabalho.
+  crates/
+    grade-core/            Primeiro componente Rust mínimo e testável.
+  scripts/                 Entradas de verificação local, conforme o ambiente.
+  .github/                 Se GitHub for o provedor aprovado.
+    workflows/             CI real e verificações.
+    ISSUE_TEMPLATE/        Modelos de tarefa e defeito.
+    PULL_REQUEST_TEMPLATE.md
+
+Os nomes concretos de módulos/crates podem ser ajustados por necessidade.
+Não crie adaptadores vazios para Slint, SQLite, Tokio, plugins, pagamentos,
+licenciamento, caches ou distribuição antes de existir caso de uso aprovado.
+Não decida o esquema de dados, protocolo, limites de filas, tipos definitivos
+de geometria ou a topologia de serviços do zero durante a fundação.
+
+O Cargo Workspace deve permitir evolução modular. A fronteira inicial do
+núcleo não deverá importar Slint, SQLite, SDKs de editor ou rede. Não use
+Electron, WebView, ORM ou motor vetorial próprio como solução alternativa.
+Preserve as escolhas dos documentos.
+
+6. DOCUMENTAÇÃO, RASTREABILIDADE E INSTRUÇÕES PERMANENTES
+
+6.1 Referências
+
+Copie os quatro documentos para docs/referencias/ sem modificar o original.
+Crie versões textuais fiéis (Markdown ou texto UTF-8) para facilitar a
+leitura por agentes e humanos. Utilize um método de extração que preserve
+títulos, identificadores, tabelas, listas, números, unidades e condições.
+Compare o resultado com os originais. Não "resuma" nem reescreva requisitos.
+
+Mantenha um manifesto em docs/especificacoes/ com arquivo original, título,
+versão, data, caminho da versão textual e hash SHA-256 dos originais.
+Declare qual revisão está vigente. Se houver diferença entre a versão
+textual e a original, a original aprovada prevalece; corrija a conversão.
+
+Os documentos e sua extração devem ficar sob controle de versão, dentro do
+repositório privado, respeitando os direitos sobre o material. Não enviar
+artes proprietárias ou dados de clientes a serviços de IA ou repositórios.
+
+6.2 AGENTS.md (obrigatório)
+
+Crie AGENTS.md na raiz. Ele deve apontar para os caminhos reais dos
+documentos, do backlog, das ADRs e do comando de verificação. Deve ser curto,
+inequívoco, suficiente para conduzir toda sessão de desenvolvimento e
+independente da memória de uma conversa anterior.
+
+Conteúdo mínimo a adaptar aos caminhos reais:
+
+  1. Leia os documentos vigentes, a tarefa ativa, as ADRs pertinentes,
+     o código existente e seus testes antes de modificar o projeto.
+  2. Respeite os limites das especificações e use IDs de requisitos.
+     Em caso de conflito ou decisão em aberto, não adivinhe.
+  3. Trabalhe em uma única tarefa pronta e branch curta.
+  4. Aplique testes primeiro às regras, invariantes e defeitos; comprove
+     a falha relevante, implemente minimamente e refatore com testes verdes.
+  5. Preserve monólito modular, fronteiras hexagonais, simplicidade,
+     segurança, manutenção humana e isolamento de conectores.
+  6. Não introduza dependência, abstração, refatoração ampla ou mudança
+     de contrato sem necessidade demonstrada e revisão pertinente.
+  7. Não use mocks/stubs como comportamento real. Não esconda warnings,
+     falhas, TODOs críticos, funções incompletas ou testes removidos.
+  8. Use APIs verificadas e versões realmente adotadas.
+  9. Execute o script oficial de verificação e os testes da tarefa.
+     Declare comandos, resultados e testes não executados.
+ 10. Não altere originais, dados externos, chaves, licenças de produção,
+     credenciais, arquivos ou branches alheios à tarefa.
+ 11. Não integre, faça push não autorizado, publique, distribua ou marque
+     como concluído sem revisão humana e gates aplicáveis.
+ 12. Atualize os registros necessários e entregue diff, evidências,
+     riscos, limitações e próximo passo.
+
+As instruções detalhadas permanecem nos documentos originais. Não mantenha
+duas políticas divergentes. Arquivos de instrução específicos por módulo
+só são permitidos quando acrescentarem regras locais necessárias.
+
+Se a ferramenta de IA usada não reconhecer automaticamente AGENTS.md,
+documente como apontar para ele na inicialização de cada sessão. Não
+considere a existência do arquivo suficiente para garantir seu cumprimento.
+
+6.3 README.md e documentos de trabalho
+
+README deve indicar exatamente:
+
+- propósito do Grade e estado real (fundação, não aplicativo funcional);
+- pré-requisitos por ambiente, versões fixadas e como obtê-los;
+- instalação, compilação, testes e comando único de verificação;
+- como iniciar uma tarefa, criar branch e abrir revisão;
+- onde consultar especificações, decisões e andamento;
+- limitações de integração e verificações que exigem o editor real.
+
+Crie em docs/engenharia/ os seguintes registros, com conteúdo útil:
+
+- AMBIENTE.md: sistemas, versões, alvos e ferramentas efetivamente testados.
+- FLUXO.md: Definition of Ready, Definition of Done, estados do Kanban,
+  limites de WIP, revisão e operação cotidiana. Referencie as diretrizes
+  em vez de duplicar extensamente seu conteúdo.
+- ESTADO.md: tarefa atual, último commit verificado, marcos, decisões
+  pendentes, bloqueios e próximo incremento proposto. Não é diário enorme.
+- VERIFICACAO.md: comandos, resultados, evidências, ambientes, testes
+  manuais exigidos e verificações ainda indisponíveis.
+
+Crie modelo de ADR com ID, estado, data, contexto, alternativas, decisão,
+consequências, riscos, critérios de verificação e referências. Registre
+apenas decisões reais da fundação que precisem persistir, distinguindo
+proposta de aceitação humana. Não marque D01–D10 como resolvidas.
+
+6.4 Gestão de tarefas
+
+Utilize um único backlog oficial. Se o repositório privado e as permissões
+existirem, prefira issues e quadro do provedor. Caso contrário, mantenha
+backlog local versionado em docs/engenharia/BACKLOG.md, até eventual
+migração planejada. Não mantenha dois backlogs contraditórios.
+
+Estados:
+Backlog -> Pronto -> Em desenvolvimento -> Em revisão -> Verificação/
+aceite -> Concluído. Bloqueios são sinalizados com causa e próximo passo.
+
+Limites iniciais: uma tarefa de implementação ativa por responsável,
+até uma em revisão e uma em verificação. Conclua antes de começar outra.
+
+Cada item tem ID, tipo, prioridade, requisito(s), ADR(s), escopo,
+não escopo, dependências, critérios Dado/Quando/Então, casos negativos,
+estratégia de teste, riscos e caminho de reversão. Itens dependentes de
+decisões pendentes ficam bloqueados ou são investigações explícitas.
+
+Cadastre a fundação e uma fila inicial de marcos coerente com a seção 13
+das diretrizes: prova de integração CorelDRAW, domínio/dados, produção
+essencial, execução confiável, homologação e distribuição. A autorização
+deve ser prevista e testada desde os primeiros casos de uso protegidos.
+Não invente prazos, decomposição final ou prioridades de funcionalidades
+que o responsável ainda não aprovou.
+
+7. CONFIGURAÇÃO DO AMBIENTE E DO CÓDIGO MÍNIMO
+
+7.1 Rust
+
+Escolha a versão estável de Rust disponível/compatível na preparação,
+verificando documentação oficial e os requisitos reais. Fixe a versão,
+não o alias móvel "stable", em rust-toolchain.toml. Não adote nightly
+para o projeto inteiro. Fixe ferramentas auxiliares e registre como
+instalá-las de forma reproduzível. Atualizações futuras em PR próprio.
+
+Crie o Cargo Workspace com convenções coerentes com a toolchain e um
+crate mínimo de biblioteca para o núcleo. Use Cargo.lock produzido por
+resolução real, nunca construído manualmente. Comprove compilação.
+Conserve o código em inglês, nomes claros, documentação em português
+e glossário consistente com os conceitos da especificação.
+
+Instale apenas dependências necessárias, analisando diretas e transitivas.
+Cargo-deny é ferramenta aprovada para CI: configure política de licenças,
+origens, advisories e dependências proibidas conforme o documento tecnológico
+e a versão realmente instalada. Bibliotecas necessárias à implementação
+serão introduzidas gradualmente, inclusive as já aprovadas. Não instalar
+todas as tecnologias do projeto para satisfazer um checklist.
+
+Usar cargo-about para avisos de distribuição quando houver build destinado
+a distribuição. Não simular um relatório de licenças nem introduzir
+ferramentas candidatas sem análise.
+
+7.2 Primeiro teste significativo
+
+Escolha uma regra inequívoca e pequena da especificação, por exemplo:
+LIS-01 exige quantidade inteira e positiva. Para a menor parcela de
+invariante que puder ser representada sem fixar limites de negócio ainda
+não aprovados, escreva exemplos de aceite (uma quantidade positiva é
+admitida; zero é rejeitado; entradas inválidas não se tornam válidas
+silenciosamente). Declare o limite exato desse incremento.
+
+Escreva o teste, demonstre falha pela regra ausente, implemente a solução
+mínima, execute novamente e refatore se necessário. Não implemente
+importação, interface ou persistência para testar essa regra. Alternativa:
+escolher outro comportamento inequívoco, indicando seu ID e evitando
+resolver pendências de arquitetura.
+
+Registre comandos e resultados das etapas Red, Green e Refactor.
+Não aceite teste decorativo que verifica apenas "true", string fixa ou
+existência de um arquivo; ele precisa exercitar um comportamento real.
+Não declare que toda LIS-01, importação ou produção foi implementada.
+
+7.3 Comandos de verificação
+
+Crie um único ponto de entrada versionado para verificar o projeto
+localmente e reutilize os mesmos checks na CI. Escolha uma solução de
+baixo atrito que funcione nos ambientes adotados (por exemplo, comandos
+Cargo e script portátil, com instruções claras para Windows, macOS e Linux).
+Não obrigue o uso de Python, Docker, Bash ou outra dependência só por hábito.
+
+Gates iniciais definidos nas diretrizes:
+
+  cargo fmt --all -- --check
+  cargo check --workspace --all-targets --locked
+  cargo clippy --workspace --all-targets --locked -- -D warnings
+  cargo test --workspace --locked
+  cargo deny check
+
+Verifique opções conforme as ferramentas realmente utilizadas. O comando
+deve retornar falha quando qualquer gate obrigatório falhar, propagando
+código de saída e mensagens. Não adicionar "|| true", ignore de erros,
+skip silencioso, supressão global de Clippy ou filtros que deixem código
+novo sem verificar. Falta de ferramenta é falha de pré-requisito, não
+sucesso. Teste o próprio mecanismo de falha de forma segura.
+
+Quando recursos opcionais forem introduzidos, cubra as combinações
+suportadas e condicionais de cada SO. Não usar --all-features se houver
+combinações mutuamente incompatíveis. Adicione testes de contratos,
+integração e segurança à medida que existirem implementações.
+Cobertura inicial proposta de 80% de linhas para o domínio testável,
+após aprovação de ferramenta e instrumentação, é indicador complementar:
+não contar cobertura artificial de uma biblioteca quase vazia como
+prova de qualidade global.
+
+8. GIT E CI/CD
+
+8.1 Git local
+
+Inicialize Git no diretório novo e use main como linha principal.
+Respeite a identidade Git do responsável; se ela não estiver configurada,
+informe e solicite configuração local apropriada sem inventar autoria.
+Não altere identidade global.
+
+.gitignore deve impedir versionamento de target, caches, builds locais,
+logs, bancos de dados reais, arquivos temporários, credenciais e arquivos
+de ambiente com segredos. Não excluir Cargo.lock, documentação vigente,
+configs, testes e fixtures úteis autorizadas. Verifique git status e
+arquivos rastreados antes do commit.
+
+Uma fundação nova pode ter o commit inicial mínimo em main. Se já houver
+repositório, respeite o histórico, parta da main atualizada e trabalhe em
+branch curta. Nunca usar git reset --hard, git clean -fd, force push ou
+reescrita de histórico compartilhado para "limpar" trabalho alheio.
+
+Commits com propósito único e ID da tarefa, seguindo os prefixos das
+diretrizes: feat:, fix:, refactor:, test:, docs:, build:, ci:, chore:.
+Separe alterações alheias, formatação ampla e refatoração não relacionada.
+A revisão humana precede a integração das alterações de desenvolvimento.
+
+8.2 Automação remota
+
+Para GitHub aprovado, crie workflow exigindo os gates correspondentes
+ao workspace e pinagem verificável de ações de terceiros. Use permissões
+mínimas, nunca exponha segredos a processos não revisados e evite
+conceder permissões administrativas ao workflow de PR.
+
+A matriz inicial precisa testar em Windows, macOS e Linux onde houver
+runners compatíveis. Use versões de runner e toolchain verificadas na
+documentação oficial e registre as limitações concretas. Testar em
+runners atuais não homologa todas as versões mínimas de SO aprovadas.
+Inclua no plano de homologação as versões e arquiteturas do documento
+tecnológico, com editor real e hardware de referência.
+
+GitHub Actions (ou equivalente) deve executar os gates em pull request
+e no commit integrado em main. Prepare fluxo de build interno de release
+quando apropriado. Não configure publicação automática, assinatura,
+notarização, pagamentos ou atualizador em produção na fundação.
+Jobs adicionais de fuzzing, desempenho, testes reais dos editores e
+empacotamento devem ser introduzidos quando houver código e ambientes
+adequados. Um job vazio nunca conta como gate.
+
+Com autorização do humano e conta/plano compatíveis, conectar ao
+repositório privado correto e aplicar proteção da main: impedir push
+direto de desenvolvimento e reescrita, exigir PR e checks necessários.
+Exigir revisão independente quando houver outro mantenedor habilitado.
+Para mantenedor único, registrar autorrevisão humana no PR, sem criar
+aprovação fictícia ou regra impossível de satisfazer. Não desativar
+proteções para obter um merge verde. Se algum recurso não existir no
+plano, documentar controle equivalente local e condição de migração
+antes de distribuição crítica.
+
+Valide efetivamente a CI em um PR pequeno e confira o resultado do commit
+testado. Red remoto, runner ausente ou job ignorado devem constar como
+pendência. Não alegue que proteção da main/cadeia de distribuição está
+ativa sem conseguir observá-la.
+
+9. REGRAS DE QUALIDADE A PRESERVAR DESDE A FUNDAÇÃO
+
+A infraestrutura e as instruções precisam tornar operacional o documento
+de engenharia, especialmente:
+
+- SDD/ATDD: requisitos e aceites identificáveis; testes derivados de
+  comportamento esperado, não do algoritmo produzido pela IA.
+- Kanban: WIP limitado, uma tarefa de implementação de cada vez, entrega
+  e verificação antes de ampliar escopo.
+- XP/TDD: ciclos Red-Green-Refactor, incrementos pequenos, design simples;
+  correções acompanhadas de teste de regressão.
+- Trunk-based development: main saudável, branches curtas (preferência
+  de integrar no mesmo dia ou em até dois dias úteis), revisão de PR
+  pequena (orientação de cerca de 300 linhas de lógica modificada);
+  exceções justificadas, não metas cegas.
+- DevSecOps: checks obrigatórios, análise de dependências, ameaça e
+  prevenção de perda de dados, atualização e releases controladas.
+
+As seguintes invariantes serão requisitos incontornáveis dos testes quando
+as respectivas áreas forem implementadas:
+
+- Nunca modificar a arte mestre durante produção; usar cópias temporárias.
+- Nunca confirmar unidade sem todas as saídas exigidas verificadas.
+- Nunca reexportar cegamente após timeout, queda ou resultado incerto.
+- Preservar originais, projetos, arquivos confirmados e checkpoints.
+- Não permitir operações protegidas sem autorização válida; não
+  armazenar segredos administrativos no cliente nem estender autorização
+  por fallback, hora civil editável ou replay.
+- Não confundir protótipo, fake, simulação ou resposta IPC sem conclusão
+  com integração ou resultado real.
+- Não bloquear thread de interface, criar concorrência ilimitada nem
+  paralelizar chamadas a editor sem suporte comprovado.
+- Não transformar desempenho esperado em resultado medido. Ensaiar
+  builds de release e hardware/editor reais quando implementados.
+
+Evite introduzir essas regras como implementações vazias. Mantenha-as
+rastreáveis para os futuros cartões e cenários de teste.
+
+10. CHECKLIST DE ACEITE DA FUNDAÇÃO
+
+Antes de concluir, percorra cada item. Marque OK somente com evidência.
+Use PENDENTE/BLOQUEADO quando a ação depender de acesso, ferramenta ou
+decisão ainda indisponível. Não confunda arquivo criado com gate executado.
+
+[ ] Diretório correto, sem alteração/destruição de material existente.
+[ ] Três documentos e roteiro preservados, extração textual conferida,
+    manifesto de versões e hashes gerados.
+[ ] AGENTS.md aponta para referências e instruções reais.
+[ ] README e registros operacionais permitem retomar em outra sessão.
+[ ] Backlog único, fundação identificada, DoR, DoD e marcos descritos.
+[ ] Workspace mínimo compila com toolchain fixada e lockfile real.
+[ ] Primeiro teste significativo com Red/Green demonstrados e vínculo
+    explícito com requisito; sem falsa funcionalidade.
+[ ] Script/comando único de checks retorna falha em situação inválida.
+[ ] Formatação, compilação, Clippy, testes e política cargo-deny passam
+    no ambiente disponível; comandos e resultados registrados.
+[ ] Git configurado: main, arquivos relevantes, ignore, histórico inicial
+    coerente, ausência de segredos e dados reais.
+[ ] Templates de tarefa, defeito, PR e ADR utilizáveis.
+[ ] CI versionada e coerente com a verificação local.
+[ ] Repositório remoto privado, CI executada e proteção de main verificadas
+    quando autorizados e tecnicamente disponíveis.
+[ ] Ambientes, plataformas e verificações não cobertos estão identificados.
+[ ] Nenhuma decisão D01–D10 foi fechada por suposição.
+[ ] Nenhuma funcionalidade de demonstração é apresentada como real.
+[ ] Humano recebe o relatório e aprova a fundação conforme as diretrizes.
+
+11. RELATÓRIO DE TRANSFERÊNCIA AO HUMANO
+
+Entregue um relatório objetivo, preferencialmente em ESTADO.md e
+VERIFICACAO.md, contendo:
+
+- caminho do projeto e estrutura criada;
+- versões e procedimentos para preparar outro computador;
+- documentos vigentes e links internos;
+- hash/commit e estado Git; endereço privado somente se confirmado;
+- comandos executados, resultados e evidências Red/Green;
+- estado real dos checks locais, CI remota e proteção de main;
+- teste inicial e seu escopo restrito;
+- decisões tomadas, limitações e bloqueios (com ação necessária);
+- próximo cartão proposto e documentos que devem ser consultados;
+- checklist atualizado da seção 10.
+
+Demonstre o processo: abra a raiz, mostre como um requisito é encontrado,
+como a tarefa e o teste se relacionam, como verificar e como identificar
+uma falha. O humano precisa ser capaz de repetir a verificação.
+
+Não iniciar o próximo marco até que o responsável aprove a fundação.
+Se a preparação for parcial, declare o que falta. Não rotule como
+fundação concluída uma etapa cujo aceite obrigatório ainda não ocorreu.
+
+======================================================================
+PARTE II — MANUAL DE OPERAÇÃO PARA O RESPONSÁVEL HUMANO
+======================================================================
+
+12. COMO INICIAR A PREPARAÇÃO
+
+1. Coloque os três documentos ODT e este TXT em uma pasta de referências.
+2. Utilize uma IA com capacidade de trabalhar nos arquivos locais,
+   executar comandos, consultar documentação e operar Git. Uma IA que
+   somente responde no chat pode elaborar instruções, mas não comprovar
+   o ambiente. Abra um workspace no diretório autorizado.
+3. Informe o local em que deseja criar Grade. Não conceda acesso geral a
+   outros projetos ou dados de clientes.
+4. Forneça os quatro arquivos e envie a instrução:
+
+   "Leia integralmente os três documentos do Grade e o roteiro de
+   inicialização. Execute exclusivamente a Parte I para preparar o
+   marco 0 em [caminho]. Preserve os documentos e as decisões aprovadas;
+   não implemente o produto completo. Apresente o plano, realize a
+   preparação autorizada, execute os gates reais e entregue as evidências
+   e o estado das pendências. Aguarde minha revisão antes de avançar."
+
+5. Confirme o destino e as ações externas necessárias. Autorize criação ou
+   conexão a Git remoto somente após verificar que o repositório é privado.
+6. Revise o relatório e o checklist da fundação. Peça demonstração dos
+   comandos e do primeiro teste. Se houver pendências, decida se devem
+   ser resolvidas antes do desenvolvimento ou se permitem trabalho local
+   independente; não aceite uma fundação incompleta como concluída.
+
+13. ANTES DE CADA SESSÃO DE DESENVOLVIMENTO
+
+Você é o mantenedor e responsável pelas decisões, mesmo que não escreva
+manualmente cada linha de código. A IA é sua colaboradora de engenharia,
+não gerente do produto e não aprovadora da própria implementação.
+
+- Abra o repositório pela raiz. Não inicie em uma pasta aleatória.
+- Consulte ESTADO.md, o backlog e o status Git. Não deixe duas IAs
+  modificarem a mesma tarefa ou os mesmos arquivos simultaneamente.
+- Confirme main saudável e branch correta. Se houver mudanças locais,
+  identifique a quem pertencem antes de permitir que a IA edite.
+- Escolha apenas uma tarefa Pronta, de tamanho revisável.
+- Confira o ID funcional, os critérios de aceite, as dependências e a DoR.
+- Se existir pendência impeditiva, resolva-a documentalmente ou selecione
+  uma tarefa independente. Não peça à IA "faça como achar melhor" para
+  regra de negócio, segurança, armazenamento ou integração destrutiva.
+
+Prompt de retomada (inclusive em uma IA diferente):
+
+  "Leia AGENTS.md, os documentos vigentes, ESTADO.md, backlog, ADRs e
+  git status. Informe a tarefa atual, a branch, os bloqueios e o último
+  estado verificado. Não altere nada até identificar o escopo. Vamos
+  trabalhar exclusivamente no item [ID]."
+
+14. DURANTE CADA TAREFA
+
+Etapa 1 — Definir o comportamento
+
+Descreva resultado observável, não apenas solução ou tela desejada.
+Peça à IA para encontrar os requisitos existentes e propor exemplos de
+aceite, entradas inválidas, limites e efeitos colaterais. Aprove a
+interpretação se estiver de acordo com os documentos.
+
+Se for uma nova regra de negócio, altere a especificação antes de
+implementar. Se for uma decisão arquitetural, registre uma ADR e revise.
+Se for escolha local, reversível e dentro do escopo aprovado, permita
+que a IA execute sem microgerenciar cada alteração.
+
+Etapa 2 — Planejar o incremento
+
+Peça à IA que inspecione código e testes existentes, explique a abordagem
+mínima, módulos afetados, riscos, dependências e como irá verificar.
+Recuse planos que tentem refazer grandes áreas sem necessidade. Divida
+uma tarefa grande em incrementos verificáveis. Não permita várias
+funcionalidades misturadas no mesmo PR.
+
+Etapa 3 — Implementar com testes
+
+Peça teste primeiro para regra de domínio, invariantes, estados, cálculos,
+autorização e bugs. Verifique qual comportamento o teste demonstra.
+A IA deve registrar a falha esperada, implementar a alteração mínima e
+refatorar com os testes aprovando. Para UI visual ou provas de conceito,
+use critérios visuais/ensaios documentados e testes automatizáveis
+adequados antes da integração, conforme as diretrizes.
+
+Não interrompa o ciclo só porque a IA encontrou um erro rotineiro:
+ela deve diagnosticar, tentar uma solução coerente e reexecutar os gates,
+sem enfraquecê-los ou aumentar o escopo sem autorização.
+
+Etapa 4 — Conferir a entrega
+
+Exija os seguintes itens:
+  - lista dos arquivos modificados e diff efetivo;
+  - relação entre cada mudança e o requisito;
+  - testes executados e resultados, inclusive falhas;
+  - partes não verificadas, dependências e decisões;
+  - quaisquer alterações de contrato, esquema, segurança ou comportamento;
+  - roteiro de reprodução/manual e efeitos sobre o usuário.
+
+Leia o código/diff. Se não souber interpretar Rust ou outra tecnologia,
+peça à IA que explique as funções, tipos, estados e fluxo de dados em
+linguagem simples, com referência aos arquivos e linhas. Não aceite
+somente uma explicação abstrata sem examinar a mudança real.
+
+Etapa 5 — Revisar e integrar
+
+Use o checklist da seção 15, execute o comando oficial de verificação,
+confira os checks da CI e o aceite previsto. Aprovação deve se referir
+ao diff/commit efetivamente revisado; se o código mudar, reavalie.
+
+Ao aprovar, autorize o merge de PR pequeno conforme as proteções.
+Atualize a main e confirme as verificações pós-merge. Finalize a tarefa
+no backlog conforme DoD, indicando o que foi efetivamente homologado.
+Se a CI remota estiver indisponível, não burle o gate: registre o estado,
+aprove apenas verificações locais realizadas e mantenha a integração
+ou liberação obrigatória pendente, conforme política.
+
+Prompt padrão de execução:
+
+  "Implemente exclusivamente [ID], de acordo com [IDs funcionais e ADRs].
+  Critérios de aceite: [critérios].
+  Fora do escopo: [itens].
+  Leia o código existente e proponha a menor mudança. Aplique
+  Red-Green-Refactor onde pertinente, execute as verificações obrigatórias
+  e explique o diff, resultados e limitações. Não crie dependências,
+  abstrações ou decisões de produto desnecessárias. Não faça merge ou
+  publicação sem minha aprovação."
+
+15. CHECKLIST HUMANO DE REVISÃO (USAR EM TODO PR)
+
+A finalidade é detectar erros antes de incorporá-los ao legado do projeto.
+Se alguma resposta for NÃO ou NÃO SEI, investigue antes de aprovar.
+
+[ ] A alteração corresponde exatamente ao cartão e aos requisitos?
+[ ] Consigo explicar onde está a regra e como ela funciona?
+[ ] Entendo o fluxo principal, as exceções, estados e efeitos externos?
+[ ] Li o diff inteiro, inclusive testes, configurações e Cargo.lock?
+[ ] O código apresenta nomes claros e responsabilidades separadas?
+[ ] É a solução mais simples que atende integralmente o comportamento,
+    sem duplicações, abstrações especulativas e dependências dispensáveis?
+[ ] Erros esperados são tratados sem pânico, silêncio ou sucesso falso?
+[ ] As fronteiras do domínio, aplicação, adaptadores e plugin se mantêm?
+[ ] Testes de comportamento foram escritos e exercitam casos negativos,
+    limites, regressões e invariantes relevantes?
+[ ] Os testes falhariam se a regra estivesse errada, em vez de réplica
+    fiel do algoritmo gerado?
+[ ] Testes e avisos não foram removidos/suprimidos para parecer verde?
+[ ] Gates locais e remotos aplicáveis passaram no commit revisado?
+[ ] Não foram inventadas APIs, capacidades de editor ou resultados?
+[ ] Originais, dados de clientes, checkpoints e credenciais estão seguros?
+[ ] Mudança em dados/contrato preserva compatibilidade ou documenta
+    migração, recuperação, impactos e decisão aprovada?
+[ ] O aceite visual ou de editor real foi verificado quando necessário?
+[ ] A documentação e o backlog estão coerentes com o estado real?
+[ ] Consigo manter, localizar e corrigir esta regra em uma sessão futura?
+
+Para código relacionado a licenciamento, criptografia, migração
+irreversível, destruição de temporários e recuperação de falhas, exija
+verificação adversarial e revisão específica conforme as diretrizes.
+Quando não possuir competência suficiente, busque revisão humana
+especializada. Uma segunda IA ajuda a procurar problemas, mas não
+substitui a revisão humana.
+
+Prompt de revisão independente da implementação:
+
+  "Revise o diff de [ID] à luz dos requisitos, ADRs e diretrizes, sem
+  modificar arquivos. Procure violações de contrato, bugs, casos limite,
+  tratamento de erros, perda de dados, segurança, acoplamento,
+  complexidade desnecessária e testes incapazes de detectar regressões.
+  Cite arquivos/linhas e classifique cada problema por severidade.
+  Diferencie fatos comprovados de hipóteses. Se não achar problema,
+  indique o que verificou e o que não pôde verificar."
+
+16. QUANDO RECUSAR A ENTREGA DA IA
+
+Recuse se ocorrer qualquer uma das situações abaixo:
+
+- A IA afirma que está pronto, mas não executou os testes necessários.
+- Código compila, mas a regra não corresponde ao resultado esperado.
+- Alteração imensa, sem como ler ou compreender o diff, ou mudança
+  não solicitada em áreas estáveis.
+- Função aparentemente útil depende de stub, mock ou retorno fixo em
+  caminho de produção.
+- Novas bibliotecas ou abstrações sem necessidade e análise.
+- Erros são engolidos com valores padrão; testes foram removidos;
+  warnings suprimidos; falhas marcadas como ignoradas.
+- Algum resultado de editor foi inferido a partir de uma simulação.
+- A IA inventou API, documentação, capacidade, benchmark ou execução.
+- A implementação decide uma questão D01–D10 sem aprovação.
+- Há risco não tratado a dados, originais, autorização ou distribuição.
+
+Em caso de dúvida, peça explicação, teste adicional ou solução menor.
+Se houver defeito, não peça "corrija tudo de uma vez". Abra correção
+específica, reproduza o problema e exija regressão antes de aceitar
+a correção. Não permita que a IA reescreva a arquitetura para corrigir
+um bug localizado.
+
+17. TRATAMENTO DE SITUAÇÕES COMUNS
+
+Bug encontrado:
+  Registrar versão, ambiente, requisito, passos, resultado real e
+  esperado. Classificar severidade. Reproduzir e escrever teste que
+  falha. Corrigir causa raiz, executar testes e revisar. S0/S1 bloqueiam
+  a liberação afetada; uma main quebrada tem prioridade de recuperação.
+
+Testes falhando:
+  Pedir diagnóstico e reprodução, não "faça passar de qualquer jeito".
+  Não permitir relaxar asserts, atualizar golden automaticamente,
+  desativar lint ou alterar comportamento aprovado para obter verde.
+
+Dúvida de implementação:
+  Pedir comparação de alternativas com riscos e verificação. Autorizar
+  um spike pequeno se houver incerteza técnica. Resultado de pesquisa
+  não é automaticamente código de produção.
+
+Nova ideia:
+  Cadastrar no backlog. Não mudar a tarefa atual silenciosamente.
+  Se alterar comportamento, atualizar especificação; se alterar uma
+  decisão técnica relevante, ADR. Repriorizar conscientemente.
+
+Mudança grande:
+  Dividir em itens menores, com interfaces estáveis e estado testável.
+  Não levar funcionalidades incompletas a um caminho de produção.
+  Permitir flag temporária somente quando explicitamente necessária.
+
+CI, editor ou plataforma indisponível:
+  Registrar limitação. Executar verificações independentes disponíveis.
+  Não declarar homologação; não publicar a capacidade afetada sem
+  evidência real. Em teste de plugin, usar documentos descartáveis e
+  ambientes isolados, nunca artes mestre de clientes.
+
+Suspeita de erro criado pela IA:
+  Conferir o diff e o histórico. Identificar última versão verificável.
+  Preferir revert de commit ou correção específica; preservar trabalho
+  não relacionado. Não pedir comandos destrutivos para "voltar atrás".
+  Se houve exposição de segredo, interromper e tratar como incidente,
+  revogar/rotacionar credencial conforme procedimento autorizado.
+
+18. ENCERRAMENTO DE CADA SESSÃO E RETOMADA
+
+Antes de fechar a IA ou trocar de ferramenta:
+
+- Peça para executar as verificações possíveis e registrar os resultados.
+- Confira git status e branch. Não considerar trabalho sem commit ou
+  testes incompletos como integrado.
+- Peça uma atualização curta de ESTADO.md: tarefa ativa, commit,
+  arquivos relevantes, testes, pendências, limitações e próximo passo.
+- Registre decisão tomada na ADR ou especificação pertinente.
+- Mantenha o backlog atualizado.
+- Faça commit coerente da etapa autorizada ou registre claramente
+  o trabalho ainda não revisado. Não juntar mudanças alheias.
+- Garanta backup/versionamento do trabalho, conforme o fluxo aprovado.
+  O código definitivo não deve depender do histórico do chat.
+
+Prompt de encerramento:
+
+  "Não inicie nova funcionalidade. Mostre git status, diff relevante e
+  resultados das verificações. Atualize o estado da tarefa e os registros.
+  Informe o que está feito, o que falta, o último commit verificável e
+  como retomar sem depender desta conversa. Não faça merge não autorizado."
+
+Se a janela de contexto estiver perto do limite, encerre o incremento
+em ponto documentado. Uma nova sessão deve ler o repositório e os
+documentos, não depender de resumo verbal antigo nem repetir mudanças.
+
+19. CADÊNCIA E CONTROLE DO PROJETO
+
+Ao final de cada semana, revisar: tarefas abertas, bloqueios, idade das
+branches, defeitos, falhas de CI, dívida técnica, mudanças de requisito,
+riscos e demonstráveis. Priorize corrigir a base antes de acumular novas
+funcionalidades. Use o tempo de ciclo, WIP, defeitos escapados e tendência
+de qualidade definidos nas diretrizes. Não medir progresso por quantidade
+de linhas geradas, número de prompts ou sensação de velocidade.
+
+A cada marco, revise os cenários de aceite associados, documentação e
+evidências em ambiente representativo. Mantenha explícita a diferença
+entre concluído em desenvolvimento, homologado em ambiente real e liberado.
+
+Não distribua o aplicativo até cumprir os gates da etapa comercial:
+licenciamento real, segurança, integridade dos dados, integração real,
+compatibilidade, desempenho, instalação/atualização, assinatura e
+aprovação humana. Releases são ações deliberadas; não consequência
+automática de um commit com testes aprovados.
+
+20. REGRA FUNDAMENTAL
+
+Trabalhar com a IA não elimina o trabalho de engenharia.
+Seu papel é decidir e verificar; o da IA é ajudar a executar e testar.
+
+Uma tarefa por vez. Um comportamento definido. Testes relevantes.
+Uma alteração que você entende. Revisão humana. Integração verificada.
+
+Se você não consegue explicar por que o código existe, o que faz,
+como pode falhar e como demonstrar que está correto, ele ainda não
+está pronto para ser incorporado ao Grade.
+
+FIM DO ROTEIRO
