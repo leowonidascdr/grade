@@ -34,4 +34,4 @@ Executar `sh scripts/verify.sh` com as versões fixadas, demonstrar código de s
 - [Rust 1.100.1](https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/)
 - [Configuração do cargo-deny 0.19.0](https://github.com/EmbarkStudios/cargo-deny/blob/0.19.0/deny.template.toml)
 - [Runners privados](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-private-repositories)
-- [Checkout v4.3.1](https://github.com/actions/checkout/releases/tag/v4.3.1)
+- [Checkout v6.0.2](https://github.com/actions/checkout/releases/tag/v6.0.2)

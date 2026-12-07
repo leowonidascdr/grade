@@ -41,12 +41,14 @@ O verificador foi executado com Cargo/Rust 1.100.1, selecionado pelo pin do proj
 | `cargo test --workspace --locked` | Passou. 3 testes de comportamento, 0 falhas. |
 | `cargo deny check` | Bloqueado na busca da base RustSec. Com cargo-deny 0.19.0, o verificador retornou 1 ao tentar acessar `https://github.com/RustSec/advisory-db`. O diagnóstico com curl confirmou falha de resolução de `github.com`. |
 | `cargo deny check bans licenses sources` | Passou isoladamente, com quatro avisos de licenças permitidas ainda não usadas. O workspace mínimo só contém o crate privado e não depende de crates externos. |
-| CI para PR e main | Pendente de repositório privado autorizado e execução. Todos os runners são propostas de execução. |
+| CI para PR e main | A captura enviada pelo responsável mostra o workflow de push com Ubuntu, Windows e macOS Intel aprovados. O macOS ARM ficou sem runner hospedado após várias tentativas. O workflow também registrou erro interno do GitHub e aviso de capacidade desse runner. A verificação completa e a execução em PR continuam pendentes. |
 | Homologação de editor, SO e desempenho | Pendente dos incrementos correspondentes e dos ambientes reais. Consulte a matriz e roteiro manual em [AMBIENTE.md](AMBIENTE.md). |
 
 ## Verificação no terminal do responsável
 
 O responsável relatou a saída de `RUSTUP_TOOLCHAIN=stable sh scripts/verify.sh` após `805958e`. Formatação, compilação, Clippy e os três testes passaram. O cargo-deny retornou `advisories ok, bans ok, licenses ok, sources ok`. Os quatro avisos `license-not-encountered` indicam licenças permitidas ainda não usadas pelo workspace sem dependências externas.
+
+O checkout foi atualizado para v6.0.2, fixado pelo SHA oficial e com suporte nativo a Node 24. A matriz foi preservada. A atualização aguarda execução em PR.
 
 ## Checklist do roteiro, seção 10
 
@@ -63,8 +65,8 @@ O responsável relatou a saída de `RUSTUP_TOOLCHAIN=stable sh scripts/verify.sh
 | Gates locais aprovados | OK. Os cinco gates passaram, conforme a saída enviada pelo responsável. |
 | Git, arquivos relevantes, ignore, histórico e conferência de dados | OK para o escopo local. Main local criada, ignore exercitado, árvore revisada e commit inicial registrado. |
 | Modelos de tarefa, defeito, PR e ADR | OK. Modelos em `.github` e `docs/adr`. |
-| CI versionada e coerente com verificação local | OK na árvore local. O workflow versionado usa o verificador comum. Execução remota pendente. |
-| Privacidade do remoto, CI executada e proteção de main | Bloqueado. Provedor, destino privado, autorização e disponibilidade de acesso pendentes. |
+| CI versionada e coerente com verificação local | OK na árvore local. O workflow versionado usa o verificador comum. Execução remota parcial no primeiro push. |
+| Privacidade do remoto, CI executada e proteção de main | Parcial. A captura confirma execução no GitHub. Faltam o resultado de macOS ARM, a verificação em PR e a confirmação da visibilidade privada e da proteção de main. |
 | Ambientes, plataformas e verificações não cobertos identificados | OK. [AMBIENTE.md](AMBIENTE.md) e tabela de gates. |
 | Nenhuma D01–D10 fechada | OK. Pendências preservadas e referenciadas em [ESTADO.md](ESTADO.md). |
 | Nenhuma funcionalidade demonstrativa declarada real | OK. Entrega restrita à fundação e à regra inicial. |
