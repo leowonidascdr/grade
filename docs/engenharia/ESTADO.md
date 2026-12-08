@@ -1,16 +1,17 @@
 # Estado do Grade
 
 - Raiz — `/home/leonidas/Projetos/autodraw/Grade`
-- Marco 0, tarefa [ENG-001](BACKLOG.md), em verificação. Rust 1.100.1, `Cargo.lock` e Red/Green conferidos. Os cinco gates passaram no terminal do responsável.
-- Git — `main` local. Commit inicial `b84b499`. O responsável relatou os cinco gates locais aprovados após `805958e`. Remoto privado e CI aguardam confirmação.
-- Implementação atual — Cargo Workspace mínimo e teste da condição de quantidade de LIS-01. Consulte os [testes da regra](../../crates/grade-core/tests/quantity.rs) e a [implementação](../../crates/grade-core/src/lib.rs).
+- Marco 0, tarefa [ENG-001](BACKLOG.md), integrado pelo PR #1. Em 8 de dezembro de 2026, foi confirmada CI aprovada no PR e em `main` no commit de merge `bdaf794`, além da visibilidade privada do remoto. A API reportou `protected: false` para a branch, e o PR não contém revisão formal. Esses dois itens seguem pendentes para encerrar o marco.
+- Marco 1, tarefa [ENG-002](BACKLOG.md#eng-002--prova-de-integração-com-tracedraw), em revisão na branch `spike/eng-002-tracedraw`, com base em `bdaf794`. O responsável priorizou TraceDraw no Linux e deixou CorelDRAW para um incremento posterior no Windows.
+- Implementação atual — Cargo Workspace mínimo com a condição de quantidade de LIS-01 e, no diff do ENG-002, plugin de prova TraceDraw isolado do workspace Rust. Consulte os [testes de LIS-01](../../crates/grade-core/tests/quantity.rs) e o [roteiro do plugin](../../connectors/tracedraw/eng-002/README.md).
 
 Os [originais, transcrições e hashes](../especificacoes/MANIFESTO.md) estão na árvore. O [README](../../README.md) apresenta como preparar e operar o workspace. As [evidências e pendências](VERIFICACAO.md) registram o que foi possível conferir.
 
 ## Retomada
 
-1. Confirmar o destino privado e autorizar ações remotas antes de vincular, executar CI e verificar proteção de `main`.
-2. Submeter a fundação à revisão e ao aceite do responsável. Somente depois, considerar ENG-002, com PLG-01/02, MOD-03/04, D07/D02/D03 e a seção 13 das diretrizes.
+1. Revisar o diff local do ENG-002 e conferir as [evidências](VERIFICACAO.md#eng-002--prova-de-integração-com-tracedraw). A CI remota do diff e a integração dependem de aprovação.
+2. Registrar o aceite formal da fundação e tratar a proteção de `main` com o responsável. A matriz atual mantém os três runners autorizados.
+3. Após revisão, alinhar as referências vigentes à nova ordem dos editores antes de adotar a integração de produção. Tratar os achados técnicos de D07/D02/D03 no desenho do conector.
 
 A fundação segue com três runners, conforme autorizado pelo responsável. A verificação em Apple Silicon fica pendente de ambiente macOS ARM nativo antes de liberar para essa plataforma.
 
