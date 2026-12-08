@@ -1,8 +1,32 @@
-# Evidências da ENG-001
+# Evidências de verificação
+
+## ENG-002 — Prova de integração com TraceDraw
+
+Sessão de 8 de dezembro de 2026. Base `bdaf79407514d2bee277658167426562ee0e6760`, branch `spike/eng-002-tracedraw`. Ensaios no diff local do [cartão ENG-002](BACKLOG.md#eng-002--prova-de-integração-com-tracedraw), com Linux Mint 22.3 x86_64, TraceDraw 0.59.0, plugin `0.1.0`, MCP `2024-11-05`, Python 3.12.3, Rust/Cargo 1.100.1 e cargo-deny 0.19.0. O AppImage instalado foi extraído em pasta temporária devido à indisponibilidade de FUSE. O binário e a resposta MCP identificaram a versão 0.59.0. O atalho local ainda indicava 0.58.0.
+
+| Verificação | Comando e resultado |
+|---|---|
+| Base ENG-001 | `gh pr view 1` retornou o PR integrado com os três jobs aprovados. `gh run list --branch main` reportou CI aprovada no commit de merge `bdaf794`. `gh repo view` confirmou repositório privado. A API de branches reportou `protected: false` e a lista de revisões do PR veio vazia. |
+| Red inicial | `python3 connectors/tracedraw/eng-002/verify.py <tracedraw>` com o comando vazio retornou 1. O desenho ainda tinha uma curva no ponto em que se esperavam duas. |
+| Red do documento homônimo | O mesmo comando, com SVG homônimo e amostra de largura diferente, retornou 1 antes da validação de geometria. O plugin aceitava a amostra de 25 mm com o mesmo identificador. |
+| Green no motor real, PLG-01/02 e MOD-03 | `python3 connectors/tracedraw/eng-002/verify.py <tracedraw>` retornou 0 usando uma instância com `--mcp`. A sessão conferiu `initialize`, enviou `notifications/initialized`, listou capacidades e executou as operações necessárias. Identificou página 1, camada 2, objeto 3 e duplicata 4. A curva original manteve X 20–50 mm e Y 45–60 mm. A duplicata ocupou X 65–95 mm e Y 45–60 mm. Uma chamada de desfazer restaurou o conteúdo da página. |
+| Aceites negativos | O mesmo ensaio observou cinco recusas sem mudança nos dados de `document_info`. Foram exercitados falta de seleção, título diferente, dimensão diferente em documento homônimo, repetição e `Duplicate` indisponível. Somente a indisponibilidade de `Duplicate` usou uma seleção substituta, restrita ao teste. `python3 -O connectors/tracedraw/eng-002/verify.py <tracedraw>` retornou 1 com instrução explícita para rodar com asserts ativos. |
+| Falha de comunicação | Com um substituto temporário que executa `sleep 21` no lugar do editor, o verificador retornou 1. Preservou o diagnóstico do prazo de 10 s para `initialize` e registrou o PID que ainda não havia saído após o fechamento de stdin. O processo substituto se encerrou sozinho. |
+| Editor com janela | TraceDraw 0.59.0 com perfil temporário, Xvfb e OpenGL/llvmpipe. Foi usado **New Plugin → Install as Plugin** e o comando apareceu em **Tools → Plugins**. Sem seleção apareceu a mensagem de recusa e ficou uma forma. Com seleção, surgiram dois retângulos de 30 × 15 mm. **Ctrl+Z** voltou a uma forma. O seletor nativo de arquivo não abriu no display isolado, por isso o ensaio usou o painel Scripts. |
+| Ensaio manual do responsável | Passou nos passos visuais do roteiro apresentado para `1ea2a62`. O responsável relatou que instalou o plugin e acionou o comando pelo menu. Sem seleção, o editor pediu que selecionasse um elemento. Ao selecionar o retângulo azul, a cópia apareceu à direita. **Ctrl+Z** reverteu a ação e o editor foi fechado sem salvar. O relato cobre o ensaio no editor. |
+| Integridade | `sha256sum` confirmou mestre e SVG de trabalho iguais antes e depois do ensaio no editor, com SHA-256 `7bb790ff58cc04bf6862c6373b0778074c45b19e2b9195bf936f54001d01fc5a`. O plugin observado na janela tem SHA-256 `5922ed0f680a1ca1f777f9b45994eb9b360d639b35192dec7644570f18d137c7`. O desenho foi alterado apenas em memória. |
+| Gates do Grade | `RUSTUP_TOOLCHAIN=stable sh scripts/verify.sh` passou com Rust 1.100.1, inclusive os três testes LIS-01 e `advisories ok, bans ok, licenses ok, sources ok`. Permaneceram quatro avisos `license-not-encountered`. O sandbox comum bloqueou a escrita no cache RustSec, e a execução com acesso autorizado ao cache passou. |
+| Revisão | Uma segunda leitura reproduziu a colisão de nome, identificou a fragilidade com Python otimizado e encontrou a descoberta MCP em outra conexão. O diff de entrega inclui o teste e a validação de geometria, a recusa explícita do modo otimizado e o ensaio com uma única sessão MCP. O responsável confirmou a revisão local do diff apresentado para `1ea2a62`. CI remota e integração pendentes. |
+
+O [roteiro de reprodução](../../connectors/tracedraw/eng-002/README.md) fixa a amostra sintética e os comandos de verificação. O SVG importado teve `file: null` em `document_info`, portanto a checagem de geometria complementa o título e o nome da forma no ensaio. A proveniência continua assegurada pelo diretório e pela cópia isolados. Permanecem pendentes a estabilidade de identificação e a detecção de troca da origem (MOD-04/D02), a calibração geral (D03), o contrato do Grade (D07) e a homologação em outros sistemas. A árvore Rust e suas dependências não receberam alterações.
+
+Fontes da integração. [Plugin JavaScript](https://tracedraw.github.io/tracedraw/help/en/customize/plugins.html) · [MCP do TraceDraw 0.59.0](https://raw.githubusercontent.com/tracedraw/tracedraw/v0.59.0/docs/behavior/mcp.md) · [Ciclo MCP 2024-11-05](https://modelcontextprotocol.io/specification/2024-11-05/basic/lifecycle)
+
+## ENG-001 — Fundação
 
 Sessão local de 7 de dezembro de 2026 em Linux Mint 22.3 x86_64. Consulte [ambiente](AMBIENTE.md), [tarefa](BACKLOG.md) e [referências vigentes](../especificacoes/MANIFESTO.md).
 
-## Comandos e resultados
+### Comandos e resultados
 
 | Verificação | Evidência |
 |---|---|
@@ -17,7 +41,7 @@ Sessão local de 7 de dezembro de 2026 em Linux Mint 22.3 x86_64. Consulte [ambi
 | Lockfile | `cargo generate-lockfile --offline` gerou o lockfile com Cargo 1.100.1. `cargo metadata --offline --locked --format-version 1 --no-deps` e `cargo build --workspace --locked` passaram. |
 | Git | A identidade Git configurada pelo responsável foi confirmada com `git var GIT_AUTHOR_IDENT` e `git var GIT_COMMITTER_IDENT`. O commit inicial em `main` é `b84b499`. `git remote -v` não apresentou entradas. `git check-ignore` confirmou exclusão de saídas, banco, credenciais e ambiente de teste, e inclusão potencial de Cargo.lock, manifesto e testes. Os 32 arquivos da fundação, incluindo o lockfile, estão no índice. `git diff --cached --check` e `git diff --exit-code` retornaram 0. |
 
-## Rastrear e reproduzir o teste de LIS-01
+### Rastrear e reproduzir o teste de LIS-01
 
 Na [especificação](../especificacoes/Grade_Especificacao_Funcional.txt), busque `LIS-01   Criar e editar linhas por vestimenta`. A regra exige quantidade inteira e positiva. O [cartão ENG-001](BACKLOG.md) liga essa condição aos [testes](../../crates/grade-core/tests/quantity.rs) e à [função](../../crates/grade-core/src/lib.rs). A implementação interpreta um campo recebido como inteiro positivo representável por `NonZeroU64`. A capacidade do tipo é um limite de representação. O incremento cobre apenas essa condição e não fixa limites de negócio, normalização de planilha nem valor padrão.
 
@@ -29,7 +53,7 @@ Na [especificação](../especificacoes/Grade_Especificacao_Funcional.txt), busqu
 
 Para reproduzir, mantenha os testes e o lockfile em uma cópia descartável do workspace. Deixe `lib.rs` apenas com `#![forbid(unsafe_code)]` e execute `cargo test --workspace --test quantity --locked`. Restaure a função e repita o teste.
 
-## Gates executados na retomada
+### Gates executados na retomada
 
 O verificador foi executado com Cargo/Rust 1.100.1, selecionado pelo pin do projeto em um diretório temporário de rustup que aponta para a instalação estável existente.
 
@@ -44,13 +68,13 @@ O verificador foi executado com Cargo/Rust 1.100.1, selecionado pelo pin do proj
 | CI para PR e main | A captura enviada pelo responsável mostra o workflow de push com Ubuntu, Windows e macOS Intel aprovados. O macOS ARM ficou sem runner hospedado após várias tentativas. O workflow também registrou erro interno do GitHub e aviso de capacidade desse runner. No PR, Ubuntu, Windows e macOS Intel voltaram a passar. O macOS 15 ARM novamente ficou sem runner hospedado. O responsável relatou o mesmo problema na tentativa com macOS 26 ARM. Após reiteradas tentativas, o responsável autorizou seguir com a matriz de três runners. O verificador comum continua obrigatório nos três. |
 | Homologação de editor, SO e desempenho | Pendente dos incrementos correspondentes e dos ambientes reais. Consulte a matriz e roteiro manual em [AMBIENTE.md](AMBIENTE.md). |
 
-## Verificação no terminal do responsável
+### Verificação no terminal do responsável
 
 O responsável relatou a saída de `RUSTUP_TOOLCHAIN=stable sh scripts/verify.sh` após `805958e`. Formatação, compilação, Clippy e os três testes passaram. O cargo-deny retornou `advisories ok, bans ok, licenses ok, sources ok`. Os quatro avisos `license-not-encountered` indicam licenças permitidas ainda não usadas pelo workspace sem dependências externas.
 
 O checkout foi atualizado para v6.0.2, fixado pelo SHA oficial e com suporte nativo a Node 24. Os três jobs que receberam runners no PR passaram com o checkout atualizado.
 
-## Checklist do roteiro, seção 10
+### Checklist do roteiro, seção 10
 
 | Item | Estado e evidência |
 |---|---|
