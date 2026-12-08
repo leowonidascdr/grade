@@ -16,7 +16,7 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 
 ## ENG-002 — Prova de integração com TraceDraw
 
-- Tipo — investigação. Prioridade — marco 1. Estado — Em revisão, com revisão local e ensaio manual confirmados pelo responsável. CI remota pendente.
+- Tipo — investigação. Prioridade — marco 1. Estado — Concluído no escopo da prova. Revisão local e ensaio manual confirmados pelo responsável. O [PR #2](https://github.com/leowonidascdr/grade/pull/2) foi integrado em `main` no commit `85f469f`, com [CI pós-merge aprovada](https://github.com/leowonidascdr/grade/actions/runs/48080444868).
 - Vínculos — PLG-01/02, MOD-03/04, D07/D02/D03 e [Diretrizes de engenharia §13](../especificacoes/MANIFESTO.md). A [ADR-0001](../adr/0001-ambiente-de-verificacao.md) fornece o contexto de verificação da base.
 - Direção do responsável em 8 de dezembro de 2026 — antecipar TraceDraw no Linux e retomar CorelDRAW em Windows posteriormente. A ordem original ainda consta em PLG-01, no registro tecnológico §1 e nas diretrizes §13. Alinhar essas referências com o responsável antes de aplicar a ordem à produção.
 - Objetivo — consultar versão e capacidades por IPC local, inspecionar documento, página, camada, seleção e limites, e executar uma duplicação real em cópia sintética. Usar um plugin JavaScript carregado pelo editor e exercitar o mesmo comando pelo MCP local em modo sem janela.
