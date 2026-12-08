@@ -9,9 +9,9 @@ Os [originais, transcrições e hashes](../especificacoes/MANIFESTO.md) estão n
 
 ## Retomada
 
-1. Revisar o diff local do ENG-002 e conferir as [evidências](VERIFICACAO.md#eng-002--prova-de-integração-com-tracedraw). A CI remota do diff e a integração dependem de aprovação.
+1. Aguardar autorização para publicar a branch do ENG-002, abrir o PR e conferir os gates remotos. O responsável confirmou a revisão local do diff apresentado para `1ea2a62` e o ensaio manual. [Evidências](VERIFICACAO.md#eng-002--prova-de-integração-com-tracedraw)
 2. Registrar o aceite formal da fundação e tratar a proteção de `main` com o responsável. A matriz atual mantém os três runners autorizados.
-3. Após revisão, alinhar as referências vigentes à nova ordem dos editores antes de adotar a integração de produção. Tratar os achados técnicos de D07/D02/D03 no desenho do conector.
+3. Alinhar as referências vigentes à nova ordem dos editores antes de adotar a integração de produção. Tratar os achados técnicos de D07/D02/D03 no desenho do conector.
 
 A fundação segue com três runners, conforme autorizado pelo responsável. A verificação em Apple Silicon fica pendente de ambiente macOS ARM nativo antes de liberar para essa plataforma.
 
