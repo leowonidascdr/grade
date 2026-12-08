@@ -41,7 +41,7 @@ O verificador foi executado com Cargo/Rust 1.100.1, selecionado pelo pin do proj
 | `cargo test --workspace --locked` | Passou. 3 testes de comportamento, 0 falhas. |
 | `cargo deny check` | Bloqueado na busca da base RustSec. Com cargo-deny 0.19.0, o verificador retornou 1 ao tentar acessar `https://github.com/RustSec/advisory-db`. O diagnóstico com curl confirmou falha de resolução de `github.com`. |
 | `cargo deny check bans licenses sources` | Passou isoladamente, com quatro avisos de licenças permitidas ainda não usadas. O workspace mínimo só contém o crate privado e não depende de crates externos. |
-| CI para PR e main | A captura enviada pelo responsável mostra o workflow de push com Ubuntu, Windows e macOS Intel aprovados. O macOS ARM ficou sem runner hospedado após várias tentativas. O workflow também registrou erro interno do GitHub e aviso de capacidade desse runner. No PR, Ubuntu, Windows e macOS Intel voltaram a passar. O macOS 15 ARM novamente ficou sem runner hospedado. O responsável relatou o mesmo problema na tentativa com macOS 26 ARM. A matriz voltou a usar macOS 15 para ambas as arquiteturas. |
+| CI para PR e main | A captura enviada pelo responsável mostra o workflow de push com Ubuntu, Windows e macOS Intel aprovados. O macOS ARM ficou sem runner hospedado após várias tentativas. O workflow também registrou erro interno do GitHub e aviso de capacidade desse runner. No PR, Ubuntu, Windows e macOS Intel voltaram a passar. O macOS 15 ARM novamente ficou sem runner hospedado. O responsável relatou o mesmo problema na tentativa com macOS 26 ARM. Após reiteradas tentativas, o responsável autorizou seguir com a matriz de três runners. O verificador comum continua obrigatório nos três. |
 | Homologação de editor, SO e desempenho | Pendente dos incrementos correspondentes e dos ambientes reais. Consulte a matriz e roteiro manual em [AMBIENTE.md](AMBIENTE.md). |
 
 ## Verificação no terminal do responsável
@@ -66,7 +66,7 @@ O checkout foi atualizado para v6.0.2, fixado pelo SHA oficial e com suporte nat
 | Git, arquivos relevantes, ignore, histórico e conferência de dados | OK para o escopo local. Main local criada, ignore exercitado, árvore revisada e commit inicial registrado. |
 | Modelos de tarefa, defeito, PR e ADR | OK. Modelos em `.github` e `docs/adr`. |
 | CI versionada e coerente com verificação local | OK na árvore local. O workflow versionado usa o verificador comum. Execução remota parcial no primeiro push. |
-| Privacidade do remoto, CI executada e proteção de main | Parcial. A captura confirma execução no GitHub. Faltam a aprovação do job macOS ARM no PR e a confirmação da visibilidade privada e da proteção de main. |
+| Privacidade do remoto, CI executada e proteção de main | Parcial. A captura confirma execução no GitHub. Faltam a aprovação dos três jobs para a matriz atualizada em PR e em main, e a confirmação da visibilidade privada e da proteção de main. |
 | Ambientes, plataformas e verificações não cobertos identificados | OK. [AMBIENTE.md](AMBIENTE.md) e tabela de gates. |
 | Nenhuma D01–D10 fechada | OK. Pendências preservadas e referenciadas em [ESTADO.md](ESTADO.md). |
 | Nenhuma funcionalidade demonstrativa declarada real | OK. Entrega restrita à fundação e à regra inicial. |
