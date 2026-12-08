@@ -16,17 +16,17 @@ A fundação precisa de uma verificação reproduzível no computador local e em
 
 ## Proposta
 
-Fixar Rust 1.100.1 e cargo-deny 0.19.0. Usar um script POSIX único para as verificações locais e em CI, com o shell disponível no Git for Windows. Manter o workflow de GitHub Actions pronto para avaliação, com Linux x64, Windows x64, macOS Apple Silicon e Intel, e checkout fixado por SHA.
+Fixar Rust 1.100.1 e cargo-deny 0.19.0. Usar um script POSIX único para as verificações locais e em CI, com o shell disponível no Git for Windows. Manter o workflow de GitHub Actions pronto para avaliação, com Linux x64, Windows x64 e macOS Intel, e checkout fixado por SHA. A pedido do responsável, Apple Silicon fica fora da matriz da fundação após repetidas falhas de alocação nos runners macOS 15 e 26 ARM.
 
 A política inicial de dependências externas permite MIT, Apache 2.0 e BSD de duas e três cláusulas. Revisões futuras precisam avaliar dependências diretas e transitivas e os termos específicos de Slint e dos SDKs antes de adotá-los. A política proíbe as dependências WebView identificadas na configuração e origens Git/registries desconhecidas.
 
 ## Consequências e riscos
 
-A disponibilidade de cada imagem depende do plano e do provedor. Os runners cobrem verificações de engenharia. A homologação das versões mínimas e do editor requer ambientes representativos. O comando de análise de advisories precisa de acesso à base RustSec. Se o provedor mudar, o script pode ser reutilizado e o workflow substituído mediante revisão.
+A disponibilidade de cada imagem depende do plano e do provedor. Os runners cobrem verificações de engenharia. A homologação das versões mínimas e do editor requer ambientes representativos. Antes de liberar para Apple Silicon, executar os gates e cenários aplicáveis em macOS ARM nativo e registrar as evidências. O comando de análise de advisories precisa de acesso à base RustSec. Se o provedor mudar, o script pode ser reutilizado e o workflow substituído mediante revisão.
 
 ## Critérios de verificação
 
-Executar `sh scripts/verify.sh` com as versões fixadas, demonstrar código de saída em cenário inválido e verificar os quatro jobs em PR e em `main`. Confirmar a proteção de `main` no remoto privado após autorização.
+Executar `sh scripts/verify.sh` com as versões fixadas, demonstrar código de saída em cenário inválido e verificar os três jobs da matriz em PR e em `main`. Confirmar a proteção de `main` no remoto privado após autorização.
 
 ## Referências
 
@@ -34,4 +34,4 @@ Executar `sh scripts/verify.sh` com as versões fixadas, demonstrar código de s
 - [Rust 1.100.1](https://blog.rust-lang.org/2026/11/27/Rust-1.100.1/)
 - [Configuração do cargo-deny 0.19.0](https://github.com/EmbarkStudios/cargo-deny/blob/0.19.0/deny.template.toml)
 - [Runners privados](https://docs.github.com/en/actions/reference/runners/github-hosted-runners#standard-github-hosted-runners-for-private-repositories)
-- [Checkout v4.3.1](https://github.com/actions/checkout/releases/tag/v4.3.1)
+- [Checkout v6.0.2](https://github.com/actions/checkout/releases/tag/v6.0.2)
