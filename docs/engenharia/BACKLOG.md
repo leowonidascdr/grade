@@ -5,7 +5,7 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 ## ENG-001 — Fundação
 
 - Tipo — engenharia. Prioridade — marco 0.
-- Estado — Concluída. Integrada no PR #1 com CI aprovada no PR e em `main`. Cinco gates locais aprovados. O responsável aceitou a fundação em 9 de dezembro de 2026 e confirmou integração somente por PR, com revisão humana e CI verde, enquanto o plano do remoto privado não oferecer proteção de `main`. [Evidências e aceite](VERIFICACAO.md#retomada-do-aceite-da-fundação).
+- Estado — Concluída. Integrada no PR #1 com CI aprovada no PR e em `main`. Cinco gates locais aprovados. O responsável aceitou a fundação em 9 de dezembro de 2026 e confirmou integração somente por PR, com revisão humana e CI verde, enquanto o plano do remoto privado não oferecer proteção de `main`. O registro do aceite foi integrado pelo PR #4 em `3768725`, com CI aprovada em `main`. [Evidências e aceite](VERIFICACAO.md#retomada-do-aceite-da-fundação).
 - Vínculos — roteiro §§2–11, diretrizes §§7–9 e §13, LIS-01 (quantidade positiva), [ADR-0001 proposta](../adr/0001-ambiente-de-verificacao.md).
 - Escopo — referências fiéis, Git, documentação operacional, Cargo Workspace, regra mínima com teste, verificação local e CI.
 - Fora do escopo — interface, importação, banco, licenciamento, conectores, empacotamento e decisões D01–D10.
@@ -27,7 +27,7 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 
 ## ENG-003 — Primeiro recorte de domínio de U01
 
-- Estado — Em revisão local na branch `feat/eng-003-u01`, a partir de `adccc21`. Cinco gates locais aprovados. Revisão humana e CI do recorte pendentes. Aceite da fundação registrado no commit local `8f84a1b`. [Evidências](VERIFICACAO.md#eng-003--primeiro-recorte-de-domínio-de-u01).
+- Estado — Concluído no escopo de domínio. O responsável confirmou a revisão humana do diff final `0427f12`. O recorte foi integrado em `main` pelo PR #5 no commit `4d04a7d`. Os cinco gates locais e a CI do PR e de `main` passaram. [Evidências](VERIFICACAO.md#eng-003--primeiro-recorte-de-domínio-de-u01).
 - Vínculos — PRJ-02, CAT-01 e LIS-03 no cenário U01 da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt). O recorte usa identidades de vestimenta fornecidas pelo catálogo em memória. Persistência e reconciliação de importação ficam nos recortes que dependem de D01/D06.
 - Objetivo e aceite — dado um catálogo sintético com Camisa esportiva e Calção, selecionar ambas no rascunho, remover a primeira e confirmar um projeto contendo apenas Calção. A seção Esportiva continua no mesmo catálogo. Adicionar Camisa ao projeto uma vez e recusar nova inclusão sem alteração da seleção.
 - Casos negativos e limites — nome vazio mantém o rascunho para correção, seleção vazia é válida, uma vestimenta ausente do catálogo é recusada e alternar uma seleção afeta apenas a vestimenta escolhida. O catálogo fica disponível antes e depois da confirmação.
