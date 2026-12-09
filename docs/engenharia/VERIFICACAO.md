@@ -1,5 +1,19 @@
 # Evidências de verificação
 
+## ENG-003 — Consulta de catálogo em U02
+
+Sessão de 9 de dezembro de 2026 na branch `feat/eng-003-u02-busca`, base `43da505`, em Linux x86_64 com Rust 1.100.1 e cargo-deny 0.19.0. O recorte cobre as regras de consulta de CAT-02 e CAT-03 no núcleo. Os dados de teste incluem uma subseção em um nível mais profundo. [Cartão](BACKLOG.md#eng-003--consulta-de-catálogo-em-u02) · [Testes](../../crates/grade-core/tests/catalog_search.rs).
+
+| Etapa | Verificação e resultado |
+|---|---|
+| Base | `43da505` passou nos cinco gates locais, com oito testes aprovados, e na CI pós-merge em Linux, Windows e macOS Intel. [CI da base](https://github.com/leowonidascdr/grade/actions/runs/48289310114). |
+| Red inicial | `cargo test --workspace --locked --test catalog_search` retornou 101 com E0432 e E0599 pela ausência da API de busca. |
+| Red de normalização | Com a busca limitada à conversão de caixa, o mesmo comando retornou 101. `CALCAO INFER SPORT` não encontrou Calção e `top tecnico` não encontrou Top de treino sob Treino técnico. |
+| Green | `cargo test --workspace --locked --test catalog_search` retornou 0 com sete testes aprovados. A consulta vazia ou pelo ancestral manteve as vestimentas na ordem do catálogo. A consulta `top` preservou seus ancestrais uma vez cada. Foram exercitados termos parciais em ordem diferente, acentos compostos e decompostos, nível mais profundo, seções homônimas em ramos distintos, seção vazia na navegação e consulta sem resultado. |
+| Dependências | `cargo generate-lockfile --offline` resolveu `unicode-normalization` 0.1.25, `tinyvec` 1.10.0 e `tinyvec_macros` 0.1.1. A decomposição canônica com `nfd` e `is_combining_mark` permite ignorar acentos na busca. As três dependências de crates.io oferecem licenças MIT ou Apache-2.0, aceitas pela política do workspace. [API verificada](https://docs.rs/unicode-normalization/0.1.25/unicode_normalization/). |
+| Gates do recorte | `sh scripts/verify.sh` retornou 0 com 15 testes aprovados. O cargo-deny reportou `advisories ok, bans ok, licenses ok, sources ok` e preservou os avisos `license-not-encountered` para BSD-2-Clause e BSD-3-Clause. |
+| Revisão e integração | Revisão humana e CI do PR pendentes. O cenário de criação efetiva de subseções de CAT-04 e a interação no seletor serão verificados nos recortes correspondentes. |
+
 ## ENG-003 — Primeiro recorte de domínio de U01
 
 Sessão de 9 de dezembro de 2026 na branch `feat/eng-003-u01`, base `adccc21`, em Linux x86_64 com Rust 1.100.1 e cargo-deny 0.19.0. O recorte cobre PRJ-02, CAT-01 e LIS-03 no núcleo, com catálogo sintético em memória. [Cartão](BACKLOG.md#eng-003--primeiro-recorte-de-domínio-de-u01) · [Testes](../../crates/grade-core/tests/project_selection.rs).

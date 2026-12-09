@@ -3,3 +3,6 @@ name = "grade-core"
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+[dependencies]
+unicode-normalization = "0.1.25"

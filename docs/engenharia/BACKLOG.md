@@ -34,6 +34,16 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Escopo — leitura do catálogo e seleção no núcleo Rust. Interface, persistência, edição do catálogo, campos opcionais, registros por vestimenta e retirada após confirmação ficam para outros recortes.
 - Teste e reversão — testes de domínio com dados sintéticos e verificador oficial. Alterações em memória, sem migração ou efeitos externos. Reverter pelo commit do recorte em PR, se necessário.
 
+## ENG-003 — Consulta de catálogo em U02
+
+- Estado — Em revisão local na branch `feat/eng-003-u02-busca`, a partir de `43da505`. Os testes do recorte e os cinco gates locais passaram. Revisão humana e CI do PR pendentes. [Evidências](VERIFICACAO.md#eng-003--consulta-de-catálogo-em-u02).
+- Vínculos — CAT-02 e CAT-03 no cenário U02 da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt). A consulta reaproveita o catálogo em memória de U01.
+- Objetivo e aceite — dada a seção Parte Superior com Camisa esportiva, Regata e Top, uma consulta vazia reúne as três vestimentas sob um único pai. Buscar `top` mantém Esportiva e Parte Superior uma vez cada e retorna a vestimenta correspondente. Vários termos podem combinar o nome da vestimenta com a seção e seus ancestrais em qualquer ordem, ignorando caixa e acentos.
+- Casos negativos e limites — termo sem correspondência produz resultado vazio, ramos homônimos mantêm suas identidades, e a consulta de um ramo mais profundo preserva todos os ancestrais. A consulta mantém a ordem e os nomes do catálogo de origem. A navegação por nível continua acessando os filhos imediatos, inclusive as seções vazias.
+- Escopo — leitura e busca no núcleo Rust. O cadastro de seções e vestimentas (CAT-04), os atalhos e a seleção na interface, e a persistência ficam para outros recortes.
+- Dependência — `unicode-normalization` usa a decomposição canônica para tratar acentos compostos e decompostos na busca. O lockfile fixa a versão `0.1.25` e suas duas transitivas. [API da versão adotada](https://docs.rs/unicode-normalization/0.1.25/unicode_normalization/).
+- Teste e reversão — testes de domínio com catálogo sintético e verificador oficial. Alteração de consulta sem gravação de dados. Reverter pelo commit do recorte em PR, se necessário.
+
 ## Marcos seguintes
 
 As prioridades refletem a ordem dos marcos. As ADRs específicas futuras serão abertas quando houver decisão correspondente.
