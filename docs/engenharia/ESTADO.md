@@ -7,7 +7,7 @@
 - Marco 2, consulta de catálogo em U02 — em revisão local na branch `feat/eng-003-u02-busca`, a partir de `43da505`. A busca agrupa as vestimentas pelos ancestrais e ignora caixa e acentos. [Cartão](BACKLOG.md#eng-003--consulta-de-catálogo-em-u02) · [Evidências](VERIFICACAO.md#eng-003--consulta-de-catálogo-em-u02).
 - A `main` inclui também a validação de quantidade de LIS-01 e o plugin de prova TraceDraw isolado do workspace Rust. [Testes de LIS-01](../../crates/grade-core/tests/quantity.rs) · [Roteiro do plugin](../../connectors/tracedraw/eng-002/README.md).
 
-Os [originais, transcrições e hashes](../especificacoes/MANIFESTO.md) estão na árvore. O [README](../../README.md) apresenta como preparar e operar o workspace. As [evidências e pendências](VERIFICACAO.md) registram o que foi possível conferir.
+Os [originais, transcrições e hashes](../especificacoes/MANIFESTO.md) estão na árvore. A preparação e a operação do workspace constam em [AMBIENTE.md](AMBIENTE.md) e [FLUXO.md](FLUXO.md). As [evidências e pendências](VERIFICACAO.md) registram o que foi possível conferir.
 
 ## Retomada
 
