@@ -1,7 +1,7 @@
 # Estado do Grade
 
 - Raiz — `/home/leonidas/Projetos/autodraw/Grade`
-- Marco 0, tarefa [ENG-001](BACKLOG.md), integrado pelo PR #1. Em 8 de dezembro de 2026, foi confirmada CI aprovada no PR e em `main` no commit de merge `bdaf794`, além da visibilidade privada do remoto. A API reportou `protected: false` para a branch, e o PR não contém revisão formal. Esses dois itens seguem pendentes para encerrar o marco.
+- Marco 0, tarefa [ENG-001](BACKLOG.md), concluído com aceite do responsável em 9 de dezembro de 2026. A fundação foi integrada pelo PR #1, com CI aprovada no PR e no merge `bdaf794`. A proteção de `main` está indisponível no plano atual do remoto privado. O responsável confirmou integração somente por PR, com revisão humana e CI verde. [Evidências e aceite](VERIFICACAO.md#retomada-do-aceite-da-fundação).
 - Marco 1, tarefa [ENG-002](BACKLOG.md#eng-002--prova-de-integração-com-tracedraw), concluída no escopo da prova. O [PR #2](https://github.com/leowonidascdr/grade/pull/2) foi integrado em `main` no commit `85f469f`, com [CI pós-merge aprovada](https://github.com/leowonidascdr/grade/actions/runs/48080444868). O responsável priorizou TraceDraw no Linux e deixou CorelDRAW para um incremento posterior no Windows.
 - Implementação atual — Cargo Workspace mínimo com a condição de quantidade de LIS-01 e plugin de prova TraceDraw isolado do workspace Rust. Consulte os [testes de LIS-01](../../crates/grade-core/tests/quantity.rs) e o [roteiro do plugin](../../connectors/tracedraw/eng-002/README.md).
 
@@ -9,8 +9,8 @@ Os [originais, transcrições e hashes](../especificacoes/MANIFESTO.md) estão n
 
 ## Retomada
 
-1. Registrar o aceite formal da fundação e tratar a proteção de `main` com o responsável. A matriz atual mantém os três runners autorizados.
-2. Alinhar as referências vigentes à nova ordem dos editores antes de adotar a integração de produção. Tratar os achados técnicos de D07/D02/D03 no desenho do conector.
+1. Detalhar o primeiro recorte do ENG-003 no backlog. A proposta inicial cobre, no domínio, a seleção de vestimentas e a prevenção de inclusão duplicada no cenário U01 (PRJ-02, CAT-01 e LIS-03).
+2. Antes da integração gráfica de produção, alinhar as referências à ordem de editores priorizada e tratar D07/D02/D03 no desenho do conector.
 
 A fundação segue com três runners, conforme autorizado pelo responsável. A verificação em Apple Silicon fica pendente de ambiente macOS ARM nativo antes de liberar para essa plataforma.
 
