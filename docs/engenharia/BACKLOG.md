@@ -5,7 +5,7 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 ## ENG-001 — Fundação
 
 - Tipo — engenharia. Prioridade — marco 0.
-- Estado — Verificação/aceite. Integrada no PR #1 com CI aprovada no PR e em `main`. Cinco gates locais aprovados conforme saída do terminal do responsável. Proteção de `main` e revisão formal pendentes.
+- Estado — Concluída. Integrada no PR #1 com CI aprovada no PR e em `main`. Cinco gates locais aprovados. O responsável aceitou a fundação em 9 de dezembro de 2026 e confirmou integração somente por PR, com revisão humana e CI verde, enquanto o plano do remoto privado não oferecer proteção de `main`. [Evidências e aceite](VERIFICACAO.md#retomada-do-aceite-da-fundação).
 - Vínculos — roteiro §§2–11, diretrizes §§7–9 e §13, LIS-01 (quantidade positiva), [ADR-0001 proposta](../adr/0001-ambiente-de-verificacao.md).
 - Escopo — referências fiéis, Git, documentação operacional, Cargo Workspace, regra mínima com teste, verificação local e CI.
 - Fora do escopo — interface, importação, banco, licenciamento, conectores, empacotamento e decisões D01–D10.
@@ -21,7 +21,7 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Direção do responsável em 8 de dezembro de 2026 — antecipar TraceDraw no Linux e retomar CorelDRAW em Windows posteriormente. A ordem original ainda consta em PLG-01, no registro tecnológico §1 e nas diretrizes §13. Alinhar essas referências com o responsável antes de aplicar a ordem à produção.
 - Objetivo — consultar versão e capacidades por IPC local, inspecionar documento, página, camada, seleção e limites, e executar uma duplicação real em cópia sintética. Usar um plugin JavaScript carregado pelo editor e exercitar o mesmo comando pelo MCP local em modo sem janela.
 - Aceite — dada uma cópia sintética e a amostra selecionada, duplicar 45 mm à direita, conferir os limites, o ID distinto e a amostra original intacta, desfazer em uma etapa e verificar o hash do mestre. Título diferente, falta de seleção, repetição, centro ou dimensões divergentes e capacidade indisponível devem produzir erro antes de alterar o desenho.
-- Dependências — fundação integrada por PR #1 com CI verde em `bdaf794`. Revisão formal e proteção da `main` seguem no registro. Para a prova, TraceDraw instalado com plugins JavaScript e as ferramentas MCP listadas no [roteiro](../../connectors/tracedraw/eng-002/README.md).
+- Dependências — fundação integrada por PR #1 com CI verde em `bdaf794`. Revisão formal e proteção da `main` seguem no registro do ENG-001. Para a prova, TraceDraw instalado com plugins JavaScript e as ferramentas MCP listadas no [roteiro](../../connectors/tracedraw/eng-002/README.md).
 - Risco e reversão — usar SVG sintético, cópia isolada e perfil descartável. Desfazer ou fechar a cópia e remover o plugin do perfil de ensaio. A operação não grava arquivos.
 - Limite — resolução definitiva de identidade, coordenadas e contrato, qualquer operação comercial, autorização comercial, homologação multiplataforma e implementação para CorelDRAW ficam em incrementos posteriores. [Evidências](VERIFICACAO.md#eng-002--prova-de-integração-com-tracedraw).
 

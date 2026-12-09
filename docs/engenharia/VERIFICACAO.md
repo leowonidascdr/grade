@@ -93,8 +93,21 @@ O checkout foi atualizado para v6.0.2, fixado pelo SHA oficial e com suporte nat
 | Git, arquivos relevantes, ignore, histórico e conferência de dados | OK para o escopo local. Main local criada, ignore exercitado, árvore revisada e commit inicial registrado. |
 | Modelos de tarefa, defeito, PR e ADR | OK. Modelos em `.github` e `docs/adr`. |
 | CI versionada e coerente com verificação local | OK na árvore local. O workflow versionado usa o verificador comum. Execução remota parcial no primeiro push. |
-| Privacidade do remoto, CI executada e proteção de main | Parcial. A captura confirma execução no GitHub. Faltam a aprovação dos três jobs para a matriz atualizada em PR e em main, e a confirmação da visibilidade privada e da proteção de main. |
+| Privacidade do remoto, CI executada e proteção de main | Parcial. Repositório privado confirmado e três jobs aprovados no PR e em `main`. Proteção indisponível no plano atual. Consulte a retomada abaixo. |
 | Ambientes, plataformas e verificações não cobertos identificados | OK. [AMBIENTE.md](AMBIENTE.md) e tabela de gates. |
 | Nenhuma D01–D10 fechada | OK. Pendências preservadas e referenciadas em [ESTADO.md](ESTADO.md). |
 | Nenhuma funcionalidade demonstrativa declarada real | OK. Entrega restrita à fundação e à regra inicial. |
-| Relatório recebido e aprovação humana | Pendente. [ESTADO.md](ESTADO.md) e este relatório preparados para revisão. |
+| Relatório recebido e aprovação humana | Aceite registrado pelo responsável em 9 de dezembro de 2026. Consulte a retomada abaixo. |
+
+### Retomada do aceite da fundação
+
+Em 9 de dezembro de 2026, na branch `docs/eng-001-aceite` a partir de `adccc21`, a retomada foi limitada aos registros de engenharia e à coleta de evidências do ENG-001.
+
+| Verificação | Evidência |
+|---|---|
+| Gates locais | `sh scripts/verify.sh` parou com retorno 1 no sandbox ao tentar escrever em `~/.rustup/tmp`. Com acesso autorizado ao cache, o mesmo comando instalou a toolchain fixada e retornou 0 no Linux x86_64, com Rust 1.100.1, cargo-deny 0.19.0 e três testes LIS-01 aprovados. O cargo-deny manteve os quatro avisos `license-not-encountered` e reportou `advisories ok, bans ok, licenses ok, sources ok`. Os arquivos usados pelos gates são os de `adccc21`. |
+| CI da base | `gh run list --branch main` confirmou CI aprovada em `adccc21` e no merge da fundação `bdaf794`. [CI de `adccc21`](https://github.com/leowonidascdr/grade/actions/runs/48130652732) · [CI de `bdaf794`](https://github.com/leowonidascdr/grade/actions/runs/48029703195). |
+| Proteção de `main` | `gh api repos/leowonidascdr/grade/branches/main` retornou `protected: false` em `adccc21`. A consulta ao endpoint `/branches/main/protection` retornou HTTP 403 indicando que o recurso exige plano compatível para este repositório privado. [Disponibilidade da proteção](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches). |
+| Aceite humano | O responsável aceitou a fundação nesta sessão, após receber o relatório e o PR de referência, com a resposta “Sim, somente com revisão humana e CI verde. Siga.” A consulta ao PR #1 retornou listas vazias de revisões e comentários. [PR #1](https://github.com/leowonidascdr/grade/pull/1) · [Checklist humano, roteiro §15](../referencias/Grade_Roteiro_de_Inicializacao_e_Operacao.txt). |
+
+Enquanto o repositório privado estiver no plano atual, o procedimento aceito aplica o [fluxo vigente](FLUXO.md) por conferência do mantenedor. Integrar mudanças por PR, após registro de revisão humana e sucesso dos três jobs `Verify` no SHA do PR. Proibir push direto, force push e reescrita de `main` pelo procedimento e conferir a CI no SHA integrado. Esse controle é manual. Antes da distribuição crítica, habilitar proteção no provedor com PR obrigatório, os três checks `Verify` e bloqueio de force push, ou migrar para um remoto privado com controles equivalentes, conforme o roteiro §8.
