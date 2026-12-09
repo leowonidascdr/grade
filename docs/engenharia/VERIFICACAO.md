@@ -1,5 +1,18 @@
 # Evidências de verificação
 
+## ENG-003 — Primeiro recorte de domínio de U01
+
+Sessão de 9 de dezembro de 2026 na branch `feat/eng-003-u01`, base `adccc21`, em Linux x86_64 com Rust 1.100.1 e cargo-deny 0.19.0. O recorte cobre PRJ-02, CAT-01 e LIS-03 no núcleo, com catálogo sintético em memória. [Cartão](BACKLOG.md#eng-003--primeiro-recorte-de-domínio-de-u01) · [Testes](../../crates/grade-core/tests/project_selection.rs).
+
+| Etapa | Verificação e resultado |
+|---|---|
+| Base | `adccc21` teve os cinco gates locais e a CI aprovados na retomada da fundação. [CI da base](https://github.com/leowonidascdr/grade/actions/runs/48130652732). |
+| Red inicial | `cargo test --workspace --locked --test project_selection` retornou 101 com E0432 porque os módulos `catalog` e `project` ainda não existiam. |
+| Red de U01 | `cargo test --workspace --locked --test project_selection u01_confirms_the_remaining_selection_and_rejects_duplicate_additions` retornou 101. A segunda inclusão da Camisa esportiva devolveu `Ok(())` no lugar de `Err(AlreadyIncluded)`. |
+| Green | `cargo test --workspace --locked --test project_selection` retornou 0 com cinco testes aprovados. O cenário U01 confirmou só Calção, manteve Esportiva acessível e aceitou uma única inclusão da Camisa. Os outros testes cobriram alternância de seleção, nome vazio com correção, seleção vazia e recusa de vestimenta desconhecida sem mutação. |
+| Gates do recorte | `sh scripts/verify.sh` retornou 0 no diff de implementação, com oito testes aprovados no workspace. O cargo-deny reportou `advisories ok, bans ok, licenses ok, sources ok` e preservou os quatro avisos `license-not-encountered`. |
+| Revisão e integração | Revisão humana, CI do PR e verificação pós-merge pendentes. Os testes cobrem as regras de domínio. O aceite de interface e o comportamento salvo de U01 serão verificados nos recortes correspondentes. |
+
 ## ENG-002 — Prova de integração com TraceDraw
 
 Sessão de 8 de dezembro de 2026. Base `bdaf79407514d2bee277658167426562ee0e6760`, branch `spike/eng-002-tracedraw`. Ensaios no diff local do [cartão ENG-002](BACKLOG.md#eng-002--prova-de-integração-com-tracedraw), com Linux Mint 22.3 x86_64, TraceDraw 0.59.0, plugin `0.1.0`, MCP `2024-11-05`, Python 3.12.3, Rust/Cargo 1.100.1 e cargo-deny 0.19.0. O AppImage instalado foi extraído em pasta temporária devido à indisponibilidade de FUSE. O binário e a resposta MCP identificaram a versão 0.59.0. O atalho local ainda indicava 0.58.0.

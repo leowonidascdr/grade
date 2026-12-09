@@ -1,5 +1,8 @@
 #![forbid(unsafe_code)]
 
+pub mod catalog;
+pub mod project;
+
 use std::num::{NonZeroU64, ParseIntError};
 
 /// Parses an already selected quantity field as a positive integer (LIS-01).

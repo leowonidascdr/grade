@@ -1,0 +1,93 @@
+use crate::catalog::{Catalog, GarmentId};
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct MissingProjectName;
+
+#[derive(Debug, Eq, PartialEq)]
+pub enum GarmentSelectionError {
+    UnknownGarment,
+    AlreadyIncluded,
+}
+
+pub struct ProjectDraft {
+    name: String,
+    garments: Vec<GarmentId>,
+}
+
+impl ProjectDraft {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            garments: Vec::new(),
+        }
+    }
+
+    pub fn set_name(&mut self, name: impl Into<String>) {
+        self.name = name.into();
+    }
+
+    pub fn garments(&self) -> &[GarmentId] {
+        &self.garments
+    }
+
+    pub fn toggle_garment(
+        &mut self,
+        catalog: &Catalog,
+        id: &GarmentId,
+    ) -> Result<(), GarmentSelectionError> {
+        if !catalog.contains_garment(id) {
+            return Err(GarmentSelectionError::UnknownGarment);
+        }
+        if !self.remove_garment(id) {
+            self.garments.push(id.clone());
+        }
+        Ok(())
+    }
+
+    pub fn remove_garment(&mut self, id: &GarmentId) -> bool {
+        let previous_count = self.garments.len();
+        self.garments.retain(|selected| selected != id);
+        self.garments.len() != previous_count
+    }
+
+    pub fn confirm(&self) -> Result<Project, MissingProjectName> {
+        if self.name.trim().is_empty() {
+            return Err(MissingProjectName);
+        }
+        Ok(Project {
+            name: self.name.clone(),
+            garments: self.garments.clone(),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Project {
+    name: String,
+    garments: Vec<GarmentId>,
+}
+
+impl Project {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn garments(&self) -> &[GarmentId] {
+        &self.garments
+    }
+
+    pub fn add_garment(
+        &mut self,
+        catalog: &Catalog,
+        id: &GarmentId,
+    ) -> Result<(), GarmentSelectionError> {
+        if !catalog.contains_garment(id) {
+            return Err(GarmentSelectionError::UnknownGarment);
+        }
+        if self.garments.contains(id) {
+            return Err(GarmentSelectionError::AlreadyIncluded);
+        }
+        self.garments.push(id.clone());
+        Ok(())
+    }
+}

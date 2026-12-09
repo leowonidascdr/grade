@@ -25,6 +25,15 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Risco e reversão — usar SVG sintético, cópia isolada e perfil descartável. Desfazer ou fechar a cópia e remover o plugin do perfil de ensaio. A operação não grava arquivos.
 - Limite — resolução definitiva de identidade, coordenadas e contrato, qualquer operação comercial, autorização comercial, homologação multiplataforma e implementação para CorelDRAW ficam em incrementos posteriores. [Evidências](VERIFICACAO.md#eng-002--prova-de-integração-com-tracedraw).
 
+## ENG-003 — Primeiro recorte de domínio de U01
+
+- Estado — Em revisão local na branch `feat/eng-003-u01`, a partir de `adccc21`. Cinco gates locais aprovados. Revisão humana e CI do recorte pendentes. Aceite da fundação registrado no commit local `8f84a1b`. [Evidências](VERIFICACAO.md#eng-003--primeiro-recorte-de-domínio-de-u01).
+- Vínculos — PRJ-02, CAT-01 e LIS-03 no cenário U01 da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt). O recorte usa identidades de vestimenta fornecidas pelo catálogo em memória. Persistência e reconciliação de importação ficam nos recortes que dependem de D01/D06.
+- Objetivo e aceite — dado um catálogo sintético com Camisa esportiva e Calção, selecionar ambas no rascunho, remover a primeira e confirmar um projeto contendo apenas Calção. A seção Esportiva continua no mesmo catálogo. Adicionar Camisa ao projeto uma vez e recusar nova inclusão sem alteração da seleção.
+- Casos negativos e limites — nome vazio mantém o rascunho para correção, seleção vazia é válida, uma vestimenta ausente do catálogo é recusada e alternar uma seleção afeta apenas a vestimenta escolhida. O catálogo fica disponível antes e depois da confirmação.
+- Escopo — leitura do catálogo e seleção no núcleo Rust. Interface, persistência, edição do catálogo, campos opcionais, registros por vestimenta e retirada após confirmação ficam para outros recortes.
+- Teste e reversão — testes de domínio com dados sintéticos e verificador oficial. Alterações em memória, sem migração ou efeitos externos. Reverter pelo commit do recorte em PR, se necessário.
+
 ## Marcos seguintes
 
 As prioridades refletem a ordem dos marcos. As ADRs específicas futuras serão abertas quando houver decisão correspondente.
