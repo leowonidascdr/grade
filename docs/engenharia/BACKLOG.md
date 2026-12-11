@@ -36,13 +36,23 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 
 ## ENG-003 — Consulta de catálogo em U02
 
-- Estado — Em revisão local na branch `feat/eng-003-u02-busca`, a partir de `43da505`. Os testes do recorte e os cinco gates locais passaram. Revisão humana e CI do PR pendentes. [Evidências](VERIFICACAO.md#eng-003--consulta-de-catálogo-em-u02).
+- Estado — Verificação/aceite. O PR #7 integrou a consulta em `ec8f3e2`. Os testes do recorte, os cinco gates locais e a CI pós-merge passaram. O registro da revisão humana do diff final segue pendente. [Evidências](VERIFICACAO.md#eng-003--consulta-de-catálogo-em-u02) · [CI em main](https://github.com/leowonidascdr/grade/actions/runs/48295946638).
 - Vínculos — CAT-02 e CAT-03 no cenário U02 da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt). A consulta reaproveita o catálogo em memória de U01.
 - Objetivo e aceite — dada a seção Parte Superior com Camisa esportiva, Regata e Top, uma consulta vazia reúne as três vestimentas sob um único pai. Buscar `top` mantém Esportiva e Parte Superior uma vez cada e retorna a vestimenta correspondente. Vários termos podem combinar o nome da vestimenta com a seção e seus ancestrais em qualquer ordem, ignorando caixa e acentos.
 - Casos negativos e limites — termo sem correspondência produz resultado vazio, ramos homônimos mantêm suas identidades, e a consulta de um ramo mais profundo preserva todos os ancestrais. A consulta mantém a ordem e os nomes do catálogo de origem. A navegação por nível continua acessando os filhos imediatos, inclusive as seções vazias.
 - Escopo — leitura e busca no núcleo Rust. O cadastro de seções e vestimentas (CAT-04), os atalhos e a seleção na interface, e a persistência ficam para outros recortes.
 - Dependência — `unicode-normalization` usa a decomposição canônica para tratar acentos compostos e decompostos na busca. O lockfile fixa a versão `0.1.25` e suas duas transitivas. [API da versão adotada](https://docs.rs/unicode-normalization/0.1.25/unicode_normalization/).
 - Teste e reversão — testes de domínio com catálogo sintético e verificador oficial. Alteração de consulta sem gravação de dados. Reverter pelo commit do recorte em PR, se necessário.
+
+## ENG-004 — Desenho da integração de produção com TraceDraw
+
+- Tipo — arquitetura / investigação. Prioridade — marco 3.
+- Estado — Em revisão da proposta revisada (v2) na branch `docs/eng-004-adr-0002-rust`, base `c9fe964`. A proposta inicial baseada em `tracedraw --mcp` (`docs/eng-004-tracedraw`, commit `f85fa31`) foi rejeitada pelo responsável em 2026-12-11 após investigação técnica das alternativas. [ADR-0002 revisada](../adr/0002-integracao-producao-tracedraw.md).
+- Vínculos — PLG-01–04, MOD-03–04, GEO-01–04, COB-01–04, ARE-01–04, ELE-01–04, VAL-01–04, SAI-01, LOT-01–03, REC-01–04; aceites A, C–F, H–O (e delimitação de U01–U07, B e G); decisões D01–D10; [Registro tecnológico §§1–11](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt); [ADR-0001](../adr/0001-ambiente-de-verificacao.md).
+- Objetivo — especificar o conector supervisionado em processo separado priorizando um worker Rust headless ligado aos crates TraceDraw (`core/io/cdr/render/text`), confrontar integralmente os requisitos oficiais e o repositório do Grade, definir o plano de homologação em fases e delimitar os papéis opcionais de MCP headless, CLI e IA local.
+- Primeiro recorte proposto após aprovação (Fase 1) — implementar fora de `grade-core` um worker mínimo somente leitura (`diagnose_session`, `inspect_working_copy`, `close_session`) sobre SVG, `.tdraw` e `.cdr` sintéticos em TraceDraw `v0.59.0` e `v0.60.0`, validado contra `tracedraw-cli` e `tracedraw --mcp`, comprovando isolamento do mestre, `SHA-256`, `uid` nativo, limites de frame e erros explícitos.
+- Pré-condições bloqueantes — aprovação humana da ADR-0002 v2, alinhamento documental da prioridade de editores e da cláusula `§4`, definição de política de origens/advisories (`deny.toml`, `ttf-parser` e licenças transitivas) com Rust `1.100.1`, e ratificação das regras de telemetria de RAM e autorização comercial (`§§3, 10–11`).
+- Verificação e reversão — revisão humana da ADR-0002 v2, execução dos gates do workspace e, após aprovação, desenvolvimento do spike em branch própria. Caso o worker Rust falhe na homologação, o contrato `EditorConnector` permite acionar o fallback MCP headless sem alterar `grade-core`. [Evidências](VERIFICACAO.md#eng-004--revisão-da-adr-0002-com-investigação-técnica-do-tracedraw).
 
 ## Marcos seguintes
 
