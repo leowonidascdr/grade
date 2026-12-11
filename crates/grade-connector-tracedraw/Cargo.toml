@@ -1,0 +1,20 @@
+[package]
+name = "grade-connector-tracedraw"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[bin]]
+name = "grade-connector-tracedraw"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+grade-connector-ipc = { path = "../grade-connector-ipc" }
+serde = "1"
+serde_json = "1"
+tracedraw-cdr = { git = "https://github.com/tracedraw/tracedraw.git", rev = "03e60a940df1db0c940774d67c9dc8d1ef0cb3ef" }
+tracedraw-core = { git = "https://github.com/tracedraw/tracedraw.git", rev = "03e60a940df1db0c940774d67c9dc8d1ef0cb3ef" }
+tracedraw-io = { git = "https://github.com/tracedraw/tracedraw.git", rev = "03e60a940df1db0c940774d67c9dc8d1ef0cb3ef" }
+tracedraw-render = { git = "https://github.com/tracedraw/tracedraw.git", rev = "03e60a940df1db0c940774d67c9dc8d1ef0cb3ef" }
+tracedraw-text = { git = "https://github.com/tracedraw/tracedraw.git", rev = "03e60a940df1db0c940774d67c9dc8d1ef0cb3ef" }

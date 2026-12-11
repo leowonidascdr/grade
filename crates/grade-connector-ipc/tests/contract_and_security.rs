@@ -1,0 +1,257 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use grade_connector_ipc::{
+    BoundsMm, ConnectorError, ConnectorSession, SessionConfig, SessionWorkspace, sha256_hex,
+};
+
+static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempTestDir {
+    path: PathBuf,
+}
+
+impl TempTestDir {
+    fn new(prefix: &str) -> Self {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "grade-ipc-test-{prefix}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp test dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempTestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+const SAMPLE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="80mm" viewBox="0 0 120 80"><rect id="mold" x="10" y="20" width="30" height="15" fill="#c02030"/></svg>"##;
+
+#[test]
+fn d02_session_workspace_copies_master_verifies_hash_and_preserves_original() {
+    let dir = TempTestDir::new("master");
+    let master = dir.path().join("master.svg");
+    fs::write(&master, SAMPLE_SVG).expect("write master");
+    let expected_hash = sha256_hex(SAMPLE_SVG.as_bytes());
+
+    let session_dir;
+    {
+        let ws = SessionWorkspace::prepare(&master).expect("prepare workspace");
+        session_dir = ws.session_dir().to_path_buf();
+        assert_eq!(ws.master_revision_sha256(), expected_hash);
+        assert_ne!(ws.working_copy_path(), master);
+        assert!(ws.working_copy_path().starts_with(ws.session_dir()));
+        assert_eq!(
+            sha256_hex(&fs::read(ws.working_copy_path()).expect("read copy")),
+            expected_hash
+        );
+        assert!(ws.validate_worker_path(ws.working_copy_path()).is_ok());
+
+        // Direct reference to master or path escaping session directory must be refused.
+        assert!(matches!(
+            ws.validate_worker_path(&master),
+            Err(ConnectorError::MasterSecurityViolation(_))
+        ));
+        assert!(matches!(
+            ws.validate_worker_path(&ws.session_dir().join("..").join("escape.svg")),
+            Err(ConnectorError::MasterSecurityViolation(_))
+        ));
+    }
+
+    assert!(
+        !session_dir.exists(),
+        "session directory must be cleaned up"
+    );
+    assert!(master.exists(), "master must never be removed");
+    assert_eq!(
+        sha256_hex(&fs::read(&master).expect("re-read master")),
+        expected_hash
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn d02_rejects_symlink_and_hardlink_masters_and_session_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempTestDir::new("links");
+    let real = dir.path().join("real.svg");
+    fs::write(&real, SAMPLE_SVG).expect("write real");
+
+    let link = dir.path().join("symlink.svg");
+    symlink(&real, &link).expect("create symlink");
+    assert!(matches!(
+        SessionWorkspace::prepare(&link),
+        Err(ConnectorError::MasterSecurityViolation(_))
+    ));
+
+    let ws = SessionWorkspace::prepare(&real).expect("prepare clean workspace");
+    let evil_link = ws.session_dir().join("alias.svg");
+    symlink(&real, &evil_link).expect("create symlink in session dir");
+    assert!(matches!(
+        ws.validate_worker_path(&evil_link),
+        Err(ConnectorError::MasterSecurityViolation(_))
+    ));
+
+    let hard = dir.path().join("hardlink.svg");
+    fs::hard_link(&real, &hard).expect("create hardlink");
+    assert!(matches!(
+        SessionWorkspace::prepare(&hard),
+        Err(ConnectorError::MasterSecurityViolation(_))
+    ));
+}
+
+#[test]
+fn d03_converts_y_up_bounds_to_grade_canonical_y_down_and_rejects_non_finite() {
+    // 120x80mm page, TraceDraw Y-up rect at (10, 45)-(40, 60) -> Grade Y-down (10, 20)-(40, 35).
+    let b = BoundsMm::from_y_up(80.0, 10.0, 45.0, 40.0, 60.0).expect("valid bounds");
+    assert!((b.x_min_mm - 10.0).abs() < 1e-9);
+    assert!((b.y_top_mm - 20.0).abs() < 1e-9);
+    assert!((b.x_max_mm - 40.0).abs() < 1e-9);
+    assert!((b.y_bottom_mm - 35.0).abs() < 1e-9);
+    assert!((b.width_mm() - 30.0).abs() < 1e-9);
+    assert!((b.height_mm() - 15.0).abs() < 1e-9);
+
+    assert!(BoundsMm::from_y_up(80.0, f64::NAN, 0.0, 10.0, 10.0).is_err());
+    assert!(BoundsMm::from_y_up(f64::INFINITY, 0.0, 0.0, 10.0, 10.0).is_err());
+    assert!(BoundsMm::from_y_up(80.0, 40.0, 45.0, 10.0, 60.0).is_err());
+}
+
+#[test]
+fn plg_01_missing_binary_reports_explicit_binary_not_found() {
+    let dir = TempTestDir::new("missing-bin");
+    let nonexistent = dir.path().join("no-such-connector-binary");
+    let config = SessionConfig::new(dir.path().to_path_buf());
+    let err = ConnectorSession::connect(&nonexistent, config).unwrap_err();
+    assert!(matches!(err, ConnectorError::BinaryNotFound(_)));
+}
+
+#[cfg(unix)]
+fn write_mock_worker_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let script = dir.join(name);
+    fs::write(&script, format!("#!/bin/sh\n{body}\n")).expect("write script");
+    let mut perms = fs::metadata(&script).expect("meta").permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&script, perms).expect("chmod");
+    script
+}
+
+#[cfg(unix)]
+#[test]
+fn plg_04_handles_timeout_invalid_json_id_mismatch_oversized_frame_and_incompatible_contract() {
+    use std::time::Duration;
+
+    let dir = TempTestDir::new("faults");
+
+    // 1. Handshake timeout
+    let slow = write_mock_worker_script(dir.path(), "slow.sh", "exec sleep 5");
+    let mut cfg = SessionConfig::new(dir.path().to_path_buf());
+    cfg.handshake_timeout = Duration::from_millis(150);
+    assert!(matches!(
+        ConnectorSession::connect(&slow, cfg),
+        Err(ConnectorError::HandshakeTimeout(_))
+    ));
+
+    // 2. Invalid JSON on stdout
+    let garbage = write_mock_worker_script(dir.path(), "garbage.sh", "printf 'not-json\\n'");
+    let cfg = SessionConfig::new(dir.path().to_path_buf());
+    assert!(matches!(
+        ConnectorSession::connect(&garbage, cfg),
+        Err(ConnectorError::InvalidJsonFrame(_))
+    ));
+
+    // 3. Mismatched response id
+    let bad_id = write_mock_worker_script(
+        dir.path(),
+        "bad_id.sh",
+        "read line; printf '{\"jsonrpc\":\"2.0\",\"id\":999,\"result\":{}}\\n'",
+    );
+    let cfg = SessionConfig::new(dir.path().to_path_buf());
+    assert!(matches!(
+        ConnectorSession::connect(&bad_id, cfg),
+        Err(ConnectorError::MismatchedResponseId {
+            expected: 1,
+            actual: 999
+        })
+    ));
+
+    // 4. Oversized frame
+    let big = write_mock_worker_script(dir.path(), "big.sh", "read line; printf '%0*d\\n' 512 0");
+    let mut cfg = SessionConfig::new(dir.path().to_path_buf());
+    cfg.max_frame_bytes = 128;
+    assert!(matches!(
+        ConnectorSession::connect(&big, cfg),
+        Err(ConnectorError::FrameTooLarge { limit: 128, .. })
+    ));
+
+    // 5. Incompatible contract version
+    let incompat = write_mock_worker_script(
+        dir.path(),
+        "incompat.sh",
+        "read line; printf '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"session_id\":\"s1\",\"contract_version\":\"99.0.0\",\"connector_name\":\"mock\",\"connector_version\":\"0.1.0\",\"engine_name\":\"mock\",\"engine_version\":\"0.0.1\",\"engine_revision\":\"deadbeef\",\"session_state\":\"connected\",\"capabilities\":[]}}\\n'",
+    );
+    let cfg = SessionConfig::new(dir.path().to_path_buf());
+    assert!(matches!(
+        ConnectorSession::connect(&incompat, cfg),
+        Err(ConnectorError::IncompatibleContract { .. })
+    ));
+
+    // 6. Unexpected EOF (worker exits cleanly without answering)
+    let eof = write_mock_worker_script(dir.path(), "eof.sh", "exit 0");
+    let cfg = SessionConfig::new(dir.path().to_path_buf());
+    assert!(matches!(
+        ConnectorSession::connect(&eof, cfg),
+        Err(ConnectorError::UnexpectedEof)
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn plg_01_valid_test_worker_completes_handshake_inspect_and_close_with_stderr_separated() {
+    use grade_connector_ipc::{CONTRACT_VERSION, CapabilityStatus, SessionState};
+
+    let dir = TempTestDir::new("ok-worker");
+    let master = dir.path().join("master.svg");
+    fs::write(&master, SAMPLE_SVG).expect("write master");
+    let ws = SessionWorkspace::prepare(&master).expect("prepare");
+    let rev = ws.master_revision_sha256().to_string();
+
+    let script_body = format!(
+        r#"
+printf 'diag: worker boot\n' >&2
+read req1
+printf '{{"jsonrpc":"2.0","id":1,"result":{{"session_id":"sess-1","contract_version":"{CONTRACT_VERSION}","connector_name":"test-stub","connector_version":"0.1.0","engine_name":"stub","engine_version":"0.0.1","engine_revision":"test","session_state":"connected","capabilities":[{{"name":"inspect_working_copy","status":"verified","note":"test stub"}}]}}}}\n'
+read req2
+printf '{{"jsonrpc":"2.0","id":2,"result":{{"session_id":"sess-1","revision_sha256":"{rev}","document":{{"title":"copy","format":"svg","pages":[],"warnings":[],"skipped_objects":0,"missing_fonts":[]}}}}}}\n'
+read req3
+printf '{{"jsonrpc":"2.0","id":3,"result":{{"session_id":"sess-1","closed":true}}}}\n'
+"#
+    );
+    let worker = write_mock_worker_script(dir.path(), "ok_worker.sh", &script_body);
+    let cfg = SessionConfig::new(ws.session_dir().to_path_buf());
+    let mut session = ConnectorSession::connect(&worker, cfg).expect("connect");
+
+    assert_eq!(session.diagnosis().session_state, SessionState::Connected);
+    assert_eq!(
+        session.diagnosis().capabilities[0].status,
+        CapabilityStatus::Verified
+    );
+
+    let measured = session.inspect_working_copy(&ws).expect("inspect");
+    assert_eq!(measured.result.revision_sha256, rev);
+    assert!(measured.response_frame_bytes > 0);
+
+    let close = session.close().expect("close");
+    assert!(close.closed);
+}
