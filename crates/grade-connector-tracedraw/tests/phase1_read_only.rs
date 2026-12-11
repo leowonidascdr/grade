@@ -92,9 +92,8 @@ fn phase1_diagnose_and_inspect_svg_converts_bounds_and_preserves_master() {
         cap_status("close_session"),
         Some(CapabilityStatus::Verified)
     );
-    assert_eq!(cap_status("apply_plan"), Some(CapabilityStatus::Unverified));
     assert_eq!(
-        cap_status("export_unit"),
+        cap_status("reconcile_artifacts"),
         Some(CapabilityStatus::Unverified)
     );
 

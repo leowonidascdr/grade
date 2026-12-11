@@ -537,6 +537,7 @@ dependencies = [
  "grade-connector-ipc",
  "serde",
  "serde_json",
+ "tiny-skia",
  "tracedraw-cdr",
  "tracedraw-core",
  "tracedraw-io",

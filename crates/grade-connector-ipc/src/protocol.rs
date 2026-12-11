@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::BufRead;
 
 use serde::{Deserialize, Serialize};
@@ -5,12 +6,15 @@ use serde_json::Value;
 
 use crate::ConnectorError;
 
-/// Version of the universal Grade–connector JSON-RPC contract (Phase 1 read-only).
-pub const CONTRACT_VERSION: &str = "0.1.0-phase1";
+/// Version of the universal Grade–connector JSON-RPC contract (Phase 2 equivalence).
+pub const CONTRACT_VERSION: &str = "0.2.0-phase2";
 
-/// JSON-RPC method names for Phase 1 read-only diagnostics.
+/// JSON-RPC method names for Phase 1–2 connector sessions.
 pub const METHOD_DIAGNOSE_SESSION: &str = "diagnose_session";
 pub const METHOD_INSPECT_WORKING_COPY: &str = "inspect_working_copy";
+pub const METHOD_APPLY_PLAN: &str = "apply_plan";
+pub const METHOD_RENDER_PREVIEW: &str = "render_preview";
+pub const METHOD_EXPORT_UNIT: &str = "export_unit";
 pub const METHOD_CLOSE_SESSION: &str = "close_session";
 
 /// Standard and application JSON-RPC error codes.
@@ -23,6 +27,13 @@ pub const RPC_ERR_SECURITY_VIOLATION: i64 = -32001;
 pub const RPC_ERR_REVISION_MISMATCH: i64 = -32002;
 pub const RPC_ERR_UNSUPPORTED_FORMAT: i64 = -32003;
 pub const RPC_ERR_DOCUMENT_PARSE: i64 = -32004;
+pub const RPC_ERR_TARGET_NOT_FOUND: i64 = -32005;
+pub const RPC_ERR_TARGET_AMBIGUOUS: i64 = -32006;
+pub const RPC_ERR_FLATTENED_TARGET: i64 = -32007;
+pub const RPC_ERR_TEXT_OVERFLOW: i64 = -32008;
+pub const RPC_ERR_CLIP_FAILED: i64 = -32009;
+pub const RPC_ERR_EXPORT_FAILED: i64 = -32010;
+pub const RPC_ERR_RENDER_FAILED: i64 = -32011;
 
 /// JSON-RPC 2.0 request envelope.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -238,6 +249,332 @@ impl BoundsMm {
     pub fn height_mm(&self) -> f64 {
         self.y_bottom_mm - self.y_top_mm
     }
+
+    /// Expands this canonical Y-down bounding box outward by non-negative asymmetric bleed margins.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectorError::InvalidGeometry`] if any bleed margin is non-finite or negative.
+    pub fn expand_bleed(&self, bleed: AsymmetricBleedMm) -> Result<Self, ConnectorError> {
+        bleed.validate()?;
+        Self::new(
+            self.x_min_mm - bleed.left_mm,
+            self.y_top_mm - bleed.top_mm,
+            self.x_max_mm + bleed.right_mm,
+            self.y_bottom_mm + bleed.bottom_mm,
+        )
+    }
+}
+
+/// Non-negative asymmetric bleed margins in millimetres (COB-02 / C / O).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct AsymmetricBleedMm {
+    #[serde(default)]
+    pub top_mm: f64,
+    #[serde(default)]
+    pub right_mm: f64,
+    #[serde(default)]
+    pub bottom_mm: f64,
+    #[serde(default)]
+    pub left_mm: f64,
+}
+
+impl AsymmetricBleedMm {
+    /// Validates that all bleed margins are finite and non-negative.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectorError::InvalidGeometry`] if any margin is negative or non-finite.
+    pub fn validate(&self) -> Result<(), ConnectorError> {
+        let vals = [self.top_mm, self.right_mm, self.bottom_mm, self.left_mm];
+        if !vals.iter().all(|v| v.is_finite() && *v >= 0.0) {
+            return Err(ConnectorError::InvalidGeometry(
+                "bleed margins must be finite and non-negative".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Editor-agnostic selector identifying a target object inside a working copy (MOD-03/04).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "snake_case")]
+pub enum ObjectTarget {
+    LocalId { local_id: u64 },
+    PersistentUid { persistent_uid: String },
+    Name { name: String },
+    CreatedAlias { alias: String },
+}
+
+/// Fitting policy for placing an object into a target box (COB-01/02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FitMode {
+    Contain,
+    Cover,
+    Stretch,
+}
+
+/// Alignment anchor inside a target box (COB-02).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BoxAlign {
+    Center,
+    TopLeft,
+    TopCenter,
+    TopRight,
+    BottomCenter,
+}
+
+/// Editor-agnostic geometric transformation specification in canonical Grade Y-down mm.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TransformSpec {
+    FitToBox {
+        target_box_mm: BoundsMm,
+        #[serde(default)]
+        bleed_mm: AsymmetricBleedMm,
+        mode: FitMode,
+        align: BoxAlign,
+        #[serde(default)]
+        rotation_deg: f64,
+    },
+    AffineDelta {
+        #[serde(default)]
+        translate_x_mm: f64,
+        #[serde(default)]
+        translate_y_mm: f64,
+        scale_x: f64,
+        scale_y: f64,
+        #[serde(default)]
+        rotation_deg: f64,
+    },
+}
+
+/// Policy controlling personalized text width/height overflow (ELE-04 / H).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "policy", rename_all = "snake_case")]
+pub enum TextOverflowPolicy {
+    BlockIfExceeds {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_width_mm: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_height_mm: Option<f64>,
+    },
+    FitWidth {
+        max_width_mm: f64,
+        min_horizontal_scale: f64,
+    },
+    ReportOnly,
+}
+
+/// Atomic operation executed inside an `apply_plan` transaction.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum PlanOperation {
+    CloneObject {
+        source: ObjectTarget,
+        alias: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new_name: Option<String>,
+        #[serde(default)]
+        offset_x_mm: f64,
+        #[serde(default)]
+        offset_y_mm: f64,
+    },
+    TransformObject {
+        target: ObjectTarget,
+        transform: TransformSpec,
+    },
+    ClipToMold {
+        mold: ObjectTarget,
+        contents: Vec<ObjectTarget>,
+    },
+    SetText {
+        target: ObjectTarget,
+        new_text: String,
+        overflow_policy: TextOverflowPolicy,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApplyPlanParams {
+    pub session_id: String,
+    pub working_copy_path: String,
+    pub expected_revision_sha256: String,
+    pub operations: Vec<PlanOperation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CreatedObjectInfo {
+    pub local_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistent_uid: Option<String>,
+    pub bounds_mm: BoundsMm,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextMeasurement {
+    pub local_id: u64,
+    pub content: String,
+    pub bounds_mm: BoundsMm,
+    pub paragraph_overflow: bool,
+    pub horizontal_scale_applied: f64,
+    pub missing_font: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_font_substitute: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ApplyPlanResult {
+    pub session_id: String,
+    pub working_copy_path: String,
+    pub revision_sha256: String,
+    #[serde(default)]
+    pub created_objects: BTreeMap<String, CreatedObjectInfo>,
+    #[serde(default)]
+    pub text_measurements: Vec<TextMeasurement>,
+    pub document: DocumentInspection,
+}
+
+/// Exact page-to-pixel calibration metadata for rendered previews (ARE-02 / F / D03).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PreviewCalibration {
+    pub page_width_mm: f64,
+    pub page_height_mm: f64,
+    pub width_px: u32,
+    pub height_px: u32,
+    pub px_per_mm_x: f64,
+    pub px_per_mm_y: f64,
+    pub dpi_requested: f64,
+}
+
+impl PreviewCalibration {
+    /// Constructs calibrated mapping for a whole-page raster preview.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectorError::InvalidGeometry`] if page size, DPI, or pixel dimensions are invalid.
+    pub fn from_page_render(
+        page_width_mm: f64,
+        page_height_mm: f64,
+        width_px: u32,
+        height_px: u32,
+        dpi_requested: f64,
+    ) -> Result<Self, ConnectorError> {
+        if !page_width_mm.is_finite()
+            || !page_height_mm.is_finite()
+            || !dpi_requested.is_finite()
+            || page_width_mm <= 0.0
+            || page_height_mm <= 0.0
+            || dpi_requested <= 0.0
+            || width_px == 0
+            || height_px == 0
+        {
+            return Err(ConnectorError::InvalidGeometry(
+                "preview calibration requires positive finite page size, DPI, and pixel dimensions"
+                    .to_string(),
+            ));
+        }
+        let px_per_mm_x = f64::from(width_px) / page_width_mm;
+        let px_per_mm_y = f64::from(height_px) / page_height_mm;
+        Ok(Self {
+            page_width_mm,
+            page_height_mm,
+            width_px,
+            height_px,
+            px_per_mm_x,
+            px_per_mm_y,
+            dpi_requested,
+        })
+    }
+
+    /// Maps canonical Grade Y-down millimetres to top-down raster image pixels.
+    pub fn mm_to_px(&self, x_mm: f64, y_top_mm: f64) -> (f64, f64) {
+        (x_mm * self.px_per_mm_x, y_top_mm * self.px_per_mm_y)
+    }
+
+    /// Maps top-down raster image pixels back to canonical Grade Y-down millimetres.
+    pub fn px_to_mm(&self, x_px: f64, y_px: f64) -> (f64, f64) {
+        (x_px / self.px_per_mm_x, y_px / self.px_per_mm_y)
+    }
+
+    /// Maps a canonical Grade Y-down bounding box to `(x0_px, y0_px, x1_px, y1_px)`.
+    pub fn bounds_mm_to_px(&self, bounds: BoundsMm) -> (f64, f64, f64, f64) {
+        let (x0, y0) = self.mm_to_px(bounds.x_min_mm, bounds.y_top_mm);
+        let (x1, y1) = self.mm_to_px(bounds.x_max_mm, bounds.y_bottom_mm);
+        (x0, y0, x1, y1)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RenderPreviewParams {
+    pub session_id: String,
+    pub working_copy_path: String,
+    pub expected_revision_sha256: String,
+    pub page_index: usize,
+    pub dpi: f64,
+    pub output_path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RenderPreviewResult {
+    pub session_id: String,
+    pub revision_sha256: String,
+    pub output_path: String,
+    pub output_sha256: String,
+    pub output_bytes: usize,
+    pub calibration: PreviewCalibration,
+    #[serde(default)]
+    pub missing_fonts: Vec<MissingFontInfo>,
+}
+
+/// Supported staged export formats (SAI-01 / Phase 2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    Tdraw,
+    Svg,
+    Pdf,
+    Png,
+    Cdr,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExportUnitParams {
+    pub session_id: String,
+    pub working_copy_path: String,
+    pub expected_revision_sha256: String,
+    pub format: ExportFormat,
+    pub output_path: String,
+    #[serde(default)]
+    pub page_index: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dpi: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cdr_version: Option<u16>,
+    #[serde(default)]
+    pub text_as_curves: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportUnitResult {
+    pub session_id: String,
+    pub revision_sha256: String,
+    pub format: ExportFormat,
+    pub output_path: String,
+    pub output_sha256: String,
+    pub output_bytes: usize,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub embedded_fonts: Vec<String>,
+    #[serde(default)]
+    pub restricted_fonts_to_curves: Vec<String>,
+    #[serde(default)]
+    pub missing_fonts: Vec<MissingFontInfo>,
 }
 
 /// Raw engine bounding box preserved alongside canonical Grade bounds for D03 calibration.

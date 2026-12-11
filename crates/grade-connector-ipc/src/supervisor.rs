@@ -1,3 +1,4 @@
+use std::fs;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -9,12 +10,14 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::protocol::{
-    CONTRACT_VERSION, CloseSessionParams, CloseSessionResult, DiagnoseSessionParams,
-    DiagnoseSessionResult, InspectWorkingCopyParams, InspectWorkingCopyResult, JsonRpcRequest,
-    JsonRpcResponse, METHOD_CLOSE_SESSION, METHOD_DIAGNOSE_SESSION, METHOD_INSPECT_WORKING_COPY,
-    SessionState, read_bounded_line,
+    ApplyPlanParams, ApplyPlanResult, CONTRACT_VERSION, CloseSessionParams, CloseSessionResult,
+    DiagnoseSessionParams, DiagnoseSessionResult, ExportFormat, ExportUnitParams, ExportUnitResult,
+    InspectWorkingCopyParams, InspectWorkingCopyResult, JsonRpcRequest, JsonRpcResponse,
+    METHOD_APPLY_PLAN, METHOD_CLOSE_SESSION, METHOD_DIAGNOSE_SESSION, METHOD_EXPORT_UNIT,
+    METHOD_INSPECT_WORKING_COPY, METHOD_RENDER_PREVIEW, PlanOperation, RenderPreviewParams,
+    RenderPreviewResult, SessionState, read_bounded_line,
 };
-use crate::{ConnectorError, SessionWorkspace};
+use crate::{ConnectorError, SessionWorkspace, sha256_hex};
 
 /// Default handshake timeout aligned with ENG-002 and ADR-0002 v2.
 pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -50,11 +53,45 @@ impl SessionConfig {
     }
 }
 
-/// Inspection output paired with transport measurements needed for Phase 1 calibration.
+/// Inspection output paired with transport measurements needed for Phase 1–2 calibration.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MeasuredInspection {
     pub result: InspectWorkingCopyResult,
     pub response_frame_bytes: usize,
+}
+
+/// Transactional plan output paired with transport measurements.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasuredPlan {
+    pub result: ApplyPlanResult,
+    pub response_frame_bytes: usize,
+}
+
+/// Preview rendering output paired with transport measurements.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeasuredPreview {
+    pub result: RenderPreviewResult,
+    pub response_frame_bytes: usize,
+}
+
+/// Export output paired with transport measurements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MeasuredExport {
+    pub result: ExportUnitResult,
+    pub response_frame_bytes: usize,
+}
+
+/// Typed parameters for supervised staged export inside a [`SessionWorkspace`].
+#[derive(Debug, Clone)]
+pub struct ExportRequest {
+    pub working_copy_path: PathBuf,
+    pub expected_revision_sha256: String,
+    pub format: ExportFormat,
+    pub output_path: PathBuf,
+    pub page_index: usize,
+    pub dpi: Option<f64>,
+    pub cdr_version: Option<u16>,
+    pub text_as_curves: bool,
 }
 
 enum ReaderEvent {
@@ -230,7 +267,7 @@ impl ConnectorSession {
             .unwrap_or_default()
     }
 
-    /// Requests read-only inspection of the verified working copy prepared in `workspace`.
+    /// Requests read-only inspection of the initial verified working copy prepared in `workspace`.
     ///
     /// # Errors
     ///
@@ -240,14 +277,32 @@ impl ConnectorSession {
         &mut self,
         workspace: &SessionWorkspace,
     ) -> Result<MeasuredInspection, ConnectorError> {
+        self.inspect_path(
+            workspace,
+            workspace.working_copy_path(),
+            workspace.master_revision_sha256(),
+        )
+    }
+
+    /// Requests read-only inspection of any session-confined working copy file at `working_copy_path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectorError`] on confinement breach, revision mismatch, closed session, or worker error.
+    pub fn inspect_path(
+        &mut self,
+        workspace: &SessionWorkspace,
+        working_copy_path: &Path,
+        expected_revision_sha256: &str,
+    ) -> Result<MeasuredInspection, ConnectorError> {
         if self.closed {
             return Err(ConnectorError::SessionClosed);
         }
-        let verified_path = workspace.validate_worker_path(workspace.working_copy_path())?;
+        let verified_path = workspace.validate_worker_path(working_copy_path)?;
         let params = InspectWorkingCopyParams {
             session_id: self.diagnosis.session_id.clone(),
             working_copy_path: verified_path.to_string_lossy().into_owned(),
-            expected_revision_sha256: workspace.master_revision_sha256().to_string(),
+            expected_revision_sha256: expected_revision_sha256.to_string(),
         };
         let (result, response_frame_bytes): (InspectWorkingCopyResult, usize) = self
             .call_with_timeout(
@@ -259,14 +314,174 @@ impl ConnectorSession {
                 false,
             )?;
 
-        if result.revision_sha256 != workspace.master_revision_sha256() {
+        if result.revision_sha256 != expected_revision_sha256 {
             return Err(ConnectorError::RevisionMismatch {
-                expected: workspace.master_revision_sha256().to_string(),
+                expected: expected_revision_sha256.to_string(),
                 actual: result.revision_sha256,
             });
         }
 
         Ok(MeasuredInspection {
+            result,
+            response_frame_bytes,
+        })
+    }
+
+    /// Executes an atomic plan of operations against a confined working copy inside `workspace`
+    /// and verifies the resulting staged working copy hash on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectorError`] on confinement breach, worker refusal/rollback, or disk hash mismatch.
+    pub fn apply_plan(
+        &mut self,
+        workspace: &SessionWorkspace,
+        working_copy_path: &Path,
+        expected_revision_sha256: &str,
+        operations: Vec<PlanOperation>,
+        output_path: Option<&Path>,
+    ) -> Result<MeasuredPlan, ConnectorError> {
+        if self.closed {
+            return Err(ConnectorError::SessionClosed);
+        }
+        let verified_input = workspace.validate_worker_path(working_copy_path)?;
+        let verified_output = match output_path {
+            Some(path) => Some(
+                workspace
+                    .validate_staging_output(path)?
+                    .to_string_lossy()
+                    .into_owned(),
+            ),
+            None => None,
+        };
+        let params = ApplyPlanParams {
+            session_id: self.diagnosis.session_id.clone(),
+            working_copy_path: verified_input.to_string_lossy().into_owned(),
+            expected_revision_sha256: expected_revision_sha256.to_string(),
+            operations,
+            output_path: verified_output,
+        };
+        let (result, response_frame_bytes): (ApplyPlanResult, usize) = self.call_with_timeout(
+            METHOD_APPLY_PLAN,
+            serde_json::to_value(params).map_err(|e| {
+                ConnectorError::InvalidJsonFrame(format!("serialize apply_plan params: {e}"))
+            })?,
+            self.request_timeout,
+            false,
+        )?;
+
+        let saved_path = workspace.validate_worker_path(Path::new(&result.working_copy_path))?;
+        let disk_hash = sha256_hex(&fs::read(&saved_path)?);
+        if disk_hash != result.revision_sha256 {
+            return Err(ConnectorError::RevisionMismatch {
+                expected: result.revision_sha256,
+                actual: disk_hash,
+            });
+        }
+
+        Ok(MeasuredPlan {
+            result,
+            response_frame_bytes,
+        })
+    }
+
+    /// Renders a calibrated PNG preview of a page into a session-confined staging file and
+    /// verifies the resulting PNG SHA-256 on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectorError`] on confinement breach, render failure, or disk hash mismatch.
+    pub fn render_preview(
+        &mut self,
+        workspace: &SessionWorkspace,
+        working_copy_path: &Path,
+        expected_revision_sha256: &str,
+        page_index: usize,
+        dpi: f64,
+        output_path: &Path,
+    ) -> Result<MeasuredPreview, ConnectorError> {
+        if self.closed {
+            return Err(ConnectorError::SessionClosed);
+        }
+        let verified_input = workspace.validate_worker_path(working_copy_path)?;
+        let verified_output = workspace.validate_staging_output(output_path)?;
+        let params = RenderPreviewParams {
+            session_id: self.diagnosis.session_id.clone(),
+            working_copy_path: verified_input.to_string_lossy().into_owned(),
+            expected_revision_sha256: expected_revision_sha256.to_string(),
+            page_index,
+            dpi,
+            output_path: verified_output.to_string_lossy().into_owned(),
+        };
+        let (result, response_frame_bytes): (RenderPreviewResult, usize) = self.call_with_timeout(
+            METHOD_RENDER_PREVIEW,
+            serde_json::to_value(params).map_err(|e| {
+                ConnectorError::InvalidJsonFrame(format!("serialize render_preview params: {e}"))
+            })?,
+            self.request_timeout,
+            false,
+        )?;
+
+        let out_path = workspace.validate_worker_path(Path::new(&result.output_path))?;
+        let disk_hash = sha256_hex(&fs::read(&out_path)?);
+        if disk_hash != result.output_sha256 {
+            return Err(ConnectorError::RevisionMismatch {
+                expected: result.output_sha256,
+                actual: disk_hash,
+            });
+        }
+
+        Ok(MeasuredPreview {
+            result,
+            response_frame_bytes,
+        })
+    }
+
+    /// Exports a working copy into a session-confined staging artifact and verifies its SHA-256 on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectorError`] on confinement breach, export failure, or disk hash mismatch.
+    pub fn export_unit(
+        &mut self,
+        workspace: &SessionWorkspace,
+        request: ExportRequest,
+    ) -> Result<MeasuredExport, ConnectorError> {
+        if self.closed {
+            return Err(ConnectorError::SessionClosed);
+        }
+        let verified_input = workspace.validate_worker_path(&request.working_copy_path)?;
+        let verified_output = workspace.validate_staging_output(&request.output_path)?;
+        let params = ExportUnitParams {
+            session_id: self.diagnosis.session_id.clone(),
+            working_copy_path: verified_input.to_string_lossy().into_owned(),
+            expected_revision_sha256: request.expected_revision_sha256,
+            format: request.format,
+            output_path: verified_output.to_string_lossy().into_owned(),
+            page_index: request.page_index,
+            dpi: request.dpi,
+            cdr_version: request.cdr_version,
+            text_as_curves: request.text_as_curves,
+        };
+        let (result, response_frame_bytes): (ExportUnitResult, usize) = self.call_with_timeout(
+            METHOD_EXPORT_UNIT,
+            serde_json::to_value(params).map_err(|e| {
+                ConnectorError::InvalidJsonFrame(format!("serialize export_unit params: {e}"))
+            })?,
+            self.request_timeout,
+            false,
+        )?;
+
+        let out_path = workspace.validate_worker_path(Path::new(&result.output_path))?;
+        let disk_hash = sha256_hex(&fs::read(&out_path)?);
+        if disk_hash != result.output_sha256 {
+            return Err(ConnectorError::RevisionMismatch {
+                expected: result.output_sha256,
+                actual: disk_hash,
+            });
+        }
+
+        Ok(MeasuredExport {
             result,
             response_frame_bytes,
         })

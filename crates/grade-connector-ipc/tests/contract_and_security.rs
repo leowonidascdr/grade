@@ -255,3 +255,75 @@ printf '{{"jsonrpc":"2.0","id":3,"result":{{"session_id":"sess-1","closed":true}
     let close = session.close().expect("close");
     assert!(close.closed);
 }
+
+#[test]
+fn phase2_preview_calibration_and_asymmetric_bleed_are_exact_and_reject_invalid() {
+    use grade_connector_ipc::{AsymmetricBleedMm, PreviewCalibration};
+
+    // Asymmetric bleed expands canonical Y-down box outward on each side independently.
+    let mold = BoundsMm::new(10.0, 20.0, 40.0, 35.0).expect("valid mold");
+    let bleed = AsymmetricBleedMm {
+        top_mm: 5.0,
+        right_mm: 3.0,
+        bottom_mm: 7.0,
+        left_mm: 2.0,
+    };
+    let expanded = mold.expand_bleed(bleed).expect("valid bleed");
+    assert!((expanded.x_min_mm - 8.0).abs() < 1e-9);
+    assert!((expanded.y_top_mm - 15.0).abs() < 1e-9);
+    assert!((expanded.x_max_mm - 43.0).abs() < 1e-9);
+    assert!((expanded.y_bottom_mm - 42.0).abs() < 1e-9);
+
+    let negative_bleed = AsymmetricBleedMm {
+        top_mm: -1.0,
+        ..AsymmetricBleedMm::default()
+    };
+    assert!(mold.expand_bleed(negative_bleed).is_err());
+
+    // Preview calibration maps canonical mm <-> px exactly for whole-pixel page renders.
+    let cal = PreviewCalibration::from_page_render(120.0, 80.0, 454, 303, 96.0).expect("valid cal");
+    let (px_x, px_y) = cal.mm_to_px(10.0, 20.0);
+    let (back_x, back_y) = cal.px_to_mm(px_x, px_y);
+    assert!((back_x - 10.0).abs() < 1e-9);
+    assert!((back_y - 20.0).abs() < 1e-9);
+
+    let (x0, y0, x1, y1) = cal.bounds_mm_to_px(mold);
+    assert!(x1 > x0 && y1 > y0);
+    assert!((x0 - 10.0 * (454.0 / 120.0)).abs() < 1e-9);
+    assert!((y0 - 20.0 * (303.0 / 80.0)).abs() < 1e-9);
+
+    assert!(PreviewCalibration::from_page_render(0.0, 80.0, 454, 303, 96.0).is_err());
+    assert!(PreviewCalibration::from_page_render(120.0, 80.0, 0, 303, 96.0).is_err());
+}
+
+#[test]
+fn phase2_atomic_confined_staging_writes_inside_session_and_blocks_escapes() {
+    use grade_connector_ipc::{validate_confined_output_path, write_atomic_confined};
+
+    let dir = TempTestDir::new("staging");
+    let master = dir.path().join("master.svg");
+    fs::write(&master, SAMPLE_SVG).expect("write master");
+    let ws = SessionWorkspace::prepare(&master).expect("prepare");
+
+    let out_target = ws.staging_path("export.pdf").expect("staging path");
+    let (written_path, digest) =
+        write_atomic_confined(ws.session_dir(), &out_target, b"%PDF-1.4\n").expect("write staged");
+    assert_eq!(digest, sha256_hex(b"%PDF-1.4\n"));
+    assert!(written_path.starts_with(ws.session_dir()));
+    assert_eq!(fs::read(&written_path).expect("read staged"), b"%PDF-1.4\n");
+
+    // Reject escape paths and invalid staging filenames.
+    assert!(ws.staging_path("../escape.pdf").is_err());
+    assert!(ws.staging_path("sub/escape.pdf").is_err());
+    assert!(matches!(
+        validate_confined_output_path(ws.session_dir(), &dir.path().join("outside.pdf")),
+        Err(ConnectorError::MasterSecurityViolation(_))
+    ));
+    assert!(matches!(
+        validate_confined_output_path(
+            ws.session_dir(),
+            &ws.session_dir().join("..").join("bad.pdf")
+        ),
+        Err(ConnectorError::MasterSecurityViolation(_))
+    ));
+}
