@@ -1,11 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
 
 use grade_connector_ipc::{
-    BoundsMm, CONTRACT_VERSION, CapabilityStatus, ConnectorError, ConnectorSession, SessionConfig,
-    SessionState, SessionWorkspace, sha256_hex,
+    BoundsMm, ConnectorError, ConnectorSession, SessionConfig, SessionWorkspace, sha256_hex,
 };
 
 static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -152,6 +150,8 @@ fn write_mock_worker_script(dir: &Path, name: &str, body: &str) -> PathBuf {
 #[cfg(unix)]
 #[test]
 fn plg_04_handles_timeout_invalid_json_id_mismatch_oversized_frame_and_incompatible_contract() {
+    use std::time::Duration;
+
     let dir = TempTestDir::new("faults");
 
     // 1. Handshake timeout
@@ -219,6 +219,8 @@ fn plg_04_handles_timeout_invalid_json_id_mismatch_oversized_frame_and_incompati
 #[cfg(unix)]
 #[test]
 fn plg_01_valid_test_worker_completes_handshake_inspect_and_close_with_stderr_separated() {
+    use grade_connector_ipc::{CONTRACT_VERSION, CapabilityStatus, SessionState};
+
     let dir = TempTestDir::new("ok-worker");
     let master = dir.path().join("master.svg");
     fs::write(&master, SAMPLE_SVG).expect("write master");
