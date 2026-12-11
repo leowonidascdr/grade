@@ -1,10 +1,21 @@
 [advisories]
 unmaintained = "all"
 unsound = "all"
+ignore = [
+    # Temporary experimental exceptions approved in ENG-004 Phase 0 (2026-12-11) for pinned TraceDraw v0.60.0.
+    # Upstream TraceDraw main (1dedf2bb) still depends directly on both crates; local replacement would force an
+    # unsupported engine fork. Mandatory review on every TraceDraw bump and before Phase 5 / production release;
+    # revoke immediately if any exploitable CVE or unsound advisory is filed.
+    { id = "RUSTSEC-2026-0192", reason = "Experimental Phase 1-4 TraceDraw engine dependency (ttf-parser 0.25.1); no active CVE." },
+    { id = "RUSTSEC-2026-0206", reason = "Experimental Phase 1-4 TraceDraw engine dependency (rustybuzz 0.20.1); no active CVE." },
+]
 
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
+# Required because pinned TraceDraw crates reference sibling workspace crates via path without crates.io version strings.
+# External crates.io and git dependencies remain subject to wildcards = "deny".
+allow-wildcard-paths = true
 deny = [
     { crate = "web-view", reason = "The desktop interface is native (Slint)." },
     { crate = "wry", reason = "The desktop interface is native (Slint)." },
@@ -14,6 +25,14 @@ deny = [
 allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause"]
 include-build = true
 include-dev = true
+exceptions = [
+    # Individually approved permissive transitive dependencies for TraceDraw v0.60.0 (ENG-004, 2026-12-11).
+    # Note: unicode-normalization@0.1.25 (MIT/Apache-2.0) is reused from grade-core, so 0.1.26 is not needed here.
+    { crate = "slotmap@=1.1.1", allow = ["Zlib"] },
+    { crate = "zlib-rs@=0.6.9", allow = ["Zlib"] },
+    { crate = "unicode-ident@=1.0.27", allow = ["Unicode-3.0"] },
+    { crate = "unicode-properties@=0.1.5", allow = ["Unicode-3.0"] },
+]
 
 [licenses.private]
 # Only private workspace crates are excluded. External dependencies need compatible licenses.
@@ -22,3 +41,5 @@ ignore = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+# Official TraceDraw repository pinned by exact tag/commit SHA in Cargo.toml and Cargo.lock (ADR-0002 v2).
+allow-git = ["https://github.com/tracedraw/tracedraw.git"]

@@ -1,3 +1,7 @@
 [workspace]
-members = ["crates/grade-core"]
+members = [
+    "crates/grade-core",
+    "crates/grade-connector-ipc",
+    "crates/grade-connector-tracedraw",
+]
 resolver = "3"
