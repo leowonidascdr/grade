@@ -2,9 +2,9 @@ Decisões tecnológicas e de licenciamento
 
 Automatizador modular de gradeamento e personalização de vestimentas
 
-07 de dezembro de 2026
+11 de dezembro de 2026
 
-Versão 1.0 — Registro de decisões aprovadas
+Versão 1.1 — Registro de decisões aprovadas (atualizado pela Deliberação Oficial da ADR-0002 v2; original 1.0 preservado em docs/referencias/decisoes_tecnologicas_e_licenciamento.odt)
 
 Este documento consolida as decisões tomadas para o desenvolvimento do automatizador desktop, com foco em eficiência, estabilidade e compatibilidade multiplataforma. Complementa o planejamento funcional existente; não o substitui. A arquitetura detalhada, a implementação específica das integrações e a metodologia de engenharia de software serão tratadas em etapas posteriores.
 
@@ -30,7 +30,7 @@ Rust será a linguagem principal por oferecer compilação nativa, ausência de 
 
 O Slint foi escolhido pela combinação de renderização nativa, arquitetura reativa, componentes personalizáveis, ferramentas de pré-visualização durante o desenvolvimento e disponibilidade de renderizadores por CPU ou GPU. A interface será desenvolvida pelo responsável pelo produto, com identidade visual própria. A configuração do renderizador será determinada por testes equivalentes, considerando RAM, CPU, GPU, responsividade e compatibilidade com gráficos integrados. A opção de renderização por software deverá ser considerada quando a aceleração gráfica não estiver disponível; suas limitações visuais precisarão ser verificadas.
 
-A utilização exclusiva de Rust não será imposta às integrações. Cada plugin poderá recorrer às tecnologias e aos SDKs necessários para seu editor, desde que respeite o contrato universal. O primeiro editor a integrar será o CorelDRAW; Illustrator e os demais editores virão posteriormente. A implementação específica desses conectores permanece fora do escopo deste documento.
+A utilização exclusiva de Rust não será imposta às integrações. Cada conector independente poderá recorrer às tecnologias, bibliotecas oficiais da engine e SDKs necessários para seu editor, desde que respeite o contrato universal e mantenha suas particularidades encapsuladas fora do núcleo. A ordem oficial de prioridade de implementação dos editores é: 1) TraceDraw; 2) CorelDRAW; 3) Adobe Illustrator. A implementação específica desses conectores é detalhada nas ADRs correspondentes.
 
 2. Plataforma, hardware e escopo de suporte
 
@@ -64,7 +64,7 @@ Não haverá bloqueio arbitrário baseado apenas na quantidade de RAM instalada.
 | CPU | Até 1% | Até 15% |
 | GPU | Próximo de 0% | Até 15% |
 
-A referência de alerta de RAM será 500 MiB, abrangendo o automatizador e seus conectores externos em execução. O consumo interno do CorelDRAW, Illustrator ou outro editor é monitorado separadamente e não deve ser atribuído ao processo principal.
+A telemetria de RAM deverá separar o consumo do automatizador Grade (metas de 100 MiB em repouso e 300 MiB em operação normal) do consumo dos motores dos editores utilizados pelos respectivos conectores (incluindo TraceDraw, CorelDRAW, Adobe Illustrator e futuros editores), mantendo a medição consolidada do consumo de memória e a referência de alerta de 500 MiB. Essa política aplica-se a todos os conectores, preserva a independência arquitetural do Grade e não deverá servir para ocultar consumo excessivo de memória.
 
 Percentuais de CPU serão normalizados em relação à capacidade total do processador, e não à utilização de apenas um núcleo. A utilização de GPU será medida quando a plataforma oferecer telemetria confiável; gráficos integrados e diferentes mecanismos de renderização impedem uma comparação universal sem controlar as condições de teste.
 
@@ -92,7 +92,7 @@ Durante a produção, o intervalo inicial de amostragem será de dois segundos; 
 5. Suspender novos comandos ao editor até que as condições melhorem.
 6. Retomar gradualmente a fila, sem duplicar arquivos já concluídos.
 
-Nunca encerrar o editor vetorial à força nem interromper arbitrariamente uma exportação. O automatizador não controla diretamente a memória interna do editor. Limitar a intensidade e a quantidade dos comandos, e gerenciar os lotes, reduz o risco de falhas, mas não garante que o editor nunca travará.
+Nunca encerrar o editor vetorial interativo do usuário à força nem interromper arbitrariamente uma exportação. O encerramento forçado de um worker isolado headless em processo separado será utilizado exclusivamente como último recurso, diante de travamento confirmado após esgotar o cancelamento cooperativo, exigindo registro de estado indeterminado e reconciliação obrigatória. O automatizador não controla diretamente a memória interna de um editor externo. Limitar a intensidade e a quantidade dos comandos, e gerenciar os lotes, reduz o risco de falhas, mas não garante que o editor ou motor nunca travará.
 
 4. Arquitetura: decisões de alto nível
 
@@ -105,7 +105,7 @@ A arquitetura aprovada é um monólito modular com princípios de arquitetura he
 - Cargo Workspace organizará os pacotes relevantes e o gerenciamento de dependências em comum.
 - Não se adotará microsserviços como estrutura da aplicação desktop nem camadas artificiais de abstração sem finalidade concreta.
 
-A aplicação continua sendo um automatizador de editores existentes: não implementará um motor vetorial próprio nem substituirá a geometria, renderização ou exportação realizadas pelo editor.
+A aplicação continua sendo um orquestrador e automatizador de editores existentes: oferecerá a mesma interface, experiência, funcionalidades e regras operacionais independentemente do editor utilizado, com resultados finais equivalentes nos três editores homologados conforme os critérios de fidelidade e tolerâncias estabelecidos. O Grade não implementará um motor vetorial próprio nem reproduzirá funcionalidades cuja execução seja responsabilidade do editor. Cada conector independente traduz as intenções universais do Grade para os mecanismos, comandos, SDKs ou bibliotecas oficiais da engine de seu respectivo editor (incluindo a integração autorizada do conector TraceDraw com as bibliotecas oficiais de sua engine), mantendo as particularidades encapsuladas no conector, sem dependências, tipos ou comandos de editor no núcleo (grade-core) e sem criar dependência arquitetural que impeça a integração de CorelDRAW e Adobe Illustrator sem alterações estruturais no núcleo.
 
 4.1. Comunicação com conectores
 
@@ -260,7 +260,7 @@ A verificação de licença será incorporada desde o início ao núcleo, aos co
 - Criptografia assimétrica: verificar autenticidade e integridade das autorizações; proteger a chave privada exclusivamente no servidor.
 - Vínculo ao dispositivo e antirreplay: impedir que a troca de computador, a cópia de dados ou a repetição de uma resposta antiga concedam nova autorização legítima.
 - Núcleo: utilizar tipos de autorização e pontos de validação explícitos, evitando uma simples variável booleana global.
-- Plugins: exigir autorização correspondente e válida antes de operações protegidas, inclusive quando invocados fora do fluxo habitual.
+- Conectores e plugins: exigir verificação independente da autorização comercial assinada pelo servidor (chave pública e controle temporal por relógio monotônico) antes de operações protegidas, inclusive quando invocados fora do fluxo habitual, complementada por proteção contra reutilização indevida vinculada às sessões. Essa política aplica-se a todos os conectores atuais e futuros.
 - Binários e atualizações: assinatura digital, verificações de integridade e ofuscação seletiva para dificultar modificações e engenharia reversa.
 - Custo operacional: evitar proteções invasivas ou excessivamente pesadas, respeitando as metas de desempenho e a privacidade dos clientes.
 
@@ -307,7 +307,7 @@ O modelo administra o uso único no servidor, reduzindo a dependência de marcad
 
 O presente registro fixa as decisões macro. Os seguintes detalhes serão especificados nas próximas etapas, sem reabrir as escolhas aprovadas:
 
-- Arquitetura detalhada: interfaces, módulos, contratos, formato de mensagens, limites e gestão de falhas; especificação do plugin CorelDRAW por plataforma/versão.
+- Arquitetura detalhada: interfaces, módulos, contratos, formato de mensagens, limites e gestão de falhas; especificação e homologação dos conectores por plataforma/versão na ordem oficial (TraceDraw, CorelDRAW e Adobe Illustrator).
 - Configurações concretas de renderização Slint, número de threads, tamanhos de filas, orçamentos de cache, políticas de lotes e parâmetros de desempenho, calibrados em hardware real.
 - Esquema do banco, formato de projeto, migrações, durabilidade e recuperação coordenada de arquivos e banco.
 - Stack, hospedagem, autenticação, estrutura e disponibilidade do servidor de licenciamento; provedor de pagamento, validação de eventos, modelo de ativação de dispositivos, formato dos tokens, algoritmos e rotação de chaves; política de falhas do servidor e frequência de revalidação.

@@ -36,13 +36,23 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 
 ## ENG-003 — Consulta de catálogo em U02
 
-- Estado — Em revisão local na branch `feat/eng-003-u02-busca`, a partir de `43da505`. Os testes do recorte e os cinco gates locais passaram. Revisão humana e CI do PR pendentes. [Evidências](VERIFICACAO.md#eng-003--consulta-de-catálogo-em-u02).
+- Estado — Verificação/aceite. O PR #7 integrou a consulta em `ec8f3e2`. Os testes do recorte, os cinco gates locais e a CI pós-merge passaram. O registro da revisão humana do diff final segue pendente. [Evidências](VERIFICACAO.md#eng-003--consulta-de-catálogo-em-u02) · [CI em main](https://github.com/leowonidascdr/grade/actions/runs/48295946638).
 - Vínculos — CAT-02 e CAT-03 no cenário U02 da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt). A consulta reaproveita o catálogo em memória de U01.
 - Objetivo e aceite — dada a seção Parte Superior com Camisa esportiva, Regata e Top, uma consulta vazia reúne as três vestimentas sob um único pai. Buscar `top` mantém Esportiva e Parte Superior uma vez cada e retorna a vestimenta correspondente. Vários termos podem combinar o nome da vestimenta com a seção e seus ancestrais em qualquer ordem, ignorando caixa e acentos.
 - Casos negativos e limites — termo sem correspondência produz resultado vazio, ramos homônimos mantêm suas identidades, e a consulta de um ramo mais profundo preserva todos os ancestrais. A consulta mantém a ordem e os nomes do catálogo de origem. A navegação por nível continua acessando os filhos imediatos, inclusive as seções vazias.
 - Escopo — leitura e busca no núcleo Rust. O cadastro de seções e vestimentas (CAT-04), os atalhos e a seleção na interface, e a persistência ficam para outros recortes.
 - Dependência — `unicode-normalization` usa a decomposição canônica para tratar acentos compostos e decompostos na busca. O lockfile fixa a versão `0.1.25` e suas duas transitivas. [API da versão adotada](https://docs.rs/unicode-normalization/0.1.25/unicode_normalization/).
 - Teste e reversão — testes de domínio com catálogo sintético e verificador oficial. Alteração de consulta sem gravação de dados. Reverter pelo commit do recorte em PR, se necessário.
+
+## ENG-004 — Desenho da integração de produção com TraceDraw
+
+- Tipo — arquitetura / investigação. Prioridade — marco 3.
+- Estado — **Em desenvolvimento (Fase 0 técnica autorizada)** na branch `docs/eng-004-adr-0002-rust`, base `c9fe964`. A proposta inicial baseada em `tracedraw --mcp` (`docs/eng-004-tracedraw`, commit `f85fa31`) foi rejeitada em 2026-12-11. Pela Deliberação Oficial de 2026-12-11, a [ADR-0002 v2](../adr/0002-integracao-producao-tracedraw.md) foi **aceita para desenvolvimento experimental e homologação** (não para produção) e as especificações textuais foram alinhadas na revisão `1.1` ([MANIFESTO.md](../especificacoes/MANIFESTO.md)).
+- Vínculos — PLG-01–04, MOD-03–04, GEO-01–04, COB-01–04, ARE-01–04, ELE-01–04, VAL-01–04, SAI-01, LOT-01–03, REC-01–04; aceites A, C–F, H–O (e delimitação de U01–U07, B e G); decisões D01–D10; [Registro tecnológico §§1–12](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt); [ADR-0001](../adr/0001-ambiente-de-verificacao.md).
+- Objetivo — especificar o conector supervisionado em processo separado priorizando um worker Rust headless ligado às bibliotecas oficiais da engine TraceDraw (`core/io/cdr/render/text`), preservando independência arquitetural de `grade-core` para CorelDRAW e Adobe Illustrator, executar a auditoria técnica de Fase 0 (Rust `1.100.1`, `ttf-parser` e licenças/ativos) e avançar às Fases 1–5 de homologação mediante aprovações individuais.
+- Etapa técnica imediata (Fase 0) — testar compilação das bibliotecas TraceDraw em Rust `1.100.1`, investigar alternativas mantidas para `ttf-parser`, auditar licenças diretas/transitivas e ativos embutidos (fontes, ICC) e submeter relatório para aprovação individual antes de modificar `deny.toml` e iniciar o spike de leitura da Fase 1 (`diagnose_session`, `inspect_working_copy`, `close_session`).
+- Pré-condições para avançar à Fase 1 e à produção — aprovação individual das novas licenças/ativos e de eventual exceção temporária de `ttf-parser` (antes de alterar `deny.toml`), conclusão verificada das Fases 1–5 de homologação e decisões abertas `D01–D10` antes de qualquer liberação comercial.
+- Verificação e reversão — alinhamento documental revisado, gates do workspace aprovados e auditoria isolada antes de tocar o workspace Rust. Caso o worker Rust falhe na homologação, o contrato `EditorConnector` permite acionar o fallback MCP headless sem alterar `grade-core`. [Evidências](VERIFICACAO.md#eng-004--revisão-da-adr-0002-com-investigação-técnica-do-tracedraw).
 
 ## Marcos seguintes
 

@@ -1,6 +1,6 @@
 Grade — Especificação funcional de interação
 
-Versão de revisão 1.0   /   7 de dezembro de 2026
+Versão de revisão 1.1   /   11 de dezembro de 2026
 
 O designer transforma uma lista de produção em peças personalizadas por vestimenta, tamanho e registro. O automatizador administra os dados e as regras. Um editor vetorial, comandado por um plugin, executa a geometria e devolve resultados verificáveis.
 
@@ -22,7 +22,7 @@ Em aberto.  Decisão técnica ou de negócio que exige revisão humana. Os itens
 
 Base desta revisão
 
-Protótipo Grade, versão 16, revisão de origem 3914763. Documento de referência: Contexto consolidado para retomada do projeto, versão 1.0, de 13/11/2026, seções 0–22. Decisões posteriores desta conversa definem o fluxo a partir da lista, o catálogo único, as variações explícitas e a busca hierárquica.
+Protótipo Grade, versão 16, revisão de origem 3914763. Documento de referência: Contexto consolidado para retomada do projeto, versão 1.0, de 13/11/2026, seções 0–22. Decisões posteriores definem o fluxo a partir da lista, o catálogo único, as variações explícitas e a busca hierárquica. Emenda da revisão 1.1 (11/12/2026, Deliberação Oficial da ADR-0002 v2): fixa a ordem oficial de prioridade de implementação dos editores (1. TraceDraw; 2. CorelDRAW; 3. Adobe Illustrator) em PLG-01 e D10, mantendo equivalência funcional, mesma interface e regras operacionais independentemente do editor utilizado. Original 1.0 preservado em docs/referencias/Grade_Especificacao_Funcional.odt.
 
 Guia de consulta
 
@@ -500,7 +500,7 @@ Entrada e ação.  Escolher o editor e solicitar conexão. Consultar a versão d
 
 Efeito.  Distinguir desconectado, sessão simulada, conectado e capacidade não verificada ou indisponível. A simulação pode ser iniciada e encerrada sem acesso a documentos. Conexão real permite selecionar a fonte e consultar objetos.
 
-Condições e desvios.  Falha ou versão incompatível deve indicar o que impede prosseguir e permitir corrigir ou reconectar. Manter o mesmo vocabulário de interação entre editores. Prioridade do produto: CorelDRAW e, depois, Illustrator.
+Condições e desvios.  Falha ou versão incompatível deve indicar o que impede prosseguir e permitir corrigir ou reconectar. Manter o mesmo vocabulário de interação, interface, experiência, funcionalidades e regras operacionais entre editores. Prioridade oficial de implementação do produto: 1) TraceDraw, 2) CorelDRAW e 3) Adobe Illustrator.
 
 PLG-02   Executar uma intenção universal   [Previsto]
 
@@ -730,4 +730,4 @@ D08   Carga e temporários  Definir sinais confiáveis, limites de cada perfil, 
 
 D09   Arquivo e confirmação  Definir nome único entre execuções, autorização de substituição, prova de integridade e dimensões, amostragem visual e ordem de confirmação dos múltiplos arquivos de uma unidade. SAI-01, REC-02–03.
 
-D10   Fases propostas  Priorizar moldes prontos, contrato e plugin CorelDRAW, marcação manual, zonas, lista, prévia, lotes e recuperação. Graduação avançada, Illustrator e relatórios ampliados vêm em expansão. Outros editores, heurísticas, IA opcional para listas e encaixe em área de impressão dependem de validação. O fluxo essencial deve funcionar sem IA ou serviço de rede obrigatório.
+D10   Fases propostas  Priorizar moldes prontos, contrato universal de conectores e integração na ordem oficial (1. TraceDraw, 2. CorelDRAW e 3. Adobe Illustrator), marcação manual, zonas, lista, prévia, lotes e recuperação. Graduação avançada, expansão de editores adicionais e relatórios ampliados vêm em expansão. Heurísticas, IA opcional para listas e encaixe em área de impressão dependem de validação. O fluxo essencial deve funcionar sem IA ou serviço de rede obrigatório.

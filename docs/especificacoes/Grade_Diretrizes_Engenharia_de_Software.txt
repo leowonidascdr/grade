@@ -2,9 +2,9 @@ Diretrizes de engenharia de software
 
 Grade — Automatizador modular de gradeamento e personalização de vestimentas
 
-7 de dezembro de 2026
+11 de dezembro de 2026
 
-Versão 1.0 — Proposta normativa para adoção
+Versão 1.1 — Proposta normativa atualizada pela Deliberação Oficial da ADR-0002 v2 (original 1.0 preservado em docs/referencias/Grade_Diretrizes_Engenharia_de_Software.odt)
 
 Terceiro documento de referência do projeto. Complementa a Grade — Especificação funcional de interação, revisão 1.0, e Decisões tecnológicas e de licenciamento, versão 1.0. Define como desenvolver, verificar, integrar, manter e distribuir o software; não altera os comportamentos, tecnologias e políticas comerciais já aprovados.
 
@@ -203,7 +203,7 @@ Testar cedo, de forma determinística e com custo proporcional ao risco. Preferi
 | Contrato | Suíte compartilhada para cada conector, incluindo mensagens inválidas, versões/capacidades, eventos, erros e transporte. |
 | Aceite funcional | U01–U07 e A–O da especificação, associados a evidência observável; automatizar quando possível. |
 | Interface | Testes de callbacks, navegação, estados, teclado, foco, validação e ensaios de layout em resoluções/unidades previstas. |
-| Ponta a ponta | Aplicativo instalado com CorelDRAW real em versões homologadas, cópias de artes, exportação, retomada e comparação. |
+| Ponta a ponta | Aplicativo instalado com editores reais em versões homologadas (na ordem oficial: TraceDraw, CorelDRAW e Adobe Illustrator), cópias de artes, exportação, retomada e comparação de equivalência. |
 | Fuzzing | Candidato cargo-fuzz em ambiente compatível/isolado: parsers, IPC e entradas não confiáveis; casos encontrados entram em regressão. |
 | Não funcionais | Benchmarks em release, testes de longa duração/estresse, consumo, instalação, atualização e resiliência. |
 | Segurança | Modelo de ameaças, testes adversariais, revogação, replay, erros de autorização, dependências e cadeia de entrega. |
@@ -312,7 +312,7 @@ O script deve adicionalmente verificar os recursos opcionais produzidos em cada 
 
 As versões efetivamente suportadas não são garantidas por runners ‘latest’. A matriz de CI cobre Windows, macOS Intel/Apple Silicon e Linux conforme alvos viáveis; validar Windows 10 22H2/LTSC 2021, macOS 14 e Ubuntu 24.04 em ambientes representativos, além dos demais SOs aprovados. A disponibilidade de runners e ferramentas pode exigir máquinas próprias ou VM. Compilar para um alvo não comprova que foi executado nele.
 
-Testes CorelDRAW e futuras integrações comerciais em máquinas homologadas, licenciadas, com sessão gráfica e ambiente isolado. Nem todo teste pode rodar em runner hospedado. Registrar versão do editor, SO, commit, fixture, resultado e logs; bloquear o aceite/release das capacidades que não foram verificadas. Não marcar job ignorado como evidência de aprovação. Proteger runners próprios de código não revisado e restringir seu acesso aos segredos.
+Testes de integração real (TraceDraw, CorelDRAW, Adobe Illustrator e futuras integrações) em máquinas homologadas, com versões oficiais/licenciadas e ambiente isolado (headless ou sessão gráfica conforme o editor). Nem todo teste pode rodar em runner hospedado. Registrar versão do editor, SO, commit, fixture, resultado e logs; bloquear o aceite/release das capacidades que não foram verificadas. Não marcar job ignorado como evidência de aprovação. Proteger runners próprios de código não revisado e restringir seu acesso aos segredos.
 
 9.3 Distribuição segura
 
@@ -338,7 +338,7 @@ Separar credenciais de teste e produção. Chave privada de autorização fica n
 
 Performance é requisito verificado, não argumento para complexidade antecipada. Medir primeiro, otimizar gargalo real e comprovar benefício e ausência de regressão.
 
-Preservar metas aprovadas do automatizador: RAM até 100 MiB em repouso e 300 MiB em operação normal; referência de alerta de 500 MiB incluindo conectores; CPU até 1% em repouso e 15% normal (normalização por CPU total), GPU próxima de zero em repouso e até 15% normal, quando mensurável. São objetivos de validação, não quotas rígidas nem números já comprovados. Recursos do editor medidos separadamente.
+Preservar metas aprovadas do automatizador: RAM até 100 MiB em repouso e 300 MiB em operação normal; telemetria separada entre automatizador e motores dos editores nos respectivos conectores, mantendo medição consolidada e referência de alerta de 500 MiB sem ocultar consumo excessivo; CPU até 1% em repouso e 15% normal (normalização por CPU total), GPU próxima de zero em repouso e até 15% normal, quando mensurável. São objetivos de validação, não quotas rígidas nem números já comprovados.
 
 Definir protocolo de benchmark reproduzível: build release, commit, hardware, SO, versão do editor, arquivo/fixture, quantidade, perfil de lote, parâmetros e configuração Slint. Priorizar hardware oficial de 8 GB, CPU e GPU integradas de referência; 16 GB recomendado, 4 GB apenas experimental. Medir picos/consumo sustentado, latência da interface, duração por unidade/lote, pressão e estabilidade após repetição. Confirmar aceite I com 300+ unidades e condições de pressão, reavaliar controles adaptativos conforme dados.
 
@@ -387,12 +387,12 @@ As etapas a seguir são a ordem recomendada de redução de risco, não uma rede
 
 | Marco | Resultado verificável |
 | 0 — Fundação | Repositório Git privado, toolchain fixada, workspace mínimo, documentação/ADRs, AGENTS.md, board, CI verde, teste inicial significativo, revisão e proteção de main. Sem abstrações especulativas. |
-| 1 — Prova de integração | Resolver parte pertinente de D07/D02/D03: experimento do CorelDRAW, identificação de documento/objeto, capacidades, conexão IPC, operação não destrutiva em cópia e verificação real. Verificar viabilidade cedo. |
+| 1 — Prova de integração | Resolver parte pertinente de D07/D02/D03: experimento do primeiro editor priorizado (TraceDraw, seguido posteriormente por CorelDRAW e Adobe Illustrator), identificação de documento/objeto, capacidades, conexão IPC, operação não destrutiva em cópia e verificação real. Verificar viabilidade cedo. |
 | 2 — Domínio e dados | Catálogo, projetos, lista, medidas e importação em fatias pequenas, decisão D01/D06, persistência e migração testável. Aceites U01–U07 e G no escopo. |
 | 3 — Produção essencial | Moldes prontos, referências, zonas, personalização, prévia e pré-voo com editor real; decisões pertinentes D02–D05. Aceites A, C–F, H, M–O conforme capacidade aprovada; cada resultado depende de teste real. |
 | 4 — Execução confiável | Contrato de saída, fila, lotes, checkpoints, pausa, falha, recuperação e pressão; D08/D09 e aceites I–K. Falhas controladas comprovam invariantes de recuperação. |
 | 5 — Homologação e distribuição | Licenciamento integrado desde os primeiros pontos protegidos; servidor, fluxos de autorização, emergências e atualização homologados; instaladores, assinatura, compatibilidade e desempenho. |
-| Expansões | Graduação avançada (B/D04), Illustrator e equivalência (L), relatórios e demais recursos previstos conforme priorização D10. |
+| Expansões | Graduação avançada (B/D04), conectores seguintes na ordem oficial (CorelDRAW e Adobe Illustrator) e equivalência entre editores (L), relatórios e demais recursos previstos conforme priorização D10. |
 
 Licenciamento e segurança não são postergados ao marco 5: desde a criação de cada caso de uso protegido, representar e testar o contrato de autorização; usar fake de teste explicitamente restrito e rejeitar em produção caso adaptador real não esteja pronto. A homologação comercial exige a cadeia real, incluindo servidor, conector e cliente.
 
