@@ -1,8 +1,8 @@
 # ADR-0002 — Integração de produção com TraceDraw (worker Rust headless)
 
-- Estado — Proposta revisada (v2), aguardando revisão do responsável.
+- Estado — Aceita para desenvolvimento experimental e homologação (Deliberação oficial do responsável em 2026-12-11); **não autoriza liberação para produção** antes da conclusão verificada das Fases 1–5.
 - Data — 2026-12-11.
-- Responsável pela revisão — Responsável pelo produto.
+- Responsável pela revisão — Responsável pelo produto (deliberação registrada em 2026-12-11).
 - ADR substituída — Revisa a proposta inicial da ADR-0002 (2026-12-09, branch `docs/eng-004-tracedraw`, commit `f85fa31`), rejeitada pelo responsável em 2026-12-11.
 - Tarefa — ENG-004, desenho da primeira integração de produção.
 - Vínculos — PLG-01–04, MOD-03–04, GEO-01–04, COB-01–04, ARE-01–04, ELE-01–04, VAL-01–04, SAI-01, LOT-01–03, REC-01–04; aceites A, C–F, H–O (e delimitação de U01–U07, B e G); decisões D01–D10; [Registro tecnológico §§1–11](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt); [Diretrizes de engenharia §§2, 5–13](../especificacoes/Grade_Diretrizes_Engenharia_de_Software.txt); [ADR-0001](0001-ambiente-de-verificacao.md).
@@ -27,7 +27,7 @@ Os ensaios externos examinaram código-fonte, documentação e binários oficiai
 A investigação externa não teve acesso ao repositório nem aos quatro documentos oficiais. O confronto direto com a árvore `main` (`c9fe964`) e com os documentos vigentes revelou pontos críticos que precisam governar esta ADR:
 
 - **Toolchain e políticas `cargo-deny`:** o workspace fixa **Rust 1.100.1** em `rust-toolchain.toml` (`resolver = "3"`), diferente da Rust 1.97.0 da prova externa. O `deny.toml` vigente aplica `unknown-git = "deny"`, `unmaintained = "all"`, `unsound = "all"` e restringe licenças a `MIT`, `Apache-2.0`, `BSD-2-Clause` e `BSD-3-Clause`. O `Cargo.lock` da prova `rust-io` resolve **170 pacotes transitivos**, incluindo **`ttf-parser 0.25.1`** — crate já bloqueado como *unmaintained* pelo `cargo-deny 0.19.0` do Grade no piloto Slint (`feat/eng-003-gui-piloto`) —, além de licenças adicionais (`Zlib`, `Unicode-3.0` e outras a auditar) e múltiplas versões duplicadas.
-- **Hierarquia documental e conflitos explícitos:** a especificação funcional (`PLG-01`, `D10`), o registro tecnológico (`§1`, `§4`) e as diretrizes (`§13`) ainda fixam CorelDRAW como primeiro editor e vedam substituir o editor por um motor próprio; o registro tecnológico (`§§3.1–3.3`, `§§10–11`) proíbe quotas rígidas de alocação/CPU e encerramento forçado do editor, define meta de alerta de 500 MiB (Grade + conectores), exige autorização comercial assimétrica com relógio monotônico contínuo no núcleo e no conector, e adota matriz oficial sem Linux ARM64 e com macOS Apple Silicon pendente (`ADR-0001`).
+- **Hierarquia documental e alinhamento da revisão 1.1:** os documentos oficiais 1.0 fixavam CorelDRAW como primeiro editor e vedavam substituir o editor por motor próprio. Pela Deliberação Oficial de 2026-12-11, as especificações textuais vigentes foram alinhadas para a **revisão 1.1** ([MANIFESTO.md](../especificacoes/MANIFESTO.md)), preservando os arquivos `.odt` 1.0 originais em `docs/referencias/`, mantendo a proibição de quotas rígidas e de encerramento forçado do editor interativo (`§§3.1–3.3`, `REC-01`), a autorização comercial em duas camadas (`§§10–11`) e a matriz oficial sem Linux ARM64 e com macOS Apple Silicon pendente (`§2.1`, `ADR-0001`).
 
 ## Alternativas
 
@@ -41,11 +41,26 @@ A investigação externa não teve acesso ao repositório nem aos quatro documen
 | **Host JS independente** (extração de `scripting.rs`/Boa) | `scripting.rs` é privado em `apps/tracedraw`; não existe executável JS headless fora de `--mcp` | Exigiria fork/extração de alto acoplamento mantendo os defeitos de erro parcial da camada JS, sem ganho sobre comandos Rust diretos. | **Rejeitado** |
 | **Edição direta de `.tdraw`/SVG/CDR, filtros, VBA ou WASM** | `.tdraw` é JSON versionado compactado; filtros ativados por diálogo; VBA com risco de I/O/rede; WASM sem contrato headless | Reimplementar edição em JSON/SVG violaria `§4` e perderia invariantes do editor; filtros/VBA/WASM não oferecem contrato multiplataforma offline confiável. | **Rejeitado como contrato central** (formatos mantidos apenas como fronteira de intercâmbio via APIs) |
 
-## Decisão proposta
+## Decisão aprovada (desenvolvimento experimental e homologação)
 
-Preservar a arquitetura aprovada de **monólito modular com fronteiras hexagonais e conector supervisionado em processo separado** via IPC local JSON-RPC 2.0 sobre `stdin`/`stdout` (sem servidor HTTP nem porta TCP, conforme [Registro tecnológico §§4 e 4.1](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt)). Alterar o backend do conector TraceDraw para priorizar um **worker Rust headless dedicado** (`grade-connector-tracedraw`), mantendo `tracedraw --mcp` como oráculo comparativo e fallback formal atrás da mesma porta `EditorConnector` e `tracedraw-cli` como ferramenta complementar de verificação.
+Preservar a arquitetura aprovada de **monólito modular com fronteiras hexagonais e conector supervisionado em processo separado** via IPC local JSON-RPC 2.0 sobre `stdin`/`stdout` (sem servidor HTTP nem porta TCP, conforme [Registro tecnológico §§4 e 4.1](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt)). Adotar como **candidato principal** do conector TraceDraw um **worker Rust headless dedicado** (`grade-connector-tracedraw`) integrado diretamente às bibliotecas oficiais da engine TraceDraw, mantendo `tracedraw --mcp` como referência comparativa e alternativa condicionada à homologação atrás da mesma porta `EditorConnector`, e `tracedraw-cli` como ferramenta auxiliar de verificação.
 
-O núcleo `grade-core` permanece puro, determinístico, com `#![forbid(unsafe_code)]`, sem importar Slint, SQLite, Tokio, MCP, IA ou qualquer tipo dos crates do TraceDraw. A decisão é condicionada à aprovação humana dos pontos de governança listados na seção de confronto e à validação das fases de homologação antes de promover o backend para produção.
+Esta aprovação autoriza o **desenvolvimento experimental e as etapas de homologação**; **não constitui autorização para liberação em produção**, que permanece condicionada às Fases 1–5 e às aprovações individuais de licenças e eventuais exceções de segurança.
+
+### 0. Ordem oficial dos editores, independência arquitetural e política de dependências
+
+- **Ordem oficial de prioridade de implementação:** `1. TraceDraw` → `2. CorelDRAW` → `3. Adobe Illustrator` (refletida em `PLG-01`, `D10`, [Registro tecnológico §§1 e 12](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt) e [Diretrizes §§7, 9.2 e 13](../especificacoes/Grade_Diretrizes_Engenharia_de_Software.txt)).
+- **Independência arquitetural (ratificação da cláusula `§4`):** o Grade oferece a mesma interface, experiência, funcionalidades e regras operacionais independentemente do editor utilizado, atuando apenas como orquestrador e automatizador para obter resultados finais equivalentes nos três editores homologados conforme os critérios de fidelidade e tolerâncias estabelecidos. Fica formalmente determinado:
+  - A integração direta do conector TraceDraw às bibliotecas oficiais de sua engine está autorizada no processo isolado do conector.
+  - `grade-core` permanece puro, determinístico, com `#![forbid(unsafe_code)]`, sem dependências, tipos, comandos ou particularidades de nenhum editor (nem Slint, SQLite, Tokio, MCP ou IA).
+  - Todas as particularidades de cada editor ficam encapsuladas em seu respectivo conector; nenhuma limitação do TraceDraw pode determinar unilateralmente a arquitetura, a interface ou as regras de negócio do Grade.
+  - O Grade não implementa motor vetorial próprio nem reproduz funcionalidades de responsabilidade do editor.
+  - O contrato universal `EditorConnector` preserva a integração com CorelDRAW e Adobe Illustrator sem alterações estruturais em `grade-core`. **O TraceDraw é um meio de execução das operações do Grade, não o fundamento de sua arquitetura.**
+- **Política de dependências do conector TraceDraw:**
+  - **Pinagem e acompanhamento contínuo:** fixar versão/tag e commit SHA exatos das bibliotecas oficiais do TraceDraw com `Cargo.lock` versionado; acompanhar continuamente a evolução oficial, avaliando novas versões por testes de compatibilidade, fidelidade e regressão antes de atualizar a revisão pinada. É vedada adoção automática de versões ou manutenção desnecessária de engine divergente da oficial. O `deny.toml` permitirá apenas a origem oficial autorizada, sem flexibilização generalizada.
+  - **Toolchain:** manter **Rust `1.100.1`** ([rust-toolchain.toml](../../rust-toolchain.toml)) e comprovar compilação e compatibilidade nessa versão.
+  - **Advisory `unmaintained` do `ttf-parser`:** investigar prioritariamente alternativas mantidas, atualizações ou substituições compatíveis com a engine oficial do TraceDraw. Caso não exista alternativa tecnicamente adequada, submeter proposta de exceção específica, temporária e documentada com avaliação de riscos ao responsável. Exceção experimental não autoriza produção; nunca desativar nem enfraquecer genericamente o `cargo-deny`.
+  - **Avaliação individual de licenças e ativos:** toda licença direta ou transitiva ainda não autorizada em `deny.toml` — bem como fontes tipográficas, perfis de cor (ICC) e demais ativos incorporados — exige análise individual (licença, componentes, obrigações de uso/distribuição, compatibilidade com o modelo comercial proprietário do Grade, riscos, restrições e alternativas) e **aprovação explícita do responsável antes de alterar `deny.toml`**. Mantêm-se fiscalização automatizada, SBOM, avisos (`cargo-about`) e revisão jurídica antes da distribuição comercial.
 
 ```mermaid
 flowchart LR
@@ -74,8 +89,8 @@ flowchart LR
 - **Execução sequencial, prazos e limites:** uma operação por vez em cada sessão ([Registro tecnológico §5](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt)). Prazo inicial de 10 s para o handshake do primeiro recorte (mesmo limite exercitado na ENG-002); tamanho máximo de quadro e timeouts por estágio serão fixados a partir de medições em fixtures representativas antes da implementação de produção. O código próprio do adaptador do worker mantém `#![deny(unsafe_code)]`, proíbe `unwrap`/`expect`/pânico em dados externos e confina eventual FFI de isolamento de SO em módulo mínimo justificado ([Diretrizes §5.3](../especificacoes/Grade_Diretrizes_Engenharia_de_Software.txt)).
 - **Pressão de recursos e cancelamento (alinhamento a `§§3.1–3.3` e `REC-01`):**
   - Não aplicar quotas rígidas de alocação de memória ou CPU que abortem produções válidas. O supervisor integra-se aos três estados adaptativos (`Normal`, `Atenção`, `Crítico`) via `sysinfo` e sinais nativos de memória.
-  - Em pausa ou cancelamento (`REC-01`), emitir cancelamento cooperativo em ponto seguro. Nunca encerrar à força uma janela interativa do editor do usuário. O encerramento forçado do processo worker headless (que atua somente sobre cópia temporária) é restrito a último recurso em travamento confirmado após esgotar prazo de desligamento gracioso, registrando obrigatoriamente a operação como **resultado indeterminado** e exigindo reconciliação (`PLG-04`, `REC-02`).
-  - Como o worker embute o motor vetorial do TraceDraw, sua telemetria de RAM deve ser reportada separadamente do processo principal do Grade, distinguindo o overhead do automatizador (metas `100 MiB` repouso / `300 MiB` normal) do consumo do motor de documentos em execução frente à referência de alerta de `500 MiB` (`§3.1`), sujeito à ratificação do responsável.
+  - Em pausa ou cancelamento (`REC-01`), emitir cancelamento cooperativo em ponto seguro. Nunca encerrar à força uma janela interativa do editor do usuário. O encerramento forçado de um worker isolado headless é admitido exclusivamente como último recurso diante de travamento confirmado após esgotar prazo de desligamento gracioso, registrando obrigatoriamente a operação como **resultado indeterminado** e exigindo reconciliação (`PLG-04`, `REC-02`).
+  - **Telemetria de RAM aplicável a todos os conectores (`§3.1`):** separar a telemetria entre o consumo do automatizador Grade (metas `100 MiB` repouso / `300 MiB` normal) e o consumo dos motores dos editores utilizados pelos respectivos conectores (TraceDraw, CorelDRAW, Adobe Illustrator e futuros), mantendo sempre a medição consolidada e a referência de alerta de `500 MiB`. A separação de telemetria nunca deve ocultar consumo excessivo de memória.
 
 ### 2. Mestre, revisão, isolamento e identidade de objetos (D02)
 
@@ -91,7 +106,7 @@ flowchart LR
 
 ### 4. Autorização comercial e recuperação (`§§10–11`, `PLG-04`, `LOT-02`, `REC-01–03`)
 
-- **Defesa em profundidade na autorização comercial:** em estrita conformidade com [Registro tecnológico §§10.2–10.4 e §11](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt) e [Diretrizes §13](../especificacoes/Grade_Diretrizes_Engenharia_de_Software.txt), a verificação de licença não é adiada ao Marco 5 nem substituída por um segredo puramente local:
+- **Defesa em profundidade na autorização comercial (aplicável a todos os conectores atuais e futuros):** em estrita conformidade com [Registro tecnológico §§10.2–10.4 e §11](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt) e [Diretrizes §13](../especificacoes/Grade_Diretrizes_Engenharia_de_Software.txt), a verificação de licença não é adiada ao Marco 5 nem substituída por um segredo puramente local:
   1. Operações protegidas (`apply_plan`, `export_unit` e demais mutações/produções) exigem **autorização comercial assinada pelo servidor** (verificada pela chave pública tanto no núcleo quanto de forma independente no worker, inclusive se invocado fora do fluxo habitual), respeitando vínculo ao dispositivo, UTC do servidor, relógio monotônico contínuo (`CLOCK_BOOTTIME`, `QueryInterruptTimePrecise`, `mach_continuous_time`), limites offline (`168 h` / `72 h` na última semana) e créditos emergenciais. Enquanto o adaptador real de licenciamento não estiver pronto, testes usam fake explicitamente restrito a teste e o caminho de produção **recusa a operação protegida**.
   2. Em camada complementar de integridade operacional, cada comando com efeito carrega `session_id`, `operation_id`, `idempotency_key` e `expected_revision_sha256`, impedindo replay acidental e mutação sobre revisão divergente.
   3. Operações exclusivamente diagnósticas de leitura inicial (`PLG-01`) ficam formalmente separadas das operações protegidas de produção.
@@ -112,20 +127,20 @@ A adoção de Rust no worker TraceDraw é um detalhe de implementação restrito
 
 ## Confronto com os documentos oficiais e cobertura de requisitos
 
-### Conflitos e pré-condições de governança que exigem decisão humana
+### Decisões de governança deliberadas (2026-12-11)
 
-Esta ADR **não modifica** os documentos superiores nem fecha `D01–D10`. Os pontos abaixo exigem alinhamento explícito do responsável antes de implementar o worker em produção:
+Os seis pontos identificados no confronto com os documentos superiores e com o repositório receberam deliberação formal do responsável em 2026-12-11 e foram refletidos nas revisões textuais `1.1` ([MANIFESTO.md](../especificacoes/MANIFESTO.md)), mantendo `D01–D10` em aberto:
 
-| Tema | Regra nos documentos vigentes / repositório | Tensão com a proposta Rust | Resolução humana necessária |
+| Tema | Regra na linha de base 1.0 | Deliberação oficial (2026-12-11) | Estado |
 |---|---|---|---|
-| **Prioridade do editor** | `PLG-01`, `D10`, `Registro Tecnológico §1` e `Diretrizes §13` priorizam CorelDRAW (depois Illustrator). | O responsável antecipou TraceDraw no Linux (ENG-002) e esta ADR desenha TraceDraw como primeiro conector de produção. | Formalizar adendo/revisão na ordem de editores sem abandonar a portabilidade para CorelDRAW/Illustrator. |
-| **Motor próprio vs. bibliotecas do editor** | `Registro Tecnológico §4` (linha 108): o Grade não implementará motor vetorial próprio nem substituirá geometria/renderização/exportação do editor. | O worker não cria motor próprio — usa os crates oficiais do TraceDraw —, porém os compila e distribui em binário próprio em vez de acionar o executável instalado pelo usuário. | Ratificar que vincular os crates oficiais do TraceDraw em processo conector isolado, validado contra o binário oficial, atende `§4` para esse editor. |
-| **Política `cargo-deny`, toolchain e origens** | `rust-toolchain.toml` fixa Rust `1.100.1`; `deny.toml` tem `unknown-git = "deny"`, `unmaintained = "all"`, licenças limitadas a MIT/Apache-2.0/BSD. | PoC usou Rust `1.97.0` e `path` local; `rust-io` traz 170 crates, incluindo `ttf-parser 0.25.1` (*unmaintained*, mesmo bloqueio atual do Slint) e licenças transitivas adicionais (`Zlib`, `Unicode-3.0`, etc.). | Decidir estratégia de pinagem/vendorização para crates fora do `crates.io`, política para advisories `unmaintained` (sem enfraquecer gates silenciosamente) e auditoria de licenças/SBOM antes de incluir o worker no workspace. |
-| **Orçamento de RAM e quotas** | `Registro Tecnológico §3.1` fixa alerta de `500 MiB` (Grade + conectores), separa consumo do editor e proíbe quotas rígidas (`§3.1`) e `kill` arbitrário (`§3.3`, `REC-01`). | Como o worker carrega documento/fontes/bitmaps do TraceDraw, o consumo do motor aparece no processo do conector. | Aprovar a separação de telemetria (overhead do Grade vs. memória de documento do worker) e confirmar cancelamento cooperativo sem quotas rígidas. |
-| **Autorização comercial no conector** | `Registro Tecnológico §§10–11` e `Diretrizes §13` exigem autorização assinada pelo servidor (chave pública + relógio monotônico) no núcleo e nos conectores. | A investigação sugeriu ticket local emitido pelo Grade, insuficiente sozinho se o worker for invocado fora do fluxo habitual (`§10.4`). | Confirmar modelo em duas camadas: verificação independente da assinatura do servidor para operações protegidas + vinculação anti-replay por sessão. |
-| **Matriz de plataformas e CI** | `Registro Tecnológico §2.1` e `ADR-0001`: x86-64 (Windows 10/11, Ubuntu 24.04, macOS 14+ Intel) e ARM64 apenas no macOS (pendente de runner nativo). | A investigação citou Linux ARM64 e CI em ARM como se já estivessem na matriz oficial. | Manter matriz oficial 1.0 (sem Linux ARM64 obrigatório) e preservar macOS Apple Silicon como gate nativo pendente antes de liberação ARM. |
+| **Prioridade do editor** | `PLG-01`, `D10`, `Registro Tecnológico §1` e `Diretrizes §13` priorizavam CorelDRAW e depois Illustrator. | Ordem oficial fixada em **1. TraceDraw → 2. CorelDRAW → 3. Adobe Illustrator**, com equivalência funcional e mesma experiência nos três editores. | **Alinhado na rev. 1.1** |
+| **Motor próprio vs. engine do editor (`§4`)** | `Registro Tecnológico §4` vedava implementar motor próprio ou substituir o editor. | Ratificada a independência arquitetural: autorizada integração do conector isolado TraceDraw às bibliotecas oficiais da engine sem qualquer dependência/tipo de editor em `grade-core` e preservando CorelDRAW e Illustrator sem mudanças estruturais no núcleo. | **Alinhado na rev. 1.1** |
+| **Política `cargo-deny`, toolchain e origens** | `rust-toolchain.toml` fixa Rust `1.100.1`; `deny.toml` exige `unknown-git = "deny"`, `unmaintained = "all"` e licenças MIT/Apache-2.0/BSD. | Pinagem por versão/commit + `Cargo.lock` na origem oficial; manter Rust `1.100.1`; investigar alternativa mantida para `ttf-parser` antes de propor exceção temporária; submeter cada nova licença (e fontes/ICC/ativos) à aprovação individual antes de alterar `deny.toml`. | **Em investigação técnica (Fase 0)** |
+| **Orçamento de RAM e quotas (`§§3.1–3.3`)** | Alerta de `500 MiB`, proibição de quotas rígidas e de encerramento forçado do editor. | Aprovada telemetria separada (Grade vs. motores dos editores) aplicável a todos os conectores, preservando `100/300 MiB`, medição consolidada, alerta de `500 MiB`, monitoramento adaptativo, cancelamento cooperativo e `kill` de worker apenas como último recurso + reconciliação. | **Alinhado na rev. 1.1** |
+| **Autorização comercial (`§§10–11`)** | Autorização assinada pelo servidor (chave pública + relógio monotônico) no núcleo e nos conectores. | Aprovada verificação independente em duas camadas (assinatura do servidor + controle temporal monotônico + proteção anti-replay de sessão) aplicável a todos os conectores atuais e futuros. | **Alinhado na rev. 1.1** |
+| **Matriz de plataformas e CI (`§2.1`, `ADR-0001`)** | x86-64 (Windows 10/11, Ubuntu 24.04, macOS 14+ Intel) e ARM64 apenas no macOS (pendente de runner nativo). | Matriz oficial 1.0 mantida integralmente, sem Linux ARM64 obrigatório e com homologação nativa Apple Silicon pendente antes de liberação ARM. | **Mantido conforme 1.0** |
 
-### Matriz integral de cobertura funcional (Especificação Revisão 1.0)
+### Matriz integral de cobertura funcional (Especificação Revisão 1.1)
 
 | Grupo / Requisitos | Aceites e decisões | Responsabilidade principal | Situação frente ao Worker Rust TraceDraw | Lacunas concretas a homologar |
 |---|---|---|---|---|
@@ -154,7 +169,7 @@ Nenhuma das decisões `D01–D10` é considerada fechada por esta ADR: `D02`, `D
 
 O backend padrão só será promovido à produção após conclusão verificada das fases abaixo, executadas com dados sintéticos ou amostras expressamente autorizadas, sem misturar pendências de Slint (`feat/eng-003-gui-piloto`), PR #7 ou `ADR-0001`:
 
-1. **Fase 0 — Governança e política de dependências (pré-requisito):** aprovação humana desta ADR revisada, alinhamento da ordem de editores nos documentos superiores e decisão formal sobre pinagem dos crates TraceDraw (fora do `crates.io`), compilação com Rust `1.100.1` e tratamento do advisory de `ttf-parser` e licenças transitivas em `deny.toml` sem ocultar falhas.
+1. **Fase 0 — Alinhamento documental e auditoria de dependências (pré-requisito da implementação no workspace):** alinhamento formal das revisões `1.1` (concluído em 2026-12-11), teste de compilação dos crates TraceDraw em **Rust `1.100.1`**, investigação de alternativas mantidas para `ttf-parser`, inventário integral de licenças diretas/transitivas e ativos (fontes, perfis ICC e recursos) e submissão para aprovação individual do responsável antes de qualquer alteração em `deny.toml`.
 2. **Fase 1 — Spike ENG-004 somente leitura (primeiro incremento técnico):** implementar o binário isolado `grade-connector-tracedraw` fora de `grade-core` com `diagnose_session`, `inspect_working_copy` e `close_session`. Verificar contra fixtures SVG, `.tdraw` e `.cdr` em `v0.59.0` e `v0.60.0`:
    - comparação direta com `tracedraw-cli` e `tracedraw --mcp` (versões, imports parciais, fontes ausentes, camadas travadas, grupos, `ShapeId`/`uid`, nomes repetidos, bounds `f64`, tamanho de frames para fixar o limite do protocolo);
    - comprovação de que o arquivo mestre não é gravável nem acessível para limpeza pelo worker e mantém `SHA-256` intacto;
@@ -181,22 +196,22 @@ O backend padrão só será promovido à produção após conclusão verificada 
 | Operação protegida sem autorização válida ou com replay | Recusa explícita tanto na aplicação quanto no worker antes de alterar cópia ou gerar saída (`§§10–11`). |
 | Operação sem IA, sem rede e sem janela GUI | Fluxo completo de diagnóstico/homologação aprovado offline e sem nenhum componente de IA (`D10`). |
 
-## Aprovação pendente
+## Deliberação oficial e pendências remanescentes
 
-Antes de iniciar qualquer implementação de código da Fase 1, o responsável precisa decidir explicitamente:
+Em **2026-12-11**, o responsável aprovou esta ADR-0002 v2 para **desenvolvimento experimental e homologação** (sem autorizar liberação para produção), fixou a ordem oficial dos editores (`TraceDraw → CorelDRAW → Adobe Illustrator`), ratificou a cláusula `§4` de independência arquitetural, aprovou a separação de telemetria de RAM e a autorização comercial em duas camadas para todos os conectores, e determinou o alinhamento dos documentos oficiais (concluído nas revisões textuais `1.1`).
 
-1. **Aprovar esta ADR-0002 revisada (v2)** — adotando o worker Rust headless como backend primário candidato, `tracedraw --mcp` como oráculo/fallback, `tracedraw-cli` como auxiliar e a fronteira futura opcional de IA desligada por padrão.
-2. **Alinhar os documentos superiores** quanto à antecipação do TraceDraw no Linux (`PLG-01`, `D10`, `Registro Tecnológico §1`, `Diretrizes §13`) e à interpretação da cláusula `§4` para distribuição do worker ligado aos crates oficiais do TraceDraw.
-3. **Aprovar a política de dependências para o spike Rust** — origem pinada dos crates TraceDraw fora do `crates.io`, verificação em Rust `1.100.1`, e tratamento transparente de advisories `unmaintained` (`ttf-parser`) e licenças transitivas em `deny.toml`.
-4. **Ratificar a política de telemetria de RAM e autorização** — separação de memória do motor no worker frente ao alerta de `500 MiB` (`§3.1`) e defesa em profundidade com verificação independente da autorização assinada do servidor (`§§10–11`).
+Permanecem pendentes de submissão e aprovação explícita do responsável antes de modificar `deny.toml` ou promover qualquer componente à produção:
 
-`D01–D10` permanecem abertas até suas respectivas decisões e homologações.
+1. **Aprovação individual de licenças e ativos:** qualquer licença direta/transitiva ainda não permitida em `deny.toml`, além de fontes tipográficas, perfis ICC e recursos embutidos nos crates do TraceDraw.
+2. **Resolução ou exceção temporária para `ttf-parser`:** resultado da investigação de alternativa mantida ou proposta fundamentada de exceção temporária experimental com avaliação de riscos.
+3. **Homologação integral (Fases 1–5) e decisões `D01–D10`:** nenhuma decisão `D01–D10` está encerrada; a liberação comercial exige cumprimento integral das Fases 1–5, SBOM, avisos e revisão jurídica.
 
 ## Referências
 
-- [Especificação funcional de interação, revisão 1.0](../especificacoes/Grade_Especificacao_Funcional.txt)
-- [Decisões tecnológicas e de licenciamento, versão 1.0](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt)
-- [Diretrizes de engenharia de software, versão 1.0](../especificacoes/Grade_Diretrizes_Engenharia_de_Software.txt)
+- [Manifesto de referências vigentes](../especificacoes/MANIFESTO.md)
+- [Especificação funcional de interação, revisão 1.1](../especificacoes/Grade_Especificacao_Funcional.txt) (original 1.0 preservado em [Grade_Especificacao_Funcional.odt](../referencias/Grade_Especificacao_Funcional.odt))
+- [Decisões tecnológicas e de licenciamento, versão 1.1](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt) (original 1.0 preservado em [decisoes_tecnologicas_e_licenciamento.odt](../referencias/decisoes_tecnologicas_e_licenciamento.odt))
+- [Diretrizes de engenharia de software, versão 1.1](../especificacoes/Grade_Diretrizes_Engenharia_de_Software.txt) (original 1.0 preservado em [Grade_Diretrizes_Engenharia_de_Software.odt](../referencias/Grade_Diretrizes_Engenharia_de_Software.odt))
 - [Roteiro de inicialização e operação, versão 1.0](../referencias/Grade_Roteiro_de_Inicializacao_e_Operacao.txt)
 - [ADR-0001 — Ambientes de verificação do workspace](0001-ambiente-de-verificacao.md)
 - [Cartão ENG-004](../engenharia/BACKLOG.md#eng-004--desenho-da-integração-de-produção-com-tracedraw) · [Evidências ENG-004](../engenharia/VERIFICACAO.md#eng-004--revisão-da-adr-0002-com-investigação-técnica-do-tracedraw) · [Prova ENG-002](../../connectors/tracedraw/eng-002/README.md)

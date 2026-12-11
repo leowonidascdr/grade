@@ -1,15 +1,23 @@
 # Manifesto de referências vigentes
 
-Os três documentos 1.0 e o roteiro 1.0 formam a base desta fundação. A especificação rege o comportamento, o registro tecnológico fixa as decisões macro e o roteiro aplica as diretrizes à preparação local. Em divergência de transcrição, prevalece o original correspondente. A adoção do provedor remoto está pendente.
+Os três documentos originais 1.0 e o roteiro 1.0 formam a linha de base histórica desta fundação e permanecem preservados sem modificação em `docs/referencias/`. Em **11 de dezembro de 2026**, a Deliberação Oficial sobre a [ADR-0002 v2](../adr/0002-integracao-producao-tracedraw.md) autorizou emendas formais nos três documentos textuais vigentes (`Revisão 1.1` / `Versão 1.1`) em `docs/especificacoes/`. Nos pontos não emendados, as revisões textuais reproduzem fielmente os originais 1.0; nos pontos expressamente emendados abaixo, prevalecem as revisões textuais 1.1 aprovadas pelo responsável até eventual reexportação dos arquivos `.odt`.
 
-| Original | Título | Revisão | Data | Texto UTF-8 | SHA-256 do original |
+| Original preservado (linha de base 1.0) | Título | Revisão vigente em texto | Data da revisão | Texto UTF-8 vigente | SHA-256 do original 1.0 preservado |
 |---|---|---|---|---|---|
-| [Grade_Especificacao_Funcional.odt](../referencias/Grade_Especificacao_Funcional.odt) | Grade — Especificação funcional de interação | Revisão 1.0 | 2026-12-07 | [Transcrição](Grade_Especificacao_Funcional.txt) | `7e74d0e19463897bcdf57a8b832f73c7dbffbce45dd59b8be13cda4027ce6b33` |
-| [decisoes_tecnologicas_e_licenciamento.odt](../referencias/decisoes_tecnologicas_e_licenciamento.odt) | Decisões tecnológicas e de licenciamento | Versão 1.0 | 2026-12-07 | [Transcrição](decisoes_tecnologicas_e_licenciamento.txt) | `858a95f9a533ec25cffb456e5708dedd7ba54d46be3423eec7b21b35fdaa6284` |
-| [Grade_Diretrizes_Engenharia_de_Software.odt](../referencias/Grade_Diretrizes_Engenharia_de_Software.odt) | Diretrizes de engenharia de software | Versão 1.0 (proposta normativa aplicada à ENG-001 por meio do roteiro) | 2026-12-07 | [Transcrição](Grade_Diretrizes_Engenharia_de_Software.txt) | `f155b9915fd62b81d1d73d8424310e9b30157059fc2e33791c2ad22fba823257` |
+| [Grade_Especificacao_Funcional.odt](../referencias/Grade_Especificacao_Funcional.odt) | Grade — Especificação funcional de interação | Revisão 1.1 (base 1.0 + emenda 2026-12-11) | 2026-12-11 | [Texto vigente](Grade_Especificacao_Funcional.txt) | `7e74d0e19463897bcdf57a8b832f73c7dbffbce45dd59b8be13cda4027ce6b33` |
+| [decisoes_tecnologicas_e_licenciamento.odt](../referencias/decisoes_tecnologicas_e_licenciamento.odt) | Decisões tecnológicas e de licenciamento | Versão 1.1 (base 1.0 + emenda 2026-12-11) | 2026-12-11 | [Texto vigente](decisoes_tecnologicas_e_licenciamento.txt) | `858a95f9a533ec25cffb456e5708dedd7ba54d46be3423eec7b21b35fdaa6284` |
+| [Grade_Diretrizes_Engenharia_de_Software.odt](../referencias/Grade_Diretrizes_Engenharia_de_Software.odt) | Diretrizes de engenharia de software | Versão 1.1 (base 1.0 + emenda 2026-12-11) | 2026-12-11 | [Texto vigente](Grade_Diretrizes_Engenharia_de_Software.txt) | `f155b9915fd62b81d1d73d8424310e9b30157059fc2e33791c2ad22fba823257` |
 | [Grade_Roteiro_de_Inicializacao_e_Operacao.txt](../referencias/Grade_Roteiro_de_Inicializacao_e_Operacao.txt) | Grade — Roteiro de inicialização e operação do projeto com IA | Versão 1.0 | 2026-12-07 | [Texto original](../referencias/Grade_Roteiro_de_Inicializacao_e_Operacao.txt) | `4d6dc416778624c3317127534c0677b4b316ee502a51b7fdab96c48bd23a50b2` |
 
-Os textos ODT foram extraídos de `content.xml`, preservando a sequência de títulos, parágrafos, listas, células e links. O roteiro já é texto UTF-8 e a transcrição é a própria cópia original.
+## Emendas formalizadas na revisão 1.1 (2026-12-11)
+
+Autorizadas pela Deliberação Oficial do responsável sobre a [ADR-0002 v2](../adr/0002-integracao-producao-tracedraw.md), sem encerrar `D01–D10`:
+
+- **Especificação funcional (1.1):** ordem oficial de prioridade de implementação dos editores (`1. TraceDraw`, `2. CorelDRAW`, `3. Adobe Illustrator`) e equivalência de experiência/regras em `PLG-01` e `D10`.
+- **Decisões tecnológicas e de licenciamento (1.1):** ordem oficial dos editores (`§1`, `§12`); ratificação da independência arquitetural e autorização de integração do conector TraceDraw às bibliotecas oficiais de sua engine sem dependências de editor no `grade-core` (`§4`); telemetria separada de RAM entre automatizador e motores dos editores com medição consolidada e alerta de 500 MiB, além da regra estrita de encerramento forçado apenas em último recurso para worker headless com reconciliação (`§§3.1 e 3.3`); reforço explícito da autorização comercial independente em duas camadas para todos os conectores (`§10.4`).
+- **Diretrizes de engenharia de software (1.1):** alinhamento da ordem oficial de editores nos testes ponta a ponta (`§7`), homologação real (`§9.2`) e organização dos marcos (`§13`), e alinhamento da telemetria de RAM (`§11`).
+
+Os textos ODT 1.0 originais foram originalmente extraídos de `content.xml`, preservando a sequência de títulos, parágrafos, listas, células e links. O roteiro já é texto UTF-8 e permanece inalterado.
 
 ## Localizar regras e decisões
 
