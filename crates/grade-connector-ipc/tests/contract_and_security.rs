@@ -327,3 +327,115 @@ fn phase2_atomic_confined_staging_writes_inside_session_and_blocks_escapes() {
         Err(ConnectorError::MasterSecurityViolation(_))
     ));
 }
+
+#[test]
+fn phase3_separated_memory_telemetry_never_hides_worker_excess_and_forbids_hard_quotas() {
+    use grade_connector_ipc::{
+        AdaptiveAction, CONSOLIDATED_ALERT_THRESHOLD_BYTES, LatencyStats, MIB, MemoryPolicy,
+        MemoryTelemetrySnapshot, ORCHESTRATOR_IDLE_TARGET_BYTES, ORCHESTRATOR_NORMAL_TARGET_BYTES,
+        ProcessMemorySample, sample_process_memory,
+    };
+
+    let policy = MemoryPolicy::official_default();
+    assert_eq!(policy.orchestrator_idle_target_bytes, 100 * MIB);
+    assert_eq!(policy.orchestrator_normal_target_bytes, 300 * MIB);
+    assert_eq!(policy.consolidated_alert_threshold_bytes, 500 * MIB);
+    assert_eq!(ORCHESTRATOR_IDLE_TARGET_BYTES, 100 * MIB);
+    assert_eq!(ORCHESTRATOR_NORMAL_TARGET_BYTES, 300 * MIB);
+    assert_eq!(CONSOLIDATED_ALERT_THRESHOLD_BYTES, 500 * MIB);
+
+    // 1. Healthy baseline: orchestrator 30 MiB, worker 60 MiB => 90 MiB consolidated.
+    let healthy = MemoryTelemetrySnapshot::from_samples(
+        ProcessMemorySample {
+            pid: 100,
+            rss_bytes: Some(30 * MIB),
+            peak_rss_bytes: Some(35 * MIB),
+            cpu_time_ms: Some(10),
+        },
+        ProcessMemorySample {
+            pid: 200,
+            rss_bytes: Some(60 * MIB),
+            peak_rss_bytes: Some(70 * MIB),
+            cpu_time_ms: Some(40),
+        },
+    );
+    assert_eq!(healthy.consolidated_rss_bytes, Some(90 * MIB));
+    let eval = policy.evaluate(&healthy);
+    assert!(!eval.orchestrator_above_idle_target);
+    assert!(!eval.orchestrator_above_normal_target);
+    assert!(!eval.consolidated_alert_triggered);
+    assert_eq!(eval.adaptive_action, AdaptiveAction::KeepDefault);
+    assert!(eval.hard_quota_kill_forbidden);
+
+    // 2. Low orchestrator (20 MiB) + heavy worker (490 MiB) => 510 MiB consolidated MUST alert (§4.1).
+    let heavy_worker = MemoryTelemetrySnapshot::from_samples(
+        ProcessMemorySample {
+            pid: 100,
+            rss_bytes: Some(20 * MIB),
+            peak_rss_bytes: Some(25 * MIB),
+            cpu_time_ms: None,
+        },
+        ProcessMemorySample {
+            pid: 200,
+            rss_bytes: Some(490 * MIB),
+            peak_rss_bytes: Some(520 * MIB),
+            cpu_time_ms: None,
+        },
+    );
+    assert_eq!(heavy_worker.consolidated_rss_bytes, Some(510 * MIB));
+    let eval_heavy = policy.evaluate(&heavy_worker);
+    assert!(!eval_heavy.orchestrator_above_idle_target);
+    assert!(eval_heavy.consolidated_alert_triggered);
+    assert_eq!(
+        eval_heavy.adaptive_action,
+        AdaptiveAction::SerializeBatchWork
+    );
+    assert!(eval_heavy.hard_quota_kill_forbidden);
+
+    // 3. Heavy orchestrator (320 MiB) + worker (200 MiB) => both orchestrator and consolidated flagged.
+    let heavy_both = MemoryTelemetrySnapshot::from_samples(
+        ProcessMemorySample {
+            pid: 100,
+            rss_bytes: Some(320 * MIB),
+            peak_rss_bytes: Some(330 * MIB),
+            cpu_time_ms: None,
+        },
+        ProcessMemorySample {
+            pid: 200,
+            rss_bytes: Some(200 * MIB),
+            peak_rss_bytes: Some(210 * MIB),
+            cpu_time_ms: None,
+        },
+    );
+    let eval_both = policy.evaluate(&heavy_both);
+    assert!(eval_both.orchestrator_above_idle_target);
+    assert!(eval_both.orchestrator_above_normal_target);
+    assert!(eval_both.consolidated_alert_triggered);
+    assert_eq!(
+        eval_both.adaptive_action,
+        AdaptiveAction::PauseAndReconcileAdvised
+    );
+    assert!(eval_both.hard_quota_kill_forbidden);
+
+    // 4. Real self-process sampling on Linux returns non-zero RSS and peak >= RSS.
+    let self_sample = sample_process_memory(std::process::id());
+    assert_eq!(self_sample.pid, std::process::id());
+    #[cfg(target_os = "linux")]
+    {
+        let rss = self_sample.rss_bytes.expect("linux proc VmRSS");
+        let peak = self_sample.peak_rss_bytes.expect("linux proc VmHWM");
+        assert!(rss > 0);
+        assert!(peak >= rss);
+    }
+
+    // 5. LatencyStats computes exact min, p50, p95, max, mean and returns None on empty input.
+    assert!(LatencyStats::from_micros(&[]).is_none());
+    let stats = LatencyStats::from_micros(&[100, 200, 300, 400, 500, 600, 700, 800, 900, 1000])
+        .expect("10 samples");
+    assert_eq!(stats.count, 10);
+    assert_eq!(stats.min_us, 100);
+    assert_eq!(stats.p50_us, 550);
+    assert_eq!(stats.p95_us, 1000);
+    assert_eq!(stats.max_us, 1000);
+    assert!((stats.mean_us - 550.0).abs() < 1e-9);
+}
