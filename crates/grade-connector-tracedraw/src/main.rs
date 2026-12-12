@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod engine;
+mod ops;
 mod rpc;
 
 use std::env;

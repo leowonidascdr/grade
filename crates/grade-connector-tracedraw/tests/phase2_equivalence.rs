@@ -1,0 +1,1138 @@
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use grade_connector_ipc::{
+    AsymmetricBleedMm, BoundsMm, BoxAlign, CapabilityStatus, ConnectorError, ConnectorSession,
+    ExportFormat, ExportRequest, FitMode, ObjectInspection, ObjectKind, ObjectTarget,
+    PlanOperation, RPC_ERR_FLATTENED_TARGET, RPC_ERR_TARGET_AMBIGUOUS, RPC_ERR_TARGET_NOT_FOUND,
+    RPC_ERR_TEXT_OVERFLOW, SessionConfig, SessionWorkspace, TextOverflowPolicy, TransformSpec,
+    sha256_hex,
+};
+use tracedraw_core::document::{ParagraphStyle, Shape, ShapeKind, TextAlign, TextSpan};
+use tracedraw_core::{
+    Affine, Color, Command as TdCommand, Document, Engine, Fill, Point, Rect, Size, Stroke, Vec2,
+};
+
+static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
+const WORKER_BIN: &str = env!("CARGO_BIN_EXE_grade-connector-tracedraw");
+
+struct TempTestDir {
+    path: PathBuf,
+}
+
+impl TempTestDir {
+    fn new(prefix: &str) -> Self {
+        let id = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "grade-td-phase2-{prefix}-{}-{id}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&path).expect("create temp test dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempTestDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn collect_ids_and_uids(
+    obj: &ObjectInspection,
+    ids: &mut BTreeSet<u64>,
+    uids: &mut BTreeSet<String>,
+) {
+    ids.insert(obj.local_id);
+    if let Some(uid) = &obj.persistent_uid {
+        uids.insert(uid.clone());
+    }
+    for child in &obj.children {
+        collect_ids_and_uids(child, ids, uids);
+    }
+}
+
+fn minimal_1x1_png() -> Vec<u8> {
+    let mut pm = tiny_skia::Pixmap::new(1, 1).expect("1x1 pixmap");
+    pm.fill(tiny_skia::Color::from_rgba8(200, 30, 40, 255));
+    pm.encode_png().expect("encode 1x1 png")
+}
+
+#[test]
+fn phase2_deep_clone_group_and_clip_frame_mints_fresh_ids_and_uids() {
+    let dir = TempTestDir::new("deep-clone");
+    let master = dir.path().join("jersey_template.tdraw");
+
+    let doc = Document::new("Jersey Template", Size::new(200.0, 120.0));
+    let layer = doc.pages[0].layers[0].id;
+    let mut engine = Engine::new(doc);
+
+    let mut badge = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(0.0, 0.0, 20.0, 15.0),
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    badge.name = Some("badge".to_string());
+    badge.fill = Fill::Solid(Color::rgb8(200, 32, 48));
+    badge.stroke = Some(Stroke::new(Color::BLACK, 0.5));
+
+    let clip_frame = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(25.0, 0.0, 45.0, 15.0),
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    let mut clipped_inner = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(27.0, 2.0, 43.0, 13.0),
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    clipped_inner.name = Some("stripe_inner".to_string());
+    let mut nested_clip = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::ClipFrame {
+            frame: Box::new(clip_frame),
+            contents: vec![clipped_inner],
+        },
+    );
+    nested_clip.name = Some("sleeve_clip".to_string());
+
+    let mut group = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Group {
+            children: vec![badge, nested_clip],
+        },
+    );
+    group.name = Some("jersey_group".to_string());
+    group.transform = Affine::translate(Vec2::new(10.0, 75.0)); // Y-up (10..55, 75..90) => Y-down (10..55, 30..45)
+
+    engine
+        .run_batch(
+            "build",
+            &[TdCommand::AddShape {
+                layer,
+                shape: group,
+            }],
+        )
+        .expect("build fixture");
+    let mut doc = engine.document().clone();
+    // Simulate stale IdSource from external converters (e.g. tracedraw-cli convert from SVG)
+    // to ensure worker defensively reserves all existing IDs before minting clone IDs.
+    doc.set_ids(tracedraw_core::id::IdSource::default());
+    tracedraw_io::save_native(&doc, &master).expect("save master");
+    let master_hash = sha256_hex(&fs::read(&master).expect("read master"));
+
+    let ws = SessionWorkspace::prepare(&master).expect("prepare");
+    let mut session = ConnectorSession::connect(
+        Path::new(WORKER_BIN),
+        SessionConfig::new(ws.session_dir().to_path_buf()),
+    )
+    .expect("connect");
+
+    let diag = session.diagnosis();
+    assert!(
+        diag.capabilities
+            .iter()
+            .any(|c| c.name == "apply_plan" && c.status == CapabilityStatus::Verified)
+    );
+    assert!(
+        diag.capabilities
+            .iter()
+            .any(|c| c.name == "clip_to_mold" && c.status == CapabilityStatus::Verified)
+    );
+    assert!(
+        diag.capabilities
+            .iter()
+            .any(|c| c.name == "render_preview" && c.status == CapabilityStatus::Verified)
+    );
+    assert!(
+        diag.capabilities
+            .iter()
+            .any(|c| c.name == "export_unit" && c.status == CapabilityStatus::Verified)
+    );
+
+    let plan = session
+        .apply_plan(
+            &ws,
+            ws.working_copy_path(),
+            ws.master_revision_sha256(),
+            vec![PlanOperation::CloneObject {
+                source: ObjectTarget::Name {
+                    name: "jersey_group".to_string(),
+                },
+                alias: "cloned".to_string(),
+                new_name: Some("jersey_clone".to_string()),
+                offset_x_mm: 50.0,
+                offset_y_mm: 10.0,
+            }],
+            None,
+        )
+        .expect("apply clone plan");
+
+    let objs = &plan.result.document.pages[0].layers[0].objects;
+    assert_eq!(objs.len(), 2);
+    let orig = &objs[0];
+    let cloned = &objs[1];
+    assert_eq!(orig.name.as_deref(), Some("jersey_group"));
+    assert_eq!(cloned.name.as_deref(), Some("jersey_clone"));
+
+    // Original stays at (10..55, 30..45); clone shifts by (+50, +10) in Grade Y-down => (60..105, 40..55).
+    assert!((orig.bounds_mm.x_min_mm - 10.0).abs() < 1e-4);
+    assert!((orig.bounds_mm.y_top_mm - 30.0).abs() < 1e-4);
+    assert!((cloned.bounds_mm.x_min_mm - 60.0).abs() < 1e-4);
+    assert!((cloned.bounds_mm.y_top_mm - 40.0).abs() < 1e-4);
+    assert!((cloned.bounds_mm.x_max_mm - 105.0).abs() < 1e-4);
+    assert!((cloned.bounds_mm.y_bottom_mm - 55.0).abs() < 1e-4);
+
+    // Every local_id and persistent_uid in the cloned subtree (including inside nested ClipFrame) must be disjoint!
+    let mut orig_ids = BTreeSet::new();
+    let mut orig_uids = BTreeSet::new();
+    collect_ids_and_uids(orig, &mut orig_ids, &mut orig_uids);
+
+    let mut clone_ids = BTreeSet::new();
+    let mut clone_uids = BTreeSet::new();
+    collect_ids_and_uids(cloned, &mut clone_ids, &mut clone_uids);
+
+    assert_eq!(orig_ids.len(), 4);
+    assert_eq!(clone_ids.len(), 4);
+    assert!(orig_ids.is_disjoint(&clone_ids));
+    assert_eq!(clone_uids.len(), 4);
+    assert!(orig_uids.is_disjoint(&clone_uids));
+
+    let created = plan
+        .result
+        .created_objects
+        .get("cloned")
+        .expect("created alias");
+    assert_eq!(created.local_id, cloned.local_id);
+
+    assert!(session.close().expect("close").closed);
+    assert_eq!(
+        sha256_hex(&fs::read(&master).expect("re-read")),
+        master_hash
+    );
+}
+
+#[test]
+fn phase2_fit_to_box_asymmetric_bleed_rotation_and_no_double_transform() {
+    let dir = TempTestDir::new("transform");
+    let master = dir.path().join("group_transform.tdraw");
+
+    let doc = Document::new("Transform Fixture", Size::new(200.0, 120.0));
+    let layer = doc.pages[0].layers[0].id;
+    let mut engine = Engine::new(doc);
+
+    let mut left = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(0.0, 0.0, 10.0, 10.0),
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    left.name = Some("left_half".to_string());
+
+    let mut right = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(10.0, 0.0, 20.0, 10.0),
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    right.name = Some("right_half".to_string());
+
+    let mut group = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Group {
+            children: vec![left, right],
+        },
+    );
+    group.name = Some("artwork_group".to_string());
+
+    engine
+        .run_batch(
+            "build",
+            &[TdCommand::AddShape {
+                layer,
+                shape: group,
+            }],
+        )
+        .expect("build");
+    tracedraw_io::save_native(engine.document(), &master).expect("save");
+
+    let ws = SessionWorkspace::prepare(&master).expect("prepare");
+    let mut session = ConnectorSession::connect(
+        Path::new(WORKER_BIN),
+        SessionConfig::new(ws.session_dir().to_path_buf()),
+    )
+    .expect("connect");
+
+    // Target box (20, 15)-(60, 35) [40x20] + bleed (top 2, right 4, bottom 6, left 2) => (18, 13)-(64, 41) [46x28].
+    let plan = session
+        .apply_plan(
+            &ws,
+            ws.working_copy_path(),
+            ws.master_revision_sha256(),
+            vec![
+                PlanOperation::CloneObject {
+                    source: ObjectTarget::Name {
+                        name: "artwork_group".to_string(),
+                    },
+                    alias: "rotated".to_string(),
+                    new_name: Some("rotated_group".to_string()),
+                    offset_x_mm: 0.0,
+                    offset_y_mm: 0.0,
+                },
+                PlanOperation::TransformObject {
+                    target: ObjectTarget::Name {
+                        name: "artwork_group".to_string(),
+                    },
+                    transform: TransformSpec::FitToBox {
+                        target_box_mm: BoundsMm::new(20.0, 15.0, 60.0, 35.0).expect("box"),
+                        bleed_mm: AsymmetricBleedMm {
+                            top_mm: 2.0,
+                            right_mm: 4.0,
+                            bottom_mm: 6.0,
+                            left_mm: 2.0,
+                        },
+                        mode: FitMode::Stretch,
+                        align: BoxAlign::Center,
+                        rotation_deg: 0.0,
+                    },
+                },
+                PlanOperation::TransformObject {
+                    target: ObjectTarget::CreatedAlias {
+                        alias: "rotated".to_string(),
+                    },
+                    transform: TransformSpec::FitToBox {
+                        target_box_mm: BoundsMm::new(100.0, 20.0, 140.0, 40.0).expect("box2"),
+                        bleed_mm: AsymmetricBleedMm::default(),
+                        mode: FitMode::Stretch,
+                        align: BoxAlign::Center,
+                        rotation_deg: 90.0,
+                    },
+                },
+            ],
+            None,
+        )
+        .expect("apply transform plan");
+
+    let objs = &plan.result.document.pages[0].layers[0].objects;
+    let fitted = &objs[0];
+    assert!((fitted.bounds_mm.x_min_mm - 18.0).abs() < 1e-3);
+    assert!((fitted.bounds_mm.y_top_mm - 13.0).abs() < 1e-3);
+    assert!((fitted.bounds_mm.x_max_mm - 64.0).abs() < 1e-3);
+    assert!((fitted.bounds_mm.y_bottom_mm - 41.0).abs() < 1e-3);
+
+    // No double transformation (COB-03): the two halves divide the 46mm width into exact 23mm halves.
+    let left_child = &fitted.children[0];
+    let right_child = &fitted.children[1];
+    assert!((left_child.bounds_mm.x_min_mm - 18.0).abs() < 1e-3);
+    assert!((left_child.bounds_mm.x_max_mm - 41.0).abs() < 1e-3);
+    assert!((right_child.bounds_mm.x_min_mm - 41.0).abs() < 1e-3);
+    assert!((right_child.bounds_mm.x_max_mm - 64.0).abs() < 1e-3);
+
+    // Rotated 90 deg around center of (100..140, 20..40) [40x20] => centered 20x40 box at (110..130, 10..50).
+    let rotated = &objs[1];
+    assert!((rotated.bounds_mm.width_mm() - 20.0).abs() < 1e-3);
+    assert!((rotated.bounds_mm.height_mm() - 40.0).abs() < 1e-3);
+    assert!((rotated.bounds_mm.x_min_mm - 110.0).abs() < 1e-3);
+    assert!((rotated.bounds_mm.y_top_mm - 10.0).abs() < 1e-3);
+
+    assert!(session.close().expect("close").closed);
+}
+
+#[test]
+fn phase2_clip_to_mold_powerclip_and_bitmap_mold_refusal() {
+    let dir = TempTestDir::new("clip");
+    let master = dir.path().join("clip_fixture.tdraw");
+
+    let doc = Document::new("Clip Fixture", Size::new(120.0, 80.0));
+    let layer = doc.pages[0].layers[0].id;
+    let mut engine = Engine::new(doc);
+
+    let mut mold = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(10.0, 10.0, 60.0, 70.0), // Y-down: (10..60, 10..70)
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    mold.name = Some("mold_front".to_string());
+
+    let mut stripe = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(0.0, 25.0, 100.0, 55.0), // Y-down: (0..100, 25..55)
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    stripe.name = Some("stripe_bg".to_string());
+
+    let mut raster = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Bitmap {
+            rect: Rect::new(70.0, 10.0, 110.0, 50.0),
+            width_px: 1,
+            height_px: 1,
+            png: minimal_1x1_png().into(),
+            fx: None,
+        },
+    );
+    raster.name = Some("flat_raster".to_string());
+
+    engine
+        .run_batch(
+            "build",
+            &[
+                TdCommand::AddShape { layer, shape: mold },
+                TdCommand::AddShape {
+                    layer,
+                    shape: stripe,
+                },
+                TdCommand::AddShape {
+                    layer,
+                    shape: raster,
+                },
+            ],
+        )
+        .expect("build");
+    tracedraw_io::save_native(engine.document(), &master).expect("save");
+
+    let ws = SessionWorkspace::prepare(&master).expect("prepare");
+    let mut session = ConnectorSession::connect(
+        Path::new(WORKER_BIN),
+        SessionConfig::new(ws.session_dir().to_path_buf()),
+    )
+    .expect("connect");
+
+    // 1. Flattened bitmap cannot be used as a vector mold (N).
+    let err = session
+        .apply_plan(
+            &ws,
+            ws.working_copy_path(),
+            ws.master_revision_sha256(),
+            vec![PlanOperation::ClipToMold {
+                mold: ObjectTarget::Name {
+                    name: "flat_raster".to_string(),
+                },
+                contents: vec![ObjectTarget::Name {
+                    name: "stripe_bg".to_string(),
+                }],
+            }],
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ConnectorError::RemoteError {
+            code: RPC_ERR_FLATTENED_TARGET,
+            ..
+        }
+    ));
+
+    // 2. Valid PowerClip into vector mold preserves mold bounds and child page position (COB-04 / D / L).
+    let plan = session
+        .apply_plan(
+            &ws,
+            ws.working_copy_path(),
+            ws.master_revision_sha256(),
+            vec![PlanOperation::ClipToMold {
+                mold: ObjectTarget::Name {
+                    name: "mold_front".to_string(),
+                },
+                contents: vec![ObjectTarget::Name {
+                    name: "stripe_bg".to_string(),
+                }],
+            }],
+            None,
+        )
+        .expect("clip to mold");
+
+    let clipped = plan.result.document.pages[0].layers[0]
+        .objects
+        .iter()
+        .find(|o| o.kind == ObjectKind::ClipGroup)
+        .expect("clip group present");
+    assert!((clipped.bounds_mm.x_min_mm - 10.0).abs() < 1e-4);
+    assert!((clipped.bounds_mm.x_max_mm - 60.0).abs() < 1e-4);
+    assert!((clipped.bounds_mm.y_top_mm - 10.0).abs() < 1e-4);
+    assert!((clipped.bounds_mm.y_bottom_mm - 70.0).abs() < 1e-4);
+    assert_eq!(clipped.children.len(), 1);
+    assert_eq!(clipped.children[0].name.as_deref(), Some("stripe_bg"));
+    assert!((clipped.children[0].bounds_mm.x_min_mm - 0.0).abs() < 1e-4);
+    assert!((clipped.children[0].bounds_mm.x_max_mm - 100.0).abs() < 1e-4);
+
+    assert!(session.close().expect("close").closed);
+}
+
+#[test]
+fn phase2_text_personalization_accents_leading_zero_overflow_fit_and_invalidation() {
+    let dir = TempTestDir::new("text");
+    let master = dir.path().join("text_fixture.tdraw");
+
+    let doc = Document::new("Text Fixture", Size::new(150.0, 100.0));
+    let layer = doc.pages[0].layers[0].id;
+    let mut engine = Engine::new(doc);
+
+    let mut name_text = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Text {
+            spans: vec![TextSpan::new("NOME", "Arial", 24.0)],
+            origin: Point::new(20.0, 65.0),
+            frame: None,
+            align: TextAlign::default(),
+            para: ParagraphStyle::default(),
+            on_path: None,
+        },
+    );
+    name_text.name = Some("player_name".to_string());
+
+    let mut num_text = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Text {
+            spans: vec![TextSpan::new("00", "Arial", 36.0)],
+            origin: Point::new(20.0, 35.0),
+            frame: None,
+            align: TextAlign::default(),
+            para: ParagraphStyle::default(),
+            on_path: None,
+        },
+    );
+    num_text.name = Some("player_number".to_string());
+
+    let mut para_text = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Text {
+            spans: vec![TextSpan::new("OK", "Arial", 16.0)],
+            origin: Point::new(90.0, 70.0),
+            frame: Some(Size::new(25.0, 8.0)),
+            align: TextAlign::default(),
+            para: ParagraphStyle::default(),
+            on_path: None,
+        },
+    );
+    para_text.name = Some("sponsor_box".to_string());
+
+    let mut flat_bitmap = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Bitmap {
+            rect: Rect::new(90.0, 10.0, 130.0, 30.0),
+            width_px: 1,
+            height_px: 1,
+            png: minimal_1x1_png().into(),
+            fx: None,
+        },
+    );
+    flat_bitmap.name = Some("flat_name_bitmap".to_string());
+
+    let mut dup1 = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(5.0, 5.0, 10.0, 10.0),
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    dup1.name = Some("dup_slot".to_string());
+    let mut dup2 = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(15.0, 5.0, 20.0, 10.0),
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    dup2.name = Some("dup_slot".to_string());
+
+    engine
+        .run_batch(
+            "build",
+            &[
+                TdCommand::AddShape {
+                    layer,
+                    shape: name_text,
+                },
+                TdCommand::AddShape {
+                    layer,
+                    shape: num_text,
+                },
+                TdCommand::AddShape {
+                    layer,
+                    shape: para_text,
+                },
+                TdCommand::AddShape {
+                    layer,
+                    shape: flat_bitmap,
+                },
+                TdCommand::AddShape { layer, shape: dup1 },
+                TdCommand::AddShape { layer, shape: dup2 },
+            ],
+        )
+        .expect("build");
+    tracedraw_io::save_native(engine.document(), &master).expect("save");
+
+    let ws = SessionWorkspace::prepare(&master).expect("prepare");
+    let mut session = ConnectorSession::connect(
+        Path::new(WORKER_BIN),
+        SessionConfig::new(ws.session_dir().to_path_buf()),
+    )
+    .expect("connect");
+
+    // 1. Personalize accents + leading zero "07" (ELE-03 / E).
+    let plan = session
+        .apply_plan(
+            &ws,
+            ws.working_copy_path(),
+            ws.master_revision_sha256(),
+            vec![
+                PlanOperation::SetText {
+                    target: ObjectTarget::Name {
+                        name: "player_name".to_string(),
+                    },
+                    new_text: "JOÃO ÁVILA".to_string(),
+                    overflow_policy: TextOverflowPolicy::ReportOnly,
+                },
+                PlanOperation::SetText {
+                    target: ObjectTarget::Name {
+                        name: "player_number".to_string(),
+                    },
+                    new_text: "07".to_string(),
+                    overflow_policy: TextOverflowPolicy::ReportOnly,
+                },
+            ],
+            None,
+        )
+        .expect("personalize text");
+
+    assert_eq!(plan.result.text_measurements.len(), 2);
+    assert_eq!(plan.result.text_measurements[0].content, "JOÃO ÁVILA");
+    assert_eq!(plan.result.text_measurements[1].content, "07");
+    let state_path = PathBuf::from(&plan.result.working_copy_path);
+    let state_hash = plan.result.revision_sha256.clone();
+
+    // 2. Artistic text overflow blocked atomically (ELE-04 / H).
+    let err = session
+        .apply_plan(
+            &ws,
+            &state_path,
+            &state_hash,
+            vec![PlanOperation::SetText {
+                target: ObjectTarget::Name {
+                    name: "player_name".to_string(),
+                },
+                new_text: "ALEXANDRE CONSTANTINOPLA FILHO".to_string(),
+                overflow_policy: TextOverflowPolicy::BlockIfExceeds {
+                    max_width_mm: Some(25.0),
+                    max_height_mm: None,
+                },
+            }],
+            Some(&state_path),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ConnectorError::RemoteError {
+            code: RPC_ERR_TEXT_OVERFLOW,
+            ..
+        }
+    ));
+    // Working copy on disk must remain byte-identical after rollback.
+    assert_eq!(
+        sha256_hex(&fs::read(&state_path).expect("re-read")),
+        state_hash
+    );
+
+    // 3a. FitWidth refuses when required horizontal compression falls below min_horizontal_scale (ELE-04 / H).
+    let min_scale_err = session
+        .apply_plan(
+            &ws,
+            &state_path,
+            &state_hash,
+            vec![PlanOperation::SetText {
+                target: ObjectTarget::Name {
+                    name: "player_name".to_string(),
+                },
+                new_text: "ALEXANDRE CONSTANTINOPLA FILHO".to_string(),
+                overflow_policy: TextOverflowPolicy::FitWidth {
+                    max_width_mm: 20.0,
+                    min_horizontal_scale: 0.85,
+                },
+            }],
+            Some(&state_path),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        min_scale_err,
+        ConnectorError::RemoteError {
+            code: RPC_ERR_TEXT_OVERFLOW,
+            ..
+        }
+    ));
+
+    // 3b. Long name horizontal fit succeeds within max_width_mm (ELE-04 / H).
+    let fitted = session
+        .apply_plan(
+            &ws,
+            &state_path,
+            &state_hash,
+            vec![PlanOperation::SetText {
+                target: ObjectTarget::Name {
+                    name: "player_name".to_string(),
+                },
+                new_text: "ALEXANDRE CONSTANTINOPLA FILHO".to_string(),
+                overflow_policy: TextOverflowPolicy::FitWidth {
+                    max_width_mm: 35.0,
+                    min_horizontal_scale: 0.10,
+                },
+            }],
+            Some(&state_path),
+        )
+        .expect("fit long name");
+    let fit_meas = &fitted.result.text_measurements[0];
+    assert!(fit_meas.bounds_mm.width_mm() <= 35.05);
+    assert!(fit_meas.horizontal_scale_applied < 1.0);
+    let state_hash = fitted.result.revision_sha256.clone();
+
+    // 4. Paragraph text frame overflow blocked (ELE-04 / H).
+    let para_err = session
+        .apply_plan(
+            &ws,
+            &state_path,
+            &state_hash,
+            vec![PlanOperation::SetText {
+                target: ObjectTarget::Name {
+                    name: "sponsor_box".to_string(),
+                },
+                new_text:
+                    "Linha um muito longa\nLinha dois muito longa\nLinha tres estoura o quadro"
+                        .to_string(),
+                overflow_policy: TextOverflowPolicy::BlockIfExceeds {
+                    max_width_mm: None,
+                    max_height_mm: None,
+                },
+            }],
+            Some(&state_path),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        para_err,
+        ConnectorError::RemoteError {
+            code: RPC_ERR_TEXT_OVERFLOW,
+            ..
+        }
+    ));
+
+    // 5. Flattened bitmap targeted as text -> RPC_ERR_FLATTENED_TARGET (N).
+    let flat_err = session
+        .apply_plan(
+            &ws,
+            &state_path,
+            &state_hash,
+            vec![PlanOperation::SetText {
+                target: ObjectTarget::Name {
+                    name: "flat_name_bitmap".to_string(),
+                },
+                new_text: "09".to_string(),
+                overflow_policy: TextOverflowPolicy::ReportOnly,
+            }],
+            Some(&state_path),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        flat_err,
+        ConnectorError::RemoteError {
+            code: RPC_ERR_FLATTENED_TARGET,
+            ..
+        }
+    ));
+
+    // 6. Missing target (M) and ambiguous target (M) both fail without mutating working copy.
+    let missing_err = session
+        .apply_plan(
+            &ws,
+            &state_path,
+            &state_hash,
+            vec![PlanOperation::SetText {
+                target: ObjectTarget::Name {
+                    name: "does_not_exist".to_string(),
+                },
+                new_text: "10".to_string(),
+                overflow_policy: TextOverflowPolicy::ReportOnly,
+            }],
+            Some(&state_path),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        missing_err,
+        ConnectorError::RemoteError {
+            code: RPC_ERR_TARGET_NOT_FOUND,
+            ..
+        }
+    ));
+
+    let ambig_err = session
+        .apply_plan(
+            &ws,
+            &state_path,
+            &state_hash,
+            vec![
+                // Valid first operation must roll back when second operation fails ambiguously!
+                PlanOperation::SetText {
+                    target: ObjectTarget::Name {
+                        name: "player_number".to_string(),
+                    },
+                    new_text: "99".to_string(),
+                    overflow_policy: TextOverflowPolicy::ReportOnly,
+                },
+                PlanOperation::CloneObject {
+                    source: ObjectTarget::Name {
+                        name: "dup_slot".to_string(),
+                    },
+                    alias: "bad".to_string(),
+                    new_name: None,
+                    offset_x_mm: 5.0,
+                    offset_y_mm: 0.0,
+                },
+            ],
+            Some(&state_path),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        ambig_err,
+        ConnectorError::RemoteError {
+            code: RPC_ERR_TARGET_AMBIGUOUS,
+            ..
+        }
+    ));
+    assert_eq!(
+        sha256_hex(&fs::read(&state_path).expect("re-read")),
+        state_hash
+    );
+
+    assert!(session.close().expect("close").closed);
+}
+
+#[test]
+fn phase2_calibrated_preview_render_matches_canonical_mm_pixel_grid() {
+    let dir = TempTestDir::new("preview");
+    let master = dir.path().join("calibration.tdraw");
+
+    let doc = Document::new("Calibration", Size::new(120.0, 80.0));
+    let layer = doc.pages[0].layers[0].id;
+    let mut engine = Engine::new(doc);
+
+    // Canonical Grade Y-down (20, 15)-(60, 45) on 80mm page => TraceDraw Y-up (20, 35)-(60, 65).
+    let mut red_rect = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(20.0, 35.0, 60.0, 65.0),
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    red_rect.fill = Fill::Solid(Color::rgb8(255, 0, 0));
+    red_rect.stroke = None;
+
+    engine
+        .run_batch(
+            "add red",
+            &[TdCommand::AddShape {
+                layer,
+                shape: red_rect,
+            }],
+        )
+        .expect("add red");
+    tracedraw_io::save_native(engine.document(), &master).expect("save");
+
+    let ws = SessionWorkspace::prepare(&master).expect("prepare");
+    let mut session = ConnectorSession::connect(
+        Path::new(WORKER_BIN),
+        SessionConfig::new(ws.session_dir().to_path_buf()),
+    )
+    .expect("connect");
+
+    let preview_path = ws.staging_path("preview.png").expect("staging path");
+    let rendered = session
+        .render_preview(
+            &ws,
+            ws.working_copy_path(),
+            ws.master_revision_sha256(),
+            0,
+            96.0,
+            &preview_path,
+        )
+        .expect("render preview");
+
+    let png_bytes = fs::read(&preview_path).expect("read png");
+    let pixmap = tiny_skia::Pixmap::decode_png(&png_bytes).expect("decode png");
+    let cal = rendered.result.calibration;
+    assert_eq!(pixmap.width(), cal.width_px);
+    assert_eq!(pixmap.height(), cal.height_px);
+
+    let sample = |x_mm: f64, y_top_mm: f64| -> (u8, u8, u8) {
+        let (x_px, y_px) = cal.mm_to_px(x_mm, y_top_mm);
+        let px = pixmap
+            .pixel(x_px.floor() as u32, y_px.floor() as u32)
+            .expect("pixel in bounds");
+        (px.red(), px.green(), px.blue())
+    };
+
+    // Inside canonical Y-down (20..60, 15..45) -> bright red.
+    for (x, y) in [
+        (40.0, 30.0),
+        (22.0, 17.0),
+        (58.0, 17.0),
+        (22.0, 43.0),
+        (58.0, 43.0),
+    ] {
+        let (r, g, b) = sample(x, y);
+        assert!(
+            r > 240 && g < 15 && b < 15,
+            "expected red at ({x}, {y}), got ({r},{g},{b})"
+        );
+    }
+    // Outside canonical Y-down (20..60, 15..45) -> white background.
+    for (x, y) in [(18.0, 30.0), (62.0, 30.0), (40.0, 13.0), (40.0, 47.0)] {
+        let (r, g, b) = sample(x, y);
+        assert!(
+            r > 240 && g > 240 && b > 240,
+            "expected white at ({x}, {y}), got ({r},{g},{b})"
+        );
+    }
+
+    assert!(session.close().expect("close").closed);
+}
+
+#[test]
+fn phase2_staged_export_all_five_formats_and_master_integrity() {
+    let dir = TempTestDir::new("export");
+    let master = dir.path().join("unit_master.tdraw");
+
+    let doc = Document::new("Export Unit", Size::new(120.0, 80.0));
+    let layer = doc.pages[0].layers[0].id;
+    let mut engine = Engine::new(doc);
+
+    let mut mold = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(10.0, 10.0, 110.0, 70.0),
+            radius: 0.0,
+            corners: None,
+        },
+    );
+    mold.name = Some("mold".to_string());
+    mold.fill = Fill::Solid(Color::rgb8(30, 80, 160));
+
+    let mut label = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Text {
+            spans: vec![TextSpan::new("00", "Arial", 22.0)],
+            origin: Point::new(40.0, 35.0),
+            frame: None,
+            align: TextAlign::default(),
+            para: ParagraphStyle::default(),
+            on_path: None,
+        },
+    );
+    label.name = Some("num".to_string());
+    label.fill = Fill::Solid(Color::WHITE);
+
+    engine
+        .run_batch(
+            "build",
+            &[
+                TdCommand::AddShape { layer, shape: mold },
+                TdCommand::AddShape {
+                    layer,
+                    shape: label,
+                },
+            ],
+        )
+        .expect("build");
+    tracedraw_io::save_native(engine.document(), &master).expect("save");
+    let master_hash = sha256_hex(&fs::read(&master).expect("read master"));
+
+    let ws = SessionWorkspace::prepare(&master).expect("prepare");
+    let mut session = ConnectorSession::connect(
+        Path::new(WORKER_BIN),
+        SessionConfig::new(ws.session_dir().to_path_buf()),
+    )
+    .expect("connect");
+
+    let plan = session
+        .apply_plan(
+            &ws,
+            ws.working_copy_path(),
+            ws.master_revision_sha256(),
+            vec![PlanOperation::SetText {
+                target: ObjectTarget::Name {
+                    name: "num".to_string(),
+                },
+                new_text: "07".to_string(),
+                overflow_policy: TextOverflowPolicy::ReportOnly,
+            }],
+            None,
+        )
+        .expect("apply edit");
+
+    let edited_path = PathBuf::from(&plan.result.working_copy_path);
+    let edited_hash = plan.result.revision_sha256.clone();
+
+    // Reject exporting outside session_dir.
+    let outside_err = session
+        .export_unit(
+            &ws,
+            ExportRequest {
+                working_copy_path: edited_path.clone(),
+                expected_revision_sha256: edited_hash.clone(),
+                format: ExportFormat::Pdf,
+                output_path: dir.path().join("escape.pdf"),
+                page_index: 0,
+                dpi: None,
+                cdr_version: None,
+                text_as_curves: false,
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        outside_err,
+        ConnectorError::MasterSecurityViolation(_)
+    ));
+
+    // 1. .tdraw
+    let out_tdraw = ws.staging_path("unit.tdraw").expect("staging");
+    let res_tdraw = session
+        .export_unit(
+            &ws,
+            ExportRequest {
+                working_copy_path: edited_path.clone(),
+                expected_revision_sha256: edited_hash.clone(),
+                format: ExportFormat::Tdraw,
+                output_path: out_tdraw.clone(),
+                page_index: 0,
+                dpi: None,
+                cdr_version: None,
+                text_as_curves: false,
+            },
+        )
+        .expect("export tdraw");
+    let reloaded = Document::from_tdraw_bytes(&fs::read(&out_tdraw).expect("read tdraw"))
+        .expect("reload tdraw");
+    assert_eq!(reloaded.pages[0].layers[0].shapes.len(), 2);
+    assert!(res_tdraw.result.output_bytes > 0);
+
+    // 2. .svg
+    let out_svg = ws.staging_path("unit.svg").expect("staging");
+    let _res_svg = session
+        .export_unit(
+            &ws,
+            ExportRequest {
+                working_copy_path: edited_path.clone(),
+                expected_revision_sha256: edited_hash.clone(),
+                format: ExportFormat::Svg,
+                output_path: out_svg.clone(),
+                page_index: 0,
+                dpi: None,
+                cdr_version: None,
+                text_as_curves: false,
+            },
+        )
+        .expect("export svg");
+    let svg_text = fs::read_to_string(&out_svg).expect("read svg");
+    assert!(svg_text.contains("<svg"));
+    assert!(svg_text.contains("07"));
+
+    // 3. .pdf
+    let out_pdf = ws.staging_path("unit.pdf").expect("staging");
+    let _res_pdf = session
+        .export_unit(
+            &ws,
+            ExportRequest {
+                working_copy_path: edited_path.clone(),
+                expected_revision_sha256: edited_hash.clone(),
+                format: ExportFormat::Pdf,
+                output_path: out_pdf.clone(),
+                page_index: 0,
+                dpi: None,
+                cdr_version: None,
+                text_as_curves: false,
+            },
+        )
+        .expect("export pdf");
+    let pdf_bytes = fs::read(&out_pdf).expect("read pdf");
+    assert!(pdf_bytes.starts_with(b"%PDF-"));
+    assert!(pdf_bytes.ends_with(b"%%EOF\n") || pdf_bytes.ends_with(b"%%EOF"));
+
+    // 4. .png
+    let out_png = ws.staging_path("unit.png").expect("staging");
+    let _res_png = session
+        .export_unit(
+            &ws,
+            ExportRequest {
+                working_copy_path: edited_path.clone(),
+                expected_revision_sha256: edited_hash.clone(),
+                format: ExportFormat::Png,
+                output_path: out_png.clone(),
+                page_index: 0,
+                dpi: Some(96.0),
+                cdr_version: None,
+                text_as_curves: false,
+            },
+        )
+        .expect("export png");
+    let png_bytes = fs::read(&out_png).expect("read png");
+    let pm = tiny_skia::Pixmap::decode_png(&png_bytes).expect("decode exported png");
+    assert!(pm.width() > 400 && pm.height() > 250);
+
+    // 5. .cdr v27
+    let out_cdr = ws.staging_path("unit.cdr").expect("staging");
+    let _res_cdr = session
+        .export_unit(
+            &ws,
+            ExportRequest {
+                working_copy_path: edited_path,
+                expected_revision_sha256: edited_hash,
+                format: ExportFormat::Cdr,
+                output_path: out_cdr.clone(),
+                page_index: 0,
+                dpi: None,
+                cdr_version: Some(27),
+                text_as_curves: false,
+            },
+        )
+        .expect("export cdr");
+    let cdr_bytes = fs::read(&out_cdr).expect("read cdr");
+    let (cdr_doc, cdr_report) =
+        tracedraw_cdr::open_bytes(&cdr_bytes, "unit").expect("reopen exported cdr");
+    assert_eq!(cdr_report.skipped_objects, 0);
+    assert!(!cdr_doc.pages[0].layers[0].shapes.is_empty());
+    let findings = tracedraw_cdr::check::check_bytes(&cdr_bytes).expect("check exported cdr");
+    assert!(
+        findings.is_empty(),
+        "expected zero CDR check findings, got: {findings:?}"
+    );
+
+    assert!(session.close().expect("close").closed);
+    assert_eq!(
+        sha256_hex(&fs::read(&master).expect("re-read master")),
+        master_hash
+    );
+}

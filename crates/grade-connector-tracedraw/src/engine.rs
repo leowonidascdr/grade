@@ -26,7 +26,7 @@ const MAX_SHAPE_NESTING_DEPTH: usize = 256;
 
 static ENGINE_INIT: Once = Once::new();
 
-/// Explicit error returned by engine inspection, mapped directly to JSON-RPC error codes.
+/// Explicit error returned by engine operations, mapped directly to JSON-RPC error codes.
 #[derive(Debug)]
 pub struct WorkerError {
     pub code: i64,
@@ -42,6 +42,15 @@ impl WorkerError {
     }
 }
 
+/// Loaded and verified document inside a confined session directory.
+pub struct LoadedDocument {
+    pub doc: Document,
+    pub revision_sha256: String,
+    pub format: String,
+    pub warnings: Vec<String>,
+    pub skipped_objects: usize,
+}
+
 /// Initializes the TraceDraw text and metafile hooks once per worker process.
 pub fn init_engine() {
     ENGINE_INIT.call_once(|| {
@@ -50,66 +59,69 @@ pub fn init_engine() {
     });
 }
 
-/// Returns the Phase 1 capability manifest negotiated during `diagnose_session`.
+/// Returns the Phase 2 capability manifest negotiated during `diagnose_session`.
 pub fn capabilities() -> Vec<CapabilityDescriptor> {
     vec![
         CapabilityDescriptor {
             name: "diagnose_session".to_string(),
             status: CapabilityStatus::Verified,
-            note: Some("Phase 1 read-only handshake and capability negotiation".to_string()),
+            note: Some("Phase 1–2 handshake and capability negotiation".to_string()),
         },
         CapabilityDescriptor {
             name: "inspect_working_copy".to_string(),
             status: CapabilityStatus::Verified,
             note: Some(
-                "Phase 1 read-only inspection for .svg, .svgz, .tdraw, .cdr, .cdt, .cdrt, .cmx"
-                    .to_string(),
+                "Read-only inspection for .svg, .svgz, .tdraw, .cdr, .cdt, .cdrt, .cmx".to_string(),
             ),
         },
         CapabilityDescriptor {
             name: "close_session".to_string(),
             status: CapabilityStatus::Verified,
-            note: Some("Phase 1 cooperative session shutdown".to_string()),
-        },
-        CapabilityDescriptor {
-            name: "render_preview".to_string(),
-            status: CapabilityStatus::Unverified,
-            note: Some("Planned for Phase 2 homologation".to_string()),
+            note: Some("Cooperative session shutdown".to_string()),
         },
         CapabilityDescriptor {
             name: "apply_plan".to_string(),
-            status: CapabilityStatus::Unverified,
-            note: Some("Read-only Phase 1 worker; editing planned for Phase 2".to_string()),
-        },
-        CapabilityDescriptor {
-            name: "export_unit".to_string(),
-            status: CapabilityStatus::Unverified,
-            note: Some("Read-only Phase 1 worker; export planned for Phase 3".to_string()),
+            status: CapabilityStatus::Verified,
+            note: Some(
+                "Phase 2 experimental transactional editing on confined working copies".to_string(),
+            ),
         },
         CapabilityDescriptor {
             name: "clip_to_mold".to_string(),
-            status: CapabilityStatus::Unverified,
-            note: Some("Read-only Phase 1 worker; mold clipping planned for Phase 2".to_string()),
+            status: CapabilityStatus::Verified,
+            note: Some("Phase 2 experimental PowerClip via Command::PlaceInside".to_string()),
+        },
+        CapabilityDescriptor {
+            name: "render_preview".to_string(),
+            status: CapabilityStatus::Verified,
+            note: Some("Phase 2 experimental calibrated CPU PNG preview rendering".to_string()),
+        },
+        CapabilityDescriptor {
+            name: "export_unit".to_string(),
+            status: CapabilityStatus::Verified,
+            note: Some(
+                "Phase 2 experimental staged export for .tdraw, .svg, .pdf, .png, .cdr".to_string(),
+            ),
         },
         CapabilityDescriptor {
             name: "reconcile_artifacts".to_string(),
             status: CapabilityStatus::Unverified,
-            note: Some("Planned for Phase 3 homologation".to_string()),
+            note: Some("Planned for Phase 3–4 homologation".to_string()),
         },
     ]
 }
 
-/// Performs read-only inspection of a session-confined working copy after verifying SHA-256.
+/// Validates session confinement and SHA-256 revision, then loads and initializes a document.
 ///
 /// # Errors
 ///
-/// Returns [`WorkerError`] with a specific JSON-RPC error code on confinement breach,
-/// revision hash mismatch, unsupported extension, malformed document, or invalid geometry.
-pub fn inspect_working_copy(
+/// Returns [`WorkerError`] on confinement breach, revision hash mismatch, unsupported extension,
+/// or malformed input document.
+pub fn load_verified_document(
     session_dir: &Path,
     working_copy_path: &Path,
     expected_revision_sha256: &str,
-) -> Result<(String, DocumentInspection), WorkerError> {
+) -> Result<LoadedDocument, WorkerError> {
     let canonical_path = validate_confined_file(session_dir, working_copy_path)
         .map_err(|e| WorkerError::new(RPC_ERR_SECURITY_VIOLATION, e.to_string()))?;
 
@@ -142,6 +154,20 @@ pub fn inspect_working_copy(
         .to_string();
 
     let (mut doc, format, mut warnings, skipped_objects) = load_document(&ext, &title, &bytes)?;
+    prepare_loaded_document(&mut doc, &mut warnings);
+
+    Ok(LoadedDocument {
+        doc,
+        revision_sha256: actual_revision_sha256,
+        format,
+        warnings,
+        skipped_objects,
+    })
+}
+
+/// Runs post-load TraceDraw engine setup (ID reservation, embedded fonts, text flow, CMYK ICC, bitmap FX).
+pub fn prepare_loaded_document(doc: &mut Document, warnings: &mut Vec<String>) {
+    reserve_existing_ids(doc);
 
     if !doc.fonts.is_empty() {
         tracedraw_text::fonts().add_document_fonts(&doc.fonts);
@@ -164,10 +190,79 @@ pub fn inspect_working_copy(
         }
     }
 
-    tracedraw_render::bitmap_effects::prepare(&mut doc);
+    tracedraw_render::bitmap_effects::prepare(doc);
+}
 
+fn reserve_existing_ids(doc: &mut Document) {
+    fn highest_shape_id(shape: &Shape) -> u64 {
+        let child_max = match &shape.kind {
+            ShapeKind::Group { children } => {
+                children.iter().map(highest_shape_id).max().unwrap_or(0)
+            }
+            ShapeKind::ClipFrame { frame, contents } => contents
+                .iter()
+                .map(highest_shape_id)
+                .max()
+                .unwrap_or(0)
+                .max(highest_shape_id(frame)),
+            _ => 0,
+        };
+        shape.id.raw().max(child_max)
+    }
+
+    let mut max_id = 0u64;
+    for page in &doc.pages {
+        max_id = max_id.max(page.id.raw());
+        for layer in &page.layers {
+            max_id = max_id.max(layer.id.raw());
+            for shape in &layer.shapes {
+                max_id = max_id.max(highest_shape_id(shape));
+            }
+        }
+    }
+    for layer in &doc.master {
+        max_id = max_id.max(layer.id.raw());
+        for shape in &layer.shapes {
+            max_id = max_id.max(highest_shape_id(shape));
+        }
+    }
+    doc.ids_mut().reserve(max_id);
+}
+
+/// Performs read-only inspection of a session-confined working copy after verifying SHA-256.
+///
+/// # Errors
+///
+/// Returns [`WorkerError`] with a specific JSON-RPC error code on confinement breach,
+/// revision hash mismatch, unsupported extension, malformed document, or invalid geometry.
+pub fn inspect_working_copy(
+    session_dir: &Path,
+    working_copy_path: &Path,
+    expected_revision_sha256: &str,
+) -> Result<(String, DocumentInspection), WorkerError> {
+    let loaded = load_verified_document(session_dir, working_copy_path, expected_revision_sha256)?;
+    let inspection = inspect_document(
+        &loaded.doc,
+        loaded.format,
+        loaded.warnings,
+        loaded.skipped_objects,
+    )?;
+    Ok((loaded.revision_sha256, inspection))
+}
+
+/// Inspects an already-loaded TraceDraw document into Grade's canonical inspection schema.
+///
+/// # Errors
+///
+/// Returns [`WorkerError`] if page dimensions or shape bounds are invalid or nesting exceeds limits.
+pub fn inspect_document(
+    doc: &Document,
+    format: String,
+    warnings: Vec<String>,
+    skipped_objects: usize,
+) -> Result<DocumentInspection, WorkerError> {
     let fonts = tracedraw_text::fonts();
-    let missing_fonts = collect_missing_fonts(fonts, &doc);
+    let missing_fonts = collect_missing_fonts(fonts, doc);
 
     let mut pages = Vec::with_capacity(doc.pages.len());
     for page in &doc.pages {
@@ -204,16 +299,14 @@ pub fn inspect_working_copy(
         });
     }
 
-    let inspection = DocumentInspection {
+    Ok(DocumentInspection {
         title: doc.title.clone(),
         format,
         pages,
         warnings,
         skipped_objects,
         missing_fonts,
-    };
-
-    Ok((actual_revision_sha256, inspection))
+    })
 }
 
 fn load_document(
@@ -252,7 +345,7 @@ fn load_document(
         }
         _ => Err(WorkerError::new(
             RPC_ERR_UNSUPPORTED_FORMAT,
-            format!("unsupported format extension for Phase 1 inspection: .{ext}"),
+            format!("unsupported format extension for inspection: .{ext}"),
         )),
     }
 }
@@ -278,7 +371,8 @@ fn decode_svg_text(bytes: &[u8]) -> Result<String, WorkerError> {
     }
 }
 
-fn collect_missing_fonts(
+/// Collects missing font families referenced by `doc` deterministically.
+pub fn collect_missing_fonts(
     fonts: &tracedraw_text::FontSystem,
     doc: &Document,
 ) -> Vec<MissingFontInfo> {
@@ -299,6 +393,16 @@ fn collect_missing_fonts(
         .collect()
 }
 
+pub fn shape_bounds_in_page_space(shape: &Shape, outer: Affine) -> tracedraw_core::Rect {
+    if outer == Affine::IDENTITY {
+        shape.bounds()
+    } else {
+        let mut placed = shape.clone();
+        placed.transform = outer * placed.transform;
+        placed.bounds()
+    }
+}
+
 fn inspect_shape(
     shape: &Shape,
     outer: Affine,
@@ -313,13 +417,7 @@ fn inspect_shape(
         ));
     }
 
-    let raw_rect = if outer == Affine::IDENTITY {
-        shape.bounds()
-    } else {
-        let mut placed = shape.clone();
-        placed.transform = outer * placed.transform;
-        placed.bounds()
-    };
+    let raw_rect = shape_bounds_in_page_space(shape, outer);
 
     let bounds_mm = BoundsMm::from_y_up(
         page_height_mm,

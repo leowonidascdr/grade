@@ -1,4 +1,5 @@
-use std::fs;
+use std::fs::{self, File};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -7,6 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::ConnectorError;
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
+static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Computes the lowercase hexadecimal SHA-256 digest of a byte slice.
 pub fn sha256_hex(bytes: &[u8]) -> String {
@@ -128,6 +130,154 @@ pub fn validate_confined_file(
     Ok(canonical_candidate)
 }
 
+/// Validates that a staged output path lies strictly inside `session_dir` without `..` traversal,
+/// symlinks, reparse points, or hardlinks (the final file need not exist yet).
+///
+/// # Errors
+///
+/// Returns [`ConnectorError::MasterSecurityViolation`] on any confinement or link breach.
+pub fn validate_confined_output_path(
+    session_dir: &Path,
+    candidate: &Path,
+) -> Result<PathBuf, ConnectorError> {
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(ConnectorError::MasterSecurityViolation(
+            "parent directory traversal is forbidden in output path".to_string(),
+        ));
+    }
+
+    let canonical_root = fs::canonicalize(session_dir).map_err(|e| {
+        ConnectorError::MasterSecurityViolation(format!("invalid session directory: {e}"))
+    })?;
+
+    let file_name = candidate.file_name().ok_or_else(|| {
+        ConnectorError::MasterSecurityViolation("output path must specify a filename".to_string())
+    })?;
+
+    let parent = candidate.parent().ok_or_else(|| {
+        ConnectorError::MasterSecurityViolation("output path has no parent directory".to_string())
+    })?;
+
+    if let Ok(rel) = parent.strip_prefix(session_dir) {
+        let mut cursor = session_dir.to_path_buf();
+        for comp in rel.components() {
+            cursor.push(comp);
+            let meta = fs::symlink_metadata(&cursor).map_err(|e| {
+                ConnectorError::MasterSecurityViolation(format!(
+                    "unable to inspect output parent path: {e}"
+                ))
+            })?;
+            if meta.file_type().is_symlink() {
+                return Err(ConnectorError::MasterSecurityViolation(
+                    "symlink in output parent directory is forbidden".to_string(),
+                ));
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+                if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                    return Err(ConnectorError::MasterSecurityViolation(
+                        "reparse point in output parent directory is forbidden".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
+    let canonical_parent = fs::canonicalize(parent).map_err(|e| {
+        ConnectorError::MasterSecurityViolation(format!("invalid output parent directory: {e}"))
+    })?;
+    if !canonical_parent.starts_with(&canonical_root) {
+        return Err(ConnectorError::MasterSecurityViolation(
+            "output path escapes session directory".to_string(),
+        ));
+    }
+
+    let resolved = canonical_parent.join(file_name);
+    if resolved == canonical_root {
+        return Err(ConnectorError::MasterSecurityViolation(
+            "output path cannot target session directory itself".to_string(),
+        ));
+    }
+
+    if let Ok(existing) = fs::symlink_metadata(&resolved) {
+        if existing.file_type().is_symlink() {
+            return Err(ConnectorError::MasterSecurityViolation(
+                "output path must not overwrite a symlink".to_string(),
+            ));
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+            if existing.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err(ConnectorError::MasterSecurityViolation(
+                    "output path must not overwrite a reparse point".to_string(),
+                ));
+            }
+        }
+        if !existing.file_type().is_file() {
+            return Err(ConnectorError::MasterSecurityViolation(
+                "output path exists and is not a regular file".to_string(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if existing.nlink() > 1 {
+                return Err(ConnectorError::MasterSecurityViolation(
+                    "output path must not overwrite a hardlink".to_string(),
+                ));
+            }
+        }
+    }
+
+    Ok(resolved)
+}
+
+/// Atomically writes `bytes` to a session-confined `target` via sibling temp file + sync + rename.
+///
+/// # Errors
+///
+/// Returns [`ConnectorError::MasterSecurityViolation`] on confinement breach or [`ConnectorError::Io`].
+pub fn write_atomic_confined(
+    session_dir: &Path,
+    target: &Path,
+    bytes: &[u8],
+) -> Result<(PathBuf, String), ConnectorError> {
+    let resolved = validate_confined_output_path(session_dir, target)?;
+    let parent = resolved.parent().ok_or_else(|| {
+        ConnectorError::MasterSecurityViolation("resolved output path has no parent".to_string())
+    })?;
+
+    let seq = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".grade-stage-{}-{seq}.tmp", std::process::id()));
+
+    let write_res = (|| -> std::io::Result<()> {
+        let mut file = File::create(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600))?;
+        }
+        fs::rename(&tmp_path, &resolved)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConnectorError::Io(err));
+    }
+
+    Ok((resolved, sha256_hex(bytes)))
+}
+
 /// Manages an isolated per-session directory containing a verified copy of a read-only master file.
 ///
 /// Dropping this handle removes only the temporary session directory and never touches the master.
@@ -225,6 +375,48 @@ impl SessionWorkspace {
 
     pub fn master_revision_sha256(&self) -> &str {
         &self.master_revision_sha256
+    }
+
+    /// Returns a confined staging path directly inside this session directory for `filename`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectorError::MasterSecurityViolation`] if `filename` contains path separators,
+    /// traversal segments, or is empty.
+    pub fn staging_path(&self, filename: &str) -> Result<PathBuf, ConnectorError> {
+        if filename.is_empty()
+            || filename.contains('/')
+            || filename.contains('\\')
+            || filename == "."
+            || filename == ".."
+        {
+            return Err(ConnectorError::MasterSecurityViolation(
+                "staging filename must be a plain filename without path separators".to_string(),
+            ));
+        }
+        let mut comps = Path::new(filename).components();
+        match (comps.next(), comps.next()) {
+            (Some(Component::Normal(_)), None) => Ok(self.session_dir.join(filename)),
+            _ => Err(ConnectorError::MasterSecurityViolation(
+                "staging filename must be a single normal path component".to_string(),
+            )),
+        }
+    }
+
+    /// Confirms that a candidate output path is confined to this session directory and never
+    /// targets the master file.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectorError::MasterSecurityViolation`] on confinement breach or master alias.
+    pub fn validate_staging_output(&self, candidate: &Path) -> Result<PathBuf, ConnectorError> {
+        let resolved = validate_confined_output_path(&self.session_dir, candidate)?;
+        if resolved == self.master_canonical {
+            return Err(ConnectorError::MasterSecurityViolation(
+                "staging output path must never alias the master file".to_string(),
+            ));
+        }
+        Ok(resolved)
     }
 
     /// Confirms that `candidate` is confined to this session directory and does not alias the master.

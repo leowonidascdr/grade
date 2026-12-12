@@ -3,11 +3,12 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use grade_connector_ipc::{
-    CONTRACT_VERSION, CloseSessionParams, CloseSessionResult, ConnectorError,
-    DEFAULT_MAX_FRAME_BYTES, DiagnoseSessionParams, DiagnoseSessionResult,
+    ApplyPlanParams, CONTRACT_VERSION, CloseSessionParams, CloseSessionResult, ConnectorError,
+    DEFAULT_MAX_FRAME_BYTES, DiagnoseSessionParams, DiagnoseSessionResult, ExportUnitParams,
     InspectWorkingCopyParams, InspectWorkingCopyResult, JsonRpcRequest, JsonRpcResponse,
-    METHOD_CLOSE_SESSION, METHOD_DIAGNOSE_SESSION, METHOD_INSPECT_WORKING_COPY, RPC_ERR_INTERNAL,
-    RPC_ERR_INVALID_PARAMS, RPC_ERR_INVALID_REQUEST, RPC_ERR_METHOD_NOT_FOUND, RPC_ERR_PARSE,
+    METHOD_APPLY_PLAN, METHOD_CLOSE_SESSION, METHOD_DIAGNOSE_SESSION, METHOD_EXPORT_UNIT,
+    METHOD_INSPECT_WORKING_COPY, METHOD_RENDER_PREVIEW, RPC_ERR_INTERNAL, RPC_ERR_INVALID_PARAMS,
+    RPC_ERR_INVALID_REQUEST, RPC_ERR_METHOD_NOT_FOUND, RPC_ERR_PARSE, RenderPreviewParams,
     SessionState, read_bounded_line,
 };
 
@@ -15,6 +16,7 @@ use crate::engine::{
     CONNECTOR_NAME, CONNECTOR_VERSION, ENGINE_NAME, ENGINE_REVISION, ENGINE_VERSION, capabilities,
     inspect_working_copy,
 };
+use crate::ops;
 
 struct WorkerState {
     session_dir: PathBuf,
@@ -47,12 +49,15 @@ impl WorkerState {
         match req.method.as_str() {
             METHOD_DIAGNOSE_SESSION => self.handle_diagnose(req),
             METHOD_INSPECT_WORKING_COPY => self.handle_inspect(req),
+            METHOD_APPLY_PLAN => self.handle_apply_plan(req),
+            METHOD_RENDER_PREVIEW => self.handle_render_preview(req),
+            METHOD_EXPORT_UNIT => self.handle_export_unit(req),
             METHOD_CLOSE_SESSION => self.handle_close(req),
             _ => (
                 JsonRpcResponse::err(
                     req.id,
                     RPC_ERR_METHOD_NOT_FOUND,
-                    "method not available in Phase 1 read-only connector",
+                    "method not supported by connector",
                 ),
                 false,
             ),
@@ -146,6 +151,135 @@ impl WorkerState {
                 };
                 serialize_ok(req.id, result, false)
             }
+            Err(err) => (JsonRpcResponse::err(req.id, err.code, err.message), false),
+        }
+    }
+
+    fn handle_apply_plan(&self, req: JsonRpcRequest) -> (JsonRpcResponse, bool) {
+        if !self.diagnosed {
+            return (
+                JsonRpcResponse::err(
+                    req.id,
+                    RPC_ERR_INVALID_REQUEST,
+                    "session must complete diagnose_session before apply_plan",
+                ),
+                false,
+            );
+        }
+
+        let params: ApplyPlanParams = match serde_json::from_value(req.params) {
+            Ok(p) => p,
+            Err(e) => {
+                return (
+                    JsonRpcResponse::err(
+                        req.id,
+                        RPC_ERR_INVALID_PARAMS,
+                        format!("invalid apply_plan params: {e}"),
+                    ),
+                    false,
+                );
+            }
+        };
+
+        if params.session_id != self.session_id {
+            return (
+                JsonRpcResponse::err(
+                    req.id,
+                    RPC_ERR_INVALID_PARAMS,
+                    "session_id does not match active connector session",
+                ),
+                false,
+            );
+        }
+
+        match ops::apply_plan(&self.session_dir, &self.session_id, &params) {
+            Ok(result) => serialize_ok(req.id, result, false),
+            Err(err) => (JsonRpcResponse::err(req.id, err.code, err.message), false),
+        }
+    }
+
+    fn handle_render_preview(&self, req: JsonRpcRequest) -> (JsonRpcResponse, bool) {
+        if !self.diagnosed {
+            return (
+                JsonRpcResponse::err(
+                    req.id,
+                    RPC_ERR_INVALID_REQUEST,
+                    "session must complete diagnose_session before render_preview",
+                ),
+                false,
+            );
+        }
+
+        let params: RenderPreviewParams = match serde_json::from_value(req.params) {
+            Ok(p) => p,
+            Err(e) => {
+                return (
+                    JsonRpcResponse::err(
+                        req.id,
+                        RPC_ERR_INVALID_PARAMS,
+                        format!("invalid render_preview params: {e}"),
+                    ),
+                    false,
+                );
+            }
+        };
+
+        if params.session_id != self.session_id {
+            return (
+                JsonRpcResponse::err(
+                    req.id,
+                    RPC_ERR_INVALID_PARAMS,
+                    "session_id does not match active connector session",
+                ),
+                false,
+            );
+        }
+
+        match ops::render_preview(&self.session_dir, &self.session_id, &params) {
+            Ok(result) => serialize_ok(req.id, result, false),
+            Err(err) => (JsonRpcResponse::err(req.id, err.code, err.message), false),
+        }
+    }
+
+    fn handle_export_unit(&self, req: JsonRpcRequest) -> (JsonRpcResponse, bool) {
+        if !self.diagnosed {
+            return (
+                JsonRpcResponse::err(
+                    req.id,
+                    RPC_ERR_INVALID_REQUEST,
+                    "session must complete diagnose_session before export_unit",
+                ),
+                false,
+            );
+        }
+
+        let params: ExportUnitParams = match serde_json::from_value(req.params) {
+            Ok(p) => p,
+            Err(e) => {
+                return (
+                    JsonRpcResponse::err(
+                        req.id,
+                        RPC_ERR_INVALID_PARAMS,
+                        format!("invalid export_unit params: {e}"),
+                    ),
+                    false,
+                );
+            }
+        };
+
+        if params.session_id != self.session_id {
+            return (
+                JsonRpcResponse::err(
+                    req.id,
+                    RPC_ERR_INVALID_PARAMS,
+                    "session_id does not match active connector session",
+                ),
+                false,
+            );
+        }
+
+        match ops::export_unit(&self.session_dir, &self.session_id, &params) {
+            Ok(result) => serialize_ok(req.id, result, false),
             Err(err) => (JsonRpcResponse::err(req.id, err.code, err.message), false),
         }
     }
