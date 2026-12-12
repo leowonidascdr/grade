@@ -1136,3 +1136,48 @@ fn phase2_staged_export_all_five_formats_and_master_integrity() {
         master_hash
     );
 }
+
+#[test]
+fn phase3_ping_and_live_separated_telemetry_measure_worker_and_orchestrator() {
+    use grade_connector_ipc::MemoryPolicy;
+
+    let dir = TempTestDir::new("ping-telemetry");
+    let master = dir.path().join("small.svg");
+    fs::write(
+        &master,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="120mm" height="80mm" viewBox="0 0 120 80"><rect id="mold" x="10" y="20" width="30" height="15" fill="#c02030"/></svg>"##,
+    )
+    .expect("write svg");
+
+    let ws = SessionWorkspace::prepare(&master).expect("prepare");
+    let mut session = ConnectorSession::connect(
+        Path::new(WORKER_BIN),
+        SessionConfig::new(ws.session_dir().to_path_buf()),
+    )
+    .expect("connect");
+
+    for seq in 1..=5 {
+        let (pong, bytes) = session.ping(seq).expect("ping worker");
+        assert_eq!(pong.seq, seq);
+        assert!(bytes > 0 && bytes < 256);
+    }
+
+    let _ = session.inspect_working_copy(&ws).expect("inspect");
+
+    let snap = session.sample_memory_telemetry();
+    assert_eq!(snap.orchestrator.pid, std::process::id());
+    assert_eq!(snap.worker.pid, session.worker_pid());
+    assert_ne!(snap.orchestrator.pid, snap.worker.pid);
+    #[cfg(target_os = "linux")]
+    {
+        assert!(snap.orchestrator.rss_bytes.is_some_and(|v| v > 0));
+        assert!(snap.worker.rss_bytes.is_some_and(|v| v > 0));
+        assert!(snap.consolidated_rss_bytes.is_some_and(|v| v > 0));
+    }
+
+    let eval = MemoryPolicy::official_default().evaluate(&snap);
+    assert!(eval.hard_quota_kill_forbidden);
+    assert!(!eval.consolidated_alert_triggered);
+
+    assert!(session.close().expect("close").closed);
+}

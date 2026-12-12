@@ -7,9 +7,9 @@ use grade_connector_ipc::{
     DEFAULT_MAX_FRAME_BYTES, DiagnoseSessionParams, DiagnoseSessionResult, ExportUnitParams,
     InspectWorkingCopyParams, InspectWorkingCopyResult, JsonRpcRequest, JsonRpcResponse,
     METHOD_APPLY_PLAN, METHOD_CLOSE_SESSION, METHOD_DIAGNOSE_SESSION, METHOD_EXPORT_UNIT,
-    METHOD_INSPECT_WORKING_COPY, METHOD_RENDER_PREVIEW, RPC_ERR_INTERNAL, RPC_ERR_INVALID_PARAMS,
-    RPC_ERR_INVALID_REQUEST, RPC_ERR_METHOD_NOT_FOUND, RPC_ERR_PARSE, RenderPreviewParams,
-    SessionState, read_bounded_line,
+    METHOD_INSPECT_WORKING_COPY, METHOD_PING, METHOD_RENDER_PREVIEW, PingParams, PingResult,
+    RPC_ERR_INTERNAL, RPC_ERR_INVALID_PARAMS, RPC_ERR_INVALID_REQUEST, RPC_ERR_METHOD_NOT_FOUND,
+    RPC_ERR_PARSE, RenderPreviewParams, SessionState, read_bounded_line,
 };
 
 use crate::engine::{
@@ -48,6 +48,7 @@ impl WorkerState {
 
         match req.method.as_str() {
             METHOD_DIAGNOSE_SESSION => self.handle_diagnose(req),
+            METHOD_PING => self.handle_ping(req),
             METHOD_INSPECT_WORKING_COPY => self.handle_inspect(req),
             METHOD_APPLY_PLAN => self.handle_apply_plan(req),
             METHOD_RENDER_PREVIEW => self.handle_render_preview(req),
@@ -98,6 +99,47 @@ impl WorkerState {
             capabilities: capabilities(),
         };
 
+        serialize_ok(req.id, result, false)
+    }
+
+    fn handle_ping(&self, req: JsonRpcRequest) -> (JsonRpcResponse, bool) {
+        if !self.diagnosed {
+            return (
+                JsonRpcResponse::err(
+                    req.id,
+                    RPC_ERR_INVALID_REQUEST,
+                    "session must complete diagnose_session before ping",
+                ),
+                false,
+            );
+        }
+        let params: PingParams = match serde_json::from_value(req.params) {
+            Ok(p) => p,
+            Err(e) => {
+                return (
+                    JsonRpcResponse::err(
+                        req.id,
+                        RPC_ERR_INVALID_PARAMS,
+                        format!("invalid ping params: {e}"),
+                    ),
+                    false,
+                );
+            }
+        };
+        if params.session_id != self.session_id {
+            return (
+                JsonRpcResponse::err(
+                    req.id,
+                    RPC_ERR_INVALID_PARAMS,
+                    "session_id does not match active connector session",
+                ),
+                false,
+            );
+        }
+        let result = PingResult {
+            session_id: self.session_id.clone(),
+            seq: params.seq,
+        };
         serialize_ok(req.id, result, false)
     }
 

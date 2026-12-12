@@ -14,9 +14,10 @@ use crate::protocol::{
     DiagnoseSessionParams, DiagnoseSessionResult, ExportFormat, ExportUnitParams, ExportUnitResult,
     InspectWorkingCopyParams, InspectWorkingCopyResult, JsonRpcRequest, JsonRpcResponse,
     METHOD_APPLY_PLAN, METHOD_CLOSE_SESSION, METHOD_DIAGNOSE_SESSION, METHOD_EXPORT_UNIT,
-    METHOD_INSPECT_WORKING_COPY, METHOD_RENDER_PREVIEW, PlanOperation, RenderPreviewParams,
-    RenderPreviewResult, SessionState, read_bounded_line,
+    METHOD_INSPECT_WORKING_COPY, METHOD_PING, METHOD_RENDER_PREVIEW, PingParams, PingResult,
+    PlanOperation, RenderPreviewParams, RenderPreviewResult, SessionState, read_bounded_line,
 };
+use crate::telemetry::{MemoryTelemetrySnapshot, sample_process_memory};
 use crate::{ConnectorError, SessionWorkspace, sha256_hex};
 
 /// Default handshake timeout aligned with ENG-002 and ADR-0002 v2.
@@ -257,6 +258,49 @@ impl ConnectorSession {
 
     pub fn diagnosis(&self) -> &DiagnoseSessionResult {
         &self.diagnosis
+    }
+
+    /// Returns the OS process ID of the supervised out-of-process connector worker.
+    pub fn worker_pid(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Samples separated orchestrator and worker RAM/CPU telemetry plus consolidated totals (§4.1).
+    pub fn sample_memory_telemetry(&self) -> MemoryTelemetrySnapshot {
+        MemoryTelemetrySnapshot::from_samples(
+            sample_process_memory(std::process::id()),
+            sample_process_memory(self.child.id()),
+        )
+    }
+
+    /// Sends a minimal `ping` round-trip to measure pure IPC framing/transport overhead (Fase 3).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConnectorError`] if the session is closed, times out, or echoes a mismatched sequence.
+    pub fn ping(&mut self, seq: u64) -> Result<(PingResult, usize), ConnectorError> {
+        if self.closed {
+            return Err(ConnectorError::SessionClosed);
+        }
+        let params = PingParams {
+            session_id: self.diagnosis.session_id.clone(),
+            seq,
+        };
+        let (result, bytes): (PingResult, usize) = self.call_with_timeout(
+            METHOD_PING,
+            serde_json::to_value(params).map_err(|e| {
+                ConnectorError::InvalidJsonFrame(format!("serialize ping params: {e}"))
+            })?,
+            self.request_timeout,
+            false,
+        )?;
+        if result.seq != seq {
+            return Err(ConnectorError::InvalidJsonFrame(format!(
+                "ping sequence mismatch: expected {seq}, got {}",
+                result.seq
+            )));
+        }
+        Ok((result, bytes))
     }
 
     /// Returns sanitized stderr diagnostics captured so far from the connector process.
