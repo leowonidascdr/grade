@@ -33,3 +33,10 @@ rusqlite = { version = "0.44", default-features = false, features = ["bundled"] 
 [[example]]
 name = "economic_batch"
 test = true
+
+[[example]]
+name = "cdr_batch"
+required-features = ["lab-turbo"]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["fs"] }

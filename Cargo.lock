@@ -653,6 +653,7 @@ dependencies = [
  "grade-core",
  "image",
  "rusqlite",
+ "rustix",
  "serde",
  "serde_json",
  "tiny-skia",
