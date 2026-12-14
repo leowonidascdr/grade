@@ -6,11 +6,12 @@ use serde_json::Value;
 
 use crate::ConnectorError;
 
-/// Version of the universal Grade–connector JSON-RPC contract (Phase 2 equivalence).
-pub const CONTRACT_VERSION: &str = "0.2.0-phase2";
+/// Version of the universal Grade–connector JSON-RPC contract (Phase 3 telemetry & benchmarks).
+pub const CONTRACT_VERSION: &str = "0.3.0-phase3";
 
-/// JSON-RPC method names for Phase 1–2 connector sessions.
+/// JSON-RPC method names for Phase 1–3 connector sessions.
 pub const METHOD_DIAGNOSE_SESSION: &str = "diagnose_session";
+pub const METHOD_PING: &str = "ping";
 pub const METHOD_INSPECT_WORKING_COPY: &str = "inspect_working_copy";
 pub const METHOD_APPLY_PLAN: &str = "apply_plan";
 pub const METHOD_RENDER_PREVIEW: &str = "render_preview";
@@ -168,6 +169,19 @@ pub struct CloseSessionParams {
 pub struct CloseSessionResult {
     pub session_id: String,
     pub closed: bool,
+}
+
+/// Lightweight IPC transport round-trip probe separating IPC overhead from engine work (Fase 3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PingParams {
+    pub session_id: String,
+    pub seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PingResult {
+    pub session_id: String,
+    pub seq: u64,
 }
 
 /// Canonical Grade axis-aligned bounding box in millimetres (top-left origin, X right, Y down).
