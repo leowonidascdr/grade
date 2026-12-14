@@ -13,3 +13,16 @@
 11. Atualize os registros e entregue diff, evidências, riscos, limitações e ponto de retomada.
 
 Se a ferramenta de IA não ler este arquivo automaticamente, indique `AGENTS.md` no início da sessão.
+
+## Estilo de resposta no terminal
+
+Preserve os resultados e dados relevantes, mas apresente-os em linguagem clara e de leitura leve (baixo esforço cognitivo):
+
+- **Linguagem simples, sem jargão desnecessário:** a resposta é um resumo executivo dos resultados. Evite siglas técnicas, flags de linha de comando, nomes internos de funções, structs ou códigos de motivo (como `RSS`, `tracedraw_render::...`, `BoundedWriter`, `memory_capped`) quando não forem estritamente necessários para entender o que aconteceu — use equivalentes naturais em português (ex.: `Pico de RAM`, `RAM após a primeira exportação`, `limite de memória`, `77 testes automatizados aprovados`). Aprofunde em termos e detalhes internos apenas quando o usuário solicitar.
+- **Seções numeradas (`## 1. ...`):** divida entregas, relatórios e investigações em blocos curtos, um assunto por seção.
+- **Parágrafos curtos e respiro visual:** use 1 a 2 frases por parágrafo, com linha em branco entre blocos; evite paredes de texto e bullets longos com múltiplos parênteses aninhados.
+- **Tabelas compactas e escaneáveis:** prefira 3 a 5 colunas, rótulos legíveis para humanos (ex.: `1 faixa`, `2 faixas`, `Anterior`, sem flags nem identificadores internos), números alinhados à direita (`---:`) e **negrito** apenas nos valores vencedores ou críticos.
+- **Progressões em tabela dedicada:** para séries como uso de memória por unidade, use uma tabela estreita própria em vez de embutir números em prosa.
+- **Negrito estratégico:** destaque métricas-chave, achados críticos e conclusões em uma frase; não coloque parágrafos inteiros em negrito.
+- **Bullets curtos e checklists `✅`:** uma ideia por bullet, começando pelo ganho ou conclusão; use `✅` (um item por linha) para validações e verificações concluídas.
+- **Fechamento limpo:** conclua com recomendação ou próximos passos objetivos e, quando aplicável, uma linha final curta com commits e estado do repositório.
