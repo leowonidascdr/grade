@@ -1,5 +1,35 @@
 # Evidências de verificação
 
+## ENG-004 — Personalização direta com saída JPEG (LOT-01–03, D08)
+
+Em 14/12/2026, no Linux Mint 22.3 com i7-7500U e 8 GB, o exemplo isolado `jersey_jpeg` usou o modelo sintético médio da Fase 3 (50 objetos, 300 × 200 mm). A cada unidade, um lote de dois comandos `SetShapeKind` substituiu o nome e o número da cópia em memória. O histórico de desfazer ficou limitado a um passo. TraceDraw renderizou a página inteira a 96 DPI. O codec JPEG da dependência de desenvolvimento `image`, já presente no lockfile via TraceDraw, codificou em RGB com qualidade 90. Não houve IPC, PDF nem gravação de cópia vetorial intermediária por jogador.
+
+| Estratégia para 320 unidades | Pico de RSS do processo | Tempo externo |
+|---|---:|---:|
+| Uma cópia aberta | 54,01 MiB | 10,13 s |
+| Reabrir o modelo a cada unidade no mesmo processo | 54,55 MiB | 10,51 s |
+| Quatro processos sequenciais de 80 unidades | 38,58 MiB | 10,44 s |
+| Controle com nome e número constantes | 33,71 MiB | 9,89 s |
+
+Uma rodada final por cenário com o mesmo executável. O tempo externo inclui inicialização, criação do modelo sintético, escrita, releitura e saída do processo. O pico dos blocos é o maior dos quatro processos. Os 1.280 JPEGs decodificaram em 1134 × 756 pixels. As três séries personalizadas coincidiram por SHA-256 em cada posição e tiveram 320 hashes distintos por série. O controle teve um único hash. Todos os mestres ficaram intactos.
+
+Na cópia aberta o RSS cresceu de 32,07 para 54,01 MiB. A recarga por unidade teve evolução semelhante. O controle estabilizou próximo de 33,7 MiB. Os dados são compatíveis com retenção por texto no processo, sem isolar o cache específico. Reiniciar por blocos reduziu o pico em 28,6% e acrescentou 0,31 s. Falta calibrar com modelos reais, fontes finais e resolução de produção. D08 continua aberta. O ensaio não simulou pressão crítica de RAM, estado que exige interromper novas operações até um ponto seguro.
+
+Reprodução em Bash, com diretórios descartáveis novos
+
+```bash
+cargo build --release --locked --example jersey_jpeg
+d=$(mktemp -d)
+for m in reuse reload fixed; do
+  target/release/examples/jersey_jpeg "$m" "$d/$m" 320 > "$d/$m.json"
+done
+for i in 0 80 160 240; do
+  target/release/examples/jersey_jpeg reuse "$d/block$i" 80 "$i" > "$d/block$i.json"
+done
+```
+
+Verificação local aprovada com `sh scripts/verify.sh` (38 testes e avisos de versões duplicadas) e `cargo test --locked --example phase3_benchmark` (um teste adicional).
+
 ## ENG-004 — Fase 4 em andamento (PLG-04, REC-02 e D08)
 
 Em 14/12/2026, sobre a base `cc6658a`, o teste Unix `phase4_suspend_on_lost_mutation_reply_before_or_after_staging` falhou primeiro com EOF e depois com divergência de hash. Após a correção, o supervisor suspende a sessão e devolve `Indeterminate` com método e causa se perder a resposta de uma operação com efeito ou falhar ao validar seu artefato. Respostas explícitas de erro RPC continuam distintas. O teste utiliza um worker simulado e cobre queda e timeout antes e depois da gravação, JSON corrompido, truncado, quadro excessivo e hash divergente. Verifica a recusa de novo comando, a presença esperada do arquivo pendente e a preservação do mestre e de uma saída confirmada. O staging continua temporário durante a vida do workspace. Ainda falta reconciliação durável entre processos.

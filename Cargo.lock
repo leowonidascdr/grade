@@ -535,6 +535,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "grade-connector-ipc",
+ "image",
  "serde",
  "serde_json",
  "tiny-skia",

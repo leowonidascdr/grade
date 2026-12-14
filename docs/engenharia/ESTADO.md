@@ -14,7 +14,7 @@ Os [originais preservados 1.0, revisões textuais vigentes 1.1 e hashes](../espe
 
 ## Retomada
 
-1. ENG-004 em andamento na branch `spike/eng-004-fase4-memoria`. Revisar o primeiro recorte de PLG-04 e REC-02 e os [ensaios de memória](VERIFICACAO.md). D08 e D09 permanecem abertas.
+1. ENG-004 em andamento na branch `spike/eng-004-fase4-memoria`. Revisar o primeiro recorte de PLG-04 e REC-02 e os [ensaios de memória](VERIFICACAO.md). O ensaio JPEG com quatro processos sequenciais reduziu o pico de RSS em 28,6% frente à cópia aberta. D08 e D09 permanecem abertas.
 2. Continuar a [Fase 4](../adr/0002-integracao-producao-tracedraw.md) com reconciliação durável, falhas de disco e confinamento, pausa e cancelamento seguros, autorização comercial em duas camadas, expiração e proteção contra replay. A Fase 5 segue pendente.
 3. No marco 2, manter separados o registro da revisão de U02 (PR #7), a resolução dos advisories do piloto Slint (`feat/eng-003-gui-piloto`), o cadastro contextual de CAT-04 e a persistência.
 

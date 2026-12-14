@@ -21,3 +21,4 @@ tracedraw-text = { git = "https://github.com/tracedraw/tracedraw.git", rev = "03
 
 [dev-dependencies]
 tiny-skia = "0.12"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
