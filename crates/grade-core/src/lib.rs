@@ -3,6 +3,7 @@
 pub mod authorization;
 pub mod catalog;
 pub mod project;
+pub mod roster;
 
 use std::num::{NonZeroU64, ParseIntError};
 
