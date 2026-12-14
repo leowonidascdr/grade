@@ -34,11 +34,14 @@ impl Drop for TempBenchDir {
 
 fn default_worker_path() -> PathBuf {
     let exe_name = if cfg!(windows) {
-        "grade-connector-tracedraw.exe"
+        "tracedraw_lab_worker.exe"
     } else {
-        "grade-connector-tracedraw"
+        "tracedraw_lab_worker"
     };
-    PathBuf::from("target").join("release").join(exe_name)
+    PathBuf::from("target")
+        .join("release")
+        .join("examples")
+        .join(exe_name)
 }
 
 #[derive(Default)]

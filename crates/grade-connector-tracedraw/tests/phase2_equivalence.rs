@@ -16,7 +16,34 @@ use tracedraw_core::{
 };
 
 static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
-const WORKER_BIN: &str = env!("CARGO_BIN_EXE_grade-connector-tracedraw");
+// Full workspace tests build examples. A targeted --test run may omit them.
+fn lab_worker() -> &'static Path {
+    static BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    BIN.get_or_init(|| {
+        let profile = Path::new(env!("CARGO_BIN_EXE_grade-connector-tracedraw"))
+            .parent()
+            .unwrap();
+        let path = profile.join("examples").join(format!(
+            "tracedraw_lab_worker{}",
+            std::env::consts::EXE_SUFFIX
+        ));
+        if !path.is_file() {
+            let mut build = std::process::Command::new(env!("CARGO"));
+            build.args([
+                "build",
+                "--locked",
+                "--offline",
+                "--example",
+                "tracedraw_lab_worker",
+            ]);
+            if profile.ends_with("release") {
+                build.arg("--release");
+            }
+            assert!(build.status().unwrap().success());
+        }
+        path
+    })
+}
 
 struct TempTestDir {
     path: PathBuf,
@@ -138,7 +165,7 @@ fn phase2_deep_clone_group_and_clip_frame_mints_fresh_ids_and_uids() {
 
     let ws = SessionWorkspace::prepare(&master).expect("prepare");
     let mut session = ConnectorSession::connect(
-        Path::new(WORKER_BIN),
+        lab_worker(),
         SessionConfig::new(ws.session_dir().to_path_buf()),
     )
     .expect("connect");
@@ -277,7 +304,7 @@ fn phase2_fit_to_box_asymmetric_bleed_rotation_and_no_double_transform() {
 
     let ws = SessionWorkspace::prepare(&master).expect("prepare");
     let mut session = ConnectorSession::connect(
-        Path::new(WORKER_BIN),
+        lab_worker(),
         SessionConfig::new(ws.session_dir().to_path_buf()),
     )
     .expect("connect");
@@ -418,7 +445,7 @@ fn phase2_clip_to_mold_powerclip_and_bitmap_mold_refusal() {
 
     let ws = SessionWorkspace::prepare(&master).expect("prepare");
     let mut session = ConnectorSession::connect(
-        Path::new(WORKER_BIN),
+        lab_worker(),
         SessionConfig::new(ws.session_dir().to_path_buf()),
     )
     .expect("connect");
@@ -591,7 +618,7 @@ fn phase2_text_personalization_accents_leading_zero_overflow_fit_and_invalidatio
 
     let ws = SessionWorkspace::prepare(&master).expect("prepare");
     let mut session = ConnectorSession::connect(
-        Path::new(WORKER_BIN),
+        lab_worker(),
         SessionConfig::new(ws.session_dir().to_path_buf()),
     )
     .expect("connect");
@@ -864,7 +891,7 @@ fn phase2_calibrated_preview_render_matches_canonical_mm_pixel_grid() {
 
     let ws = SessionWorkspace::prepare(&master).expect("prepare");
     let mut session = ConnectorSession::connect(
-        Path::new(WORKER_BIN),
+        lab_worker(),
         SessionConfig::new(ws.session_dir().to_path_buf()),
     )
     .expect("connect");
@@ -972,7 +999,7 @@ fn phase2_staged_export_all_five_formats_and_master_integrity() {
 
     let ws = SessionWorkspace::prepare(&master).expect("prepare");
     let mut session = ConnectorSession::connect(
-        Path::new(WORKER_BIN),
+        lab_worker(),
         SessionConfig::new(ws.session_dir().to_path_buf()),
     )
     .expect("connect");
@@ -1151,7 +1178,7 @@ fn phase3_ping_and_live_separated_telemetry_measure_worker_and_orchestrator() {
 
     let ws = SessionWorkspace::prepare(&master).expect("prepare");
     let mut session = ConnectorSession::connect(
-        Path::new(WORKER_BIN),
+        lab_worker(),
         SessionConfig::new(ws.session_dir().to_path_buf()),
     )
     .expect("connect");
