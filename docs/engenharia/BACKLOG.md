@@ -52,6 +52,14 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Escopo — regras de domínio em memória no `grade-core`, sem novas dependências. Interface gráfica, catálogo legado `CAT-08` e persistência em disco (`D01`) ficam em recortes separados.
 - Teste e reversão — TDD Red/Green em [catalog_management.rs](../../crates/grade-core/tests/catalog_management.rs), regressão em U01/U02 e gates oficiais. Alteração em memória, reversível de forma limpa pelo PR da branch.
 
+## ENG-003 — Grupos, tamanhos, medidas e demanda (TAM-01–04 e MED-01–04)
+
+- Estado — Em revisão local na branch `feat/eng-003-tamanhos-medidas` (empilhada sobre `feat/eng-003-catalogo-gestao` `d18eee9`). Testes de domínio (27 em `grade-core`, 49 no workspace) e os cinco gates locais passaram; pendentes revisão humana e CI remota. [Evidências](VERIFICACAO.md#eng-003--grupos-tamanhos-medidas-e-demanda-tam-0104-e-med-0104).
+- Vínculos — TAM-01–04 e MED-01–04 nos cenários U06 e U07 da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt).
+- Objetivo e aceite — criar, renomear, mover e excluir grupos por vestimenta; cadastrar, renomear e excluir tamanhos; cadastrar dimensões extras além de `Largura` e `Altura`; informar medidas físicas (`cm`/`mm`) ou percentuais da referência (`50 cm × 110% = 55 cm / 550 mm`), bloquear percentual na referência e exclusão da base em uso, sinalizar `"Aguardando base"` sem substituir por zero, revisar e invalidar dependentes ao trocar referência; inferir demanda contextual (linhas e quantidades separadas) e consultar medidas resolvidas para graduação.
+- Escopo — regras puras em memória no `grade-core`, sem novas dependências. Interface gráfica, importação de arquivos (`IMP-01–03`), registros editáveis (`LIS-01–04`) e persistência (`D01`) ficam em recortes próprios.
+- Teste e reversão — TDD Red/Green em [sizing_and_measurements.rs](../../crates/grade-core/tests/sizing_and_measurements.rs), regressão completa e gates oficiais. Alteração em memória, reversível de forma limpa pela branch.
+
 ## ENG-004 — Desenho da integração de produção com TraceDraw
 
 - Tipo — arquitetura / investigação. Prioridade — marco 3.
