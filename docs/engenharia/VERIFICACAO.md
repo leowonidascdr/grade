@@ -773,3 +773,63 @@ Os três pares de prova gerados em `../grade-benchmarks/print300/provas` a parti
 Todos os diretórios de ensaio (`control`, `s2`, `s1`, `rgb`, `rgb1`, `rgb2`, `bpc`, `bpc2` e `bpc1`) passaram em `recover`. `check_jpeg_strips.py` confirmou igualdade em pixels RGB, dimensões, densidade, marcadores APP2/APP14 e quantização para `bpc` vs. `bpc2`, `bpc` vs. `bpc1`, `rgb` vs. `rgb2` e `rgb` vs. `rgb1`. A opção inválida `--no-bpc --paper` foi rejeitada antes de criar o diretório de saída. Os dados digitais completos constam em `../grade-benchmarks/print300/digital.json` e o SHA-256 do CDR permaneceu íntegro (`e335b3de...26de5c`).
 
 Passaram os cinco gates de `sh scripts/verify.sh` (60 testes do workspace, `cargo deny --offline check` com `advisories ok, bans ok, licenses ok, sources ok`), os três testes de `scripts/test_print_proof.py`, `cargo clippy --features lab-turbo` e os nove testes do exemplo `cdr_batch`. Persistem os avisos sobre versões duplicadas e `turbojpeg` usado apenas em exemplos. Pendentes homologação real em RIP/impressora (incluindo decisão sobre ICC incorporado e avaliação de TurboJPEG com `paper=true` + `bpc=true`), ensaio com artes de fundo fotográfico pouco compressível, CI remota e revisão humana. Para manter o comportamento anterior do conector, nenhum ajuste de BPC ou papel foi ativado no caminho padrão do worker.
+
+## ENG-004 — Fundo fotográfico, base adaptativa RGB e seleção automática de paralelismo
+
+Investigação local de 14 de dezembro de 2026 no mesmo Linux de 4 CPUs e 8 GB de RAM (`../grade-benchmarks/photo300`, fora do Git). O laboratório `cdr_batch` ganhou leitura de `.tdraw`, gerador determinístico de fixtures fotográficas sintéticas (`make-photo-fixture`) com a mesma geometria do painel real (`602,18 × 815,25 mm` → `7.113 × 9.629 px` a 300 DPI), armazenamento adaptativo de base por faixa (`BandBase`: `DeflateRgb` quando reduz ao menos 12,5% sobre RGB opaco, senão `RawRgb` limitado estritamente a 3 bytes/px), liberação de `tracedraw_render::clear_kept_memory()` após o preparo da base em `id=1`, e seleção automática de paralelismo (`--stream auto`) em `examples/support/plan.rs`.
+
+### Baseline vs. base adaptativa (`BandBase` RGB + limpeza de cache)
+
+Duas fixtures sintéticas foram geradas para isolar o efeito de baixa compressibilidade DEFLATE: `photo150.tdraw` (bitmap embutido 150 DPI `3.557 × 4.815 px`, grão realista, `.tdraw` de 40,8 MB, JPEG Q90 4:4:4 de 20 MiB) e `stress300.tdraw` (pior caso nativo 300 DPI `7.113 × 9.629 px`, grão forte, `.tdraw` de 193,5 MB, JPEG de 55 MiB). Todas as rodadas `--stream` compararam 100% dos JPEGs byte a byte com suas referências (`--sampled --strips`), com zero swaps.
+
+| Ensaio a 300 DPI (7.113 × 9.629) | Base (`Deflate/Raw`) | Tempo total | CPU | Pico RSS | RSS após 1.º JPEG | Tempo `render` |
+|---|---:|---:|---:|---:|---:|---:|
+| `photo150` 3 peças — baseline DEFLATE RGBA (`--stream 1`) | 261,3 MiB (RGBA) | 11,02 s | 10,97 s | 610,0 MiB | 492,6 MiB | 7,24 s |
+| `photo150` 3 peças — otimizado `BandBase` (`--stream 1`) | 197,9 MiB (`0/4`) | 8,87 s | 9,08 s | 503,5 MiB | 341,8 MiB | 5,25 s |
+| `photo150` 3 peças — otimizado `BandBase` (`--stream 2`) | 197,9 MiB (`0/4`) | 8,75 s | 9,26 s | 511,2 MiB | 341,8 MiB | 4,70 s |
+| `photo150` 3 peças — otimizado `BandBase` (`--stream 4`) | 197,9 MiB (`0/4`) | 8,38 s | 9,60 s | 518,0 MiB | 340,1 MiB | 4,39 s |
+| `photo150` 50 peças — baseline DEFLATE RGBA (`--stream 1`) | 261,3 MiB (RGBA) | 44,15 s | 40,23 s | 599,1 MiB | 490,6 MiB (`id=50`: 532,7) | 17,90 s |
+| `photo150` 50 peças — otimizado `BandBase` (`--stream 1`) | 197,9 MiB (`0/4`) | 42,31 s | 30,56 s | 503,9 MiB | 342,2 MiB (`id=50`: 402,6) | 8,09 s |
+| `stress300` 3 peças — baseline DEFLATE RGBA (`--stream 1`) | 273,4 MiB (expandiu) | 18,23 s | 17,59 s | 1.276,9 MiB | 1.125,3 MiB | 7,20 s |
+| `stress300` 3 peças — otimizado `BandBase` (`--stream 1`) | 197,9 MiB (`0/4`) | 18,64 s | 15,61 s | 1.118,5 MiB | 702,6 MiB | 5,10 s |
+| `stress300` 3 peças — otimizado `BandBase` (`--stream 2`) | 197,9 MiB (`0/4`) | 17,28 s | 15,59 s | 1.120,0 MiB | 703,9 MiB | 4,50 s |
+| `stress300` 3 peças — otimizado `BandBase` (`--stream 4`) | 197,9 MiB (`0/4`) | 15,57 s | 16,34 s | 1.117,7 MiB | 701,8 MiB | 4,37 s |
+| `master.cdr` 3 peças — otimizado `BandBase` (`--stream 1`) | 2,24 MiB (`4/0`) | 26,70 s | 27,08 s | 711,0 MiB | 114,8 MiB | 24,91 s |
+| `master.cdr` 3 peças — otimizado `BandBase` (`--stream 2`) | 2,24 MiB (`4/0`) | 14,71 s | 27,50 s | 1.242,6 MiB | 143,2 MiB | 13,34 s |
+
+Sem a adaptação, o DEFLATE sobre RGBA expandiu a base do `stress300` para `286.643.687 bytes` (273,4 MiB, +9,5 MiB além dos 263,9 MiB de RGBA cru) e elevou o `render` de 50 peças em `photo150` para 17,90 s. Com `BandBase` (`DeflateRgb` com `BoundedWriter` em 87,5% do RGB e fallback `RawRgb` a 3 B/px) e `clear_kept_memory()`, a base fotográfica ficou travada em `207.521.775 bytes` (197,9 MiB), o `render` de 50 peças caiu 54,8% (17,90 s → 8,09 s, -24,0% de CPU), o RSS após o 1.º JPEG em `stress300` caiu 422,7 MiB (1.125,3 → 702,6 MiB), e até o `master.cdr` vetorial melhorou (base de 3,05 → 2,24 MiB e RSS pós-1.º JPEG de 136,5 → 114,8 MiB em 1 faixa).
+
+### Seleção automática de paralelismo (`--stream auto`)
+
+O planejador em `examples/support/plan.rs` combina dimensões/resolução, núcleos disponíveis, RAM livre (`MemAvailable` e pressão `Economy`), tamanho do lote (`units`) e inspeção de cobertura raster restrita ao painel selecionado (`inspect_art_memory`). O estimador de pico é calibrado para o pior caso híbrido (composição vetorial/FX de ~8× a faixa RGBA por worker + reserva proporcional da base RGB + `bitmap_mib` decodificado + cache JPEG).
+
+| Cenário `--stream auto` (300 DPI) | Cobertura / Bitmap no painel | Decisão (`reason`) | Pico estimado | Pico RSS real |
+|---|---|---|---:|---:|
+| `master.cdr`, 3 peças (~6 GiB livres) | `14%` / `3 MiB` | `2 faixas` (`balanced_short_high_res`) | 1.325 MiB | 1.243,0 MiB |
+| `master.cdr`, 3 peças (`GRADE_LAB_AVAILABLE_MIB=2400`) | `14%` / `3 MiB` | `2 faixas` (`balanced_short_high_res`) | 1.325 MiB | 1.245,1 MiB |
+| `photo150.tdraw`, 50 peças (~6 GiB livres) | `100%` / `66 MiB` | `1 faixa` (`long_high_res_batch`) | 1.029 MiB | 503,3 MiB |
+| `stress300.tdraw`, 3 peças (~6 GiB livres) | `100%` / `262 MiB` | `2 faixas` (`balanced_short_high_res`) | 1.761 MiB | 1.118,2 MiB |
+| `stress300.tdraw`, 3 peças (`GRADE_LAB_AVAILABLE_MIB=2400`) | `100%` / `262 MiB` | `1 faixa` (`memory_capped`) | 1.225 MiB | 1.117,4 MiB |
+| `stress300.tdraw`, 3 peças (`GRADE_LAB_AVAILABLE_MIB=1200`) | `100%` / `262 MiB` | Recusado antes de criar pasta | 1.225 MiB > 900 MiB | — |
+
+### Como reproduzir e verificações
+
+```sh
+cargo build --offline --locked --release --example cdr_batch --features lab-turbo
+exe=target/release/examples/cdr_batch
+"$exe" make-photo-fixture "$OUT/photo150.tdraw" photo
+"$exe" make-photo-fixture "$OUT/stress300.tdraw" stress
+"$exe" "$OUT/photo150.tdraw" "$CSV3" "$OUT/p150_ref" auto pipeline 8 --dpi 300 --sampled --strips
+"$exe" "$OUT/photo150.tdraw" "$OUT/amostra50.csv" "$OUT/auto_p150_50" auto pipeline 8 --dpi 300 "$OUT/p150_50_ref" --stream auto
+GRADE_LAB_AVAILABLE_MIB=2400 "$exe" "$OUT/stress300.tdraw" "$CSV3" "$OUT/auto_s300_tight_v2" auto pipeline 8 --dpi 300 "$OUT/s300_ref" --stream auto
+GRADE_LAB_AVAILABLE_MIB=2400 "$exe" "$CDR" "$CSV3" "$OUT/auto_vec3_tight_v2" auto pipeline 8 --dpi 300 "$SERIE_SLIM" --stream auto
+cargo fmt --all -- --check
+cargo check --workspace --all-targets --offline --locked
+cargo clippy --workspace --all-targets --offline --locked -- -D warnings
+cargo test --workspace --offline --locked
+cargo deny --offline check
+cargo clippy --offline --locked -p grade-connector-tracedraw --all-targets --features lab-turbo -- -D warnings
+cargo test --offline --release --locked --features lab-turbo --example cdr_batch
+```
+
+Todos os 27 diretórios de ensaio em `../grade-benchmarks/photo300` passaram em `recover`. `scripts/check_jpeg_strips.py` confirmou igualdade em RGB, dimensões, densidade, marcadores `APP2`/`APP14` e quantização para `photo150`, `stress300` e `master.cdr`; o SHA-256 de `master.cdr` permaneceu íntegro (`e335b3de...26de5c`). Passaram `fmt`, `check`, `clippy -D warnings`, 60/60 testes do workspace, `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`), `clippy --features lab-turbo` e 17/17 testes do exemplo `cdr_batch` (incluindo os 6 novos testes unitários do planejador, o teste de `BandBase` e o round-trip da fixture fotográfica). O caminho padrão do worker de produção (`src/engine.rs`) e `grade-core` permaneceram inalterados. Pendentes homologação real em RIP/impressora, validação com um CDR fotográfico real de cliente (incluindo arte híbrida foto + efeitos vetoriais), CI remota e revisão humana.
