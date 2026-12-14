@@ -1,15 +1,39 @@
 //! Isolated, synthetic TraceDraw experiment. No user documents or production IPC.
+#[path = "../src/economic_text.rs"]
+mod economic_text;
 mod support;
+// Register once in a fresh headless process, before any standard text hooks.
+use tracedraw_core::{document::text_outline, geometry::Shape};
+
+fn install() {
+    // Each player usually appears only once. Share recent layouts, without
+    // admitting their paths to the much larger document-wide outline cache.
+    text_outline::set(|req| tracedraw_text::fonts().layout_shared(req).path.clone());
+    text_outline::set_bounds(|req| {
+        let layout = tracedraw_text::fonts().layout_shared(req);
+        (!layout.path.elements().is_empty()).then(|| layout.path.bounding_box())
+    });
+    // OnceLock leaves our two hooks intact. Keep the official glyph, index
+    // and line callbacks (including linked-frame behavior).
+    tracedraw_text::install();
+}
+
 use grade_connector_ipc::{MIB, sample_process_memory, sha256_hex};
-use image::codecs::jpeg::JpegEncoder;
+#[path = "support/jersey.rs"]
+mod jersey;
 use serde_json::json;
-use std::{env, fs, io, path::PathBuf, time::Instant};
-use tracedraw_core::{Command, Engine, ShapeKind};
+use std::{env, fs, path::PathBuf, time::Instant};
+use tracedraw_core::Engine;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
-    let mode = args.next().ok_or("expected reuse, reload or fixed")?;
-    if !matches!(mode.as_str(), "reuse" | "reload" | "fixed") {
+    let mode = args
+        .next()
+        .ok_or("expected reset, layout, reuse, reload or fixed")?;
+    if !matches!(
+        mode.as_str(),
+        "reset" | "layout" | "reuse" | "reload" | "fixed"
+    ) {
         return Err("unknown mode".into());
     }
     let dir = PathBuf::from(args.next().ok_or("expected new output directory")?);
@@ -21,7 +45,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let offset = args.next().unwrap_or("0".into()).parse::<usize>()?;
     offset.checked_add(count).ok_or("unit range overflow")?;
     fs::create_dir(&dir)?;
-    tracedraw_text::install();
+    if mode == "layout" {
+        install();
+    } else {
+        tracedraw_text::install();
+    }
     tracedraw_io::emf::install();
     let master = dir.join("master.tdraw");
     let (objects, _) = support::build_garment_fixture(&master, "Jersey", 300., 200., 45)?;
@@ -40,49 +68,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
     for unit in 1..=count {
         let t = Instant::now();
+        if mode == "reset" && unit > 1 && (unit - 1).is_multiple_of(80) {
+            economic_text::reset_offline_caches();
+        }
         if mode == "reload" && unit > 1 {
             drop(engine);
             engine = open()?;
         }
         let number = unit + offset;
         let id = if mode == "fixed" { 1 } else { number };
-        let edit = |name: &str, text: String| -> Result<_, io::Error> {
-            let shape = engine.document().pages[0].layers[0]
-                .shapes
-                .iter()
-                .find(|s| s.name.as_deref() == Some(name))
-                .ok_or_else(|| io::Error::other("missing field"))?;
-            let mut kind = shape.kind.clone();
-            let ShapeKind::Text { spans, .. } = &mut kind else {
-                return Err(io::Error::other("not text"));
-            };
-            spans[0].text = text;
-            Ok(Command::SetShapeKind {
-                shape: shape.id,
-                kind,
-            })
-        };
-        let commands = [
-            edit("player_name", format!("ATLETA {id:03} ÁVILA"))?,
-            edit("player_number", format!("{id:03}"))?,
-        ];
-        engine.run_batch("personalize", &commands)?;
-        let doc = engine.document();
-        let pm = tracedraw_render::render_page_export_image(doc, doc.pages[0].id, 96.)
-            .ok_or("render failed")?;
-        rgb.clear();
-        // Composite premultiplied RGBA over white for JPEG.
-        for px in pm.data().as_chunks::<4>().0 {
-            let white = 255 - px[3];
-            rgb.extend_from_slice(&[px[0] + white, px[1] + white, px[2] + white]);
-        }
-        jpeg.clear();
-        JpegEncoder::new_with_quality(&mut jpeg, 90).encode(
-            &rgb,
-            pm.width(),
-            pm.height(),
-            image::ExtendedColorType::Rgb8,
-        )?;
+        let (width, height, _) = jersey::render(&mut engine, id, 96., Some(&mut rgb), &mut jpeg)?;
         let out = dir.join(format!("{number:04}.jpg"));
         fs::write(&out, &jpeg)?;
         let saved = fs::read(out)?;
@@ -94,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if unit == 1 || unit % 20 == 0 || unit == count {
             let mem = sample_process_memory(std::process::id());
             let mib = |n: Option<u64>| n.map(|v| v as f64 / MIB as f64);
-            samples.push(json!({"unit":unit,"rss":mib(mem.rss_bytes),"peak":mib(mem.peak_rss_bytes),"undo":engine.undo_len(),"width":pm.width(),"height":pm.height()}));
+            samples.push(json!({"unit":unit,"rss":mib(mem.rss_bytes),"peak":mib(mem.peak_rss_bytes),"undo":engine.undo_len(),"width":width,"height":height}));
         }
     }
     let elapsed = start.elapsed().as_secs_f64();

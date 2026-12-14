@@ -383,11 +383,12 @@ fn serialize_ok<T: serde::Serialize>(
 /// # Errors
 ///
 /// Returns an error string if stdin/stdout I/O fails unexpectedly.
-pub fn run_stdio_loop(session_dir: PathBuf) -> Result<(), String> {
+pub fn run_stdio_loop(session_dir: PathBuf, economic: bool) -> Result<(), String> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = stdout.lock();
+    let mut exports = 0usize;
     let mut state = WorkerState::new(session_dir);
 
     loop {
@@ -423,8 +424,20 @@ pub fn run_stdio_loop(session_dir: PathBuf) -> Result<(), String> {
             }
         };
 
+        let export = economic && request.method == METHOD_EXPORT_UNIT;
         let (response, should_exit) = state.handle_request(request);
         write_response(&mut writer, &response)?;
+        if export && response.error.is_none() {
+            exports += 1;
+            if exports
+                >= grade_connector_ipc::economy::Economy::window(
+                    grade_connector_ipc::economy::Economy::available_pct(),
+                )
+            {
+                crate::economic_text::reset_offline_caches();
+                exports = 0;
+            }
+        }
         if should_exit {
             return Ok(());
         }

@@ -1,5 +1,69 @@
 # Evidências de verificação
 
+## ENG-004 — Modo Econômico, memória e retomada (Fase 4)
+
+Em 14/12/2026, sobre `b008b49`, em Linux Mint 22.3 x86_64, Intel Core i7-7500U, 8 GB de RAM, Rust 1.100.1, TraceDraw `03e60a9`. Ensaios locais em `release`, com modelos sintéticos. Uma rodada final por cenário JPEG. As leituras de RSS ao concluir unidades são amostras e o pico do worker usa o máximo do processo registrado pelo Linux. A comparação de tempos é exploratória, sujeita à variação de I/O local.
+
+### Conector e diagnóstico
+
+O supervisor pode iniciar o conector por `ConnectorSession::connect_economic`. A opção de inicialização `--economic` preserva o protocolo 0.3.0 e o modo padrão. Abaixo de 15% de RAM disponível no Linux, o supervisor econômico devolve `MemoryPressure` antes de enviar plano, prévia ou exportação. O chamador deve aguardar um ponto seguro. Diagnóstico e fechamento continuam disponíveis. O worker isolado renova os caches tipográficos depois de 80 exportações bem-sucedidas, ou 40 quando a RAM disponível está em até 25%. Exportações e unidades são contagens distintas. Os limiares experimentais aguardam calibração D08.
+
+Uma cópia temporária instrumentada de `tracedraw-text` mediu, após 320 jogadores únicos, 640 entradas de shaping (5.980.528 bytes pela estimativa interna) e 640 contornos (5.148.528 bytes nos elementos dos caminhos). O cache de layout ficou limitado a 16 entradas. Os dois números em bytes não equivalem a alocações exclusivas nem se somam diretamente ao RSS. Limpar apenas os contornos a cada 80 unidades reduziu o pico de 54,79 para 48,93 MiB. Limpar apenas o shaping resultou em 48,16 MiB. Os 320 hashes JPEG coincidiram nos três ensaios. Há retenção identificável por texto e não há evidência suficiente para descartar ou afirmar vazamento adicional.
+
+O código integrado usa o motor original. No processo offline, sem fontes remotas oferecidas, renovar a lista vazia com `offer_families(&[])` invalida os caches em conjunto nesta revisão. Esse efeito é específico da implementação. O teste de regressão verifica expulsão do shaping e igualdade da geometria. Revalidar em toda atualização. Nunca usar esse procedimento em um editor interativo ou com catálogo remoto ativo.
+
+Para 3.200 personalizações com PDF em staging e prévia a cada 32 unidades, com 10 repetições por modelo de teste, o conector real apresentou os resultados abaixo. O lote reutiliza o caminho de staging em cada exportação. Em todas as execuções o mestre foi preservado, o diretório temporário foi removido e o worker permaneceu o mesmo.
+
+| Rodada | Modo | Pico do worker | Maior RSS consolidado amostrado | Tempo total | p95 por unidade |
+|---|---|---:|---:|---:|---:|
+| Inicial | Padrão | 193,75 MiB | 195,03 MiB | 42,04 s | 16,44 ms |
+| Inicial | Econômico | 41,52 MiB | 42,97 MiB | 41,95 s | 14,16 ms |
+| Final | Padrão | 195,12 MiB | 195,03 MiB | 42,90 s | 13,47 ms |
+| Final | Econômico | 42,61 MiB | 43,33 MiB | 39,79 s | 13,40 ms |
+
+A rodada final inclui a consulta de memória antes de enviar comandos com efeito. A redução no pico do worker foi 78,2%. O máximo consolidado amostrado pode ficar abaixo do pico do worker entre amostras. Na unidade econômica mais lenta da rodada final, 403 ms foram consumidos em aplicar o plano e 507 ms na exportação, sem prévia. Esses tempos incluem IPC e I/O. Não permitem isolar a causa do pico dentro de cada chamada.
+
+### Ensaio sequencial de JPEG e recuperação
+
+O exemplo `economic_batch` mantém a cópia em memória com um passo de desfazer, altera nome e número, renderiza a página, converte RGBA para RGB no mesmo buffer no perfil econômico e codifica JPEG com qualidade 90. Valida decodificação, dimensões pelo arredondamento oficial e SHA-256. Registra o JPEG provisório no SQLite local antes de criar a saída sem sobrescrever arquivos. Confirma após releitura e sincronização, liberando o BLOB. A dependência de desenvolvimento `rusqlite` 0.44 com SQLite incorporado e sem cache de consultas opcional segue o registro tecnológico §6. O ensaio usa WAL e `synchronous=FULL`.
+
+| Modelo e lote | Modo | Pico do worker | Tempo total | Limpezas / trocas |
+|---|---|---:|---:|---:|
+| 50 objetos, 320 × 96 DPI | Padrão | 56,91 MiB | 25,32 s | 0 / 0 |
+| Mesmo lote | Econômico | 43,16 MiB | 18,85 s | 4 / 0 |
+| Mesmo lote | Troca fixa a cada 80 | 39,03 MiB | 18,56 s | 0 / 3 |
+| 250 objetos, 90 × 300 DPI | Padrão | 123,63 MiB | 34,82 s | 0 / 0 |
+| Mesmo lote | Econômico | 98,38 MiB | 33,88 s | 2 / 0 |
+
+Todos os JPEGs personalizados coincidiram por SHA-256 nas estratégias da mesma resolução e os mestres ficaram intactos. As rodadas incluem gravação, checkpoints e início e fim dos processos. Na rodada de 96 DPI a mediana individual foi 48,28 ms no Econômico e 46,27 ms no padrão. Os tempos totais sofreram picos de gravação. Dos 1.133 ms da unidade econômica mais lenta, 403 ms foram para o registro provisório e 689 ms para gravar e confirmar. Em 300 DPI, a mediana de conversão e codificação foi 264,50 ms contra 38,38 ms de renderização. A troca fixa obteve o menor pico em 96 DPI. O modo adaptativo preserva a sessão quando o consumo estabiliza.
+
+O ensaio consulta a memória a cada unidade. Além da janela periódica, experimenta limpeza com crescimento de 8 MiB (4 MiB sob atenção). Recicla somente entre unidades confirmadas se houver crescimento adicional após limpeza e o crescimento acumulado atingir duas vezes a referência, ou com crescimento adicional e alerta consolidado. A primeira regra confundia alocação inicial de raster com crescimento persistente, provocando 29 trocas em 90 unidades a 300 DPI. O teste de regressão protege contra a repetição desse comportamento.
+
+Pausa, cancelamento confirmado, queda real do worker descartável, adulteração de saída e do mestre e falha simulada de escrita foram exercitados em lotes de 20. Na retomada, o teste externo conferiu hashes e datas de modificação das unidades anteriores. O cancelamento permaneceu terminal, arquivos divergentes levaram a revisão, a queda permitiu concluir o lote sem duplicar os anteriores. Testes automatizados também cobrem `SQLITE_FULL` por limite de páginas em memória, restauração de BLOB pendente, saída já escrita sem confirmação, conflito e desaparecimento de arquivo confirmado. Saídas parciais exigem revisão. A falta de espaço física e a perda de energia não foram provocadas no computador.
+
+### Reprodução
+
+Executar na raiz do repositório, com pasta local exclusiva e nova para cada lote.
+
+```bash
+sh scripts/verify.sh
+cargo test --locked -p grade-connector-tracedraw --examples
+cargo build --locked --release -p grade-connector-tracedraw --bin grade-connector-tracedraw --example phase3_benchmark --example economic_batch --example jersey_jpeg
+d=$(mktemp -d)
+target/release/examples/phase3_benchmark --batch 3200 > "$d/standard.json"
+target/release/examples/phase3_benchmark --batch 3200 --economic > "$d/economic.json"
+for mode in standard economic rotate; do
+  target/release/examples/economic_batch new "$d/$mode" 320 96 "$mode" > "$d/$mode.log"
+done
+for mode in standard economic; do
+  target/release/examples/economic_batch new "$d/large-$mode" 90 300 "$mode" > "$d/large-$mode.log"
+done
+```
+
+Para pausar o exemplo, criar `PAUSE` na pasta do lote. Para continuar, retirar esse marcador e executar `target/release/examples/economic_batch resume PASTA_DO_LOTE`. Para simular um cancelamento já confirmado pelo responsável, criar `CANCEL_CONFIRMED` na pasta do lote. Preservar a pasta inteira na recuperação. O exemplo é exclusivo para ensaios locais com dados sintéticos gerados por ele.
+
+`sh scripts/verify.sh` aprovado com 47 testes e os quatro controles do cargo-deny, com avisos de versões duplicadas. O teste adicional de fronteiras do benchmark também passou. O fluxo completo de JPEG e SQLite está isolado no exemplo. A fila definitiva de produção, decisões D08/D09, arquivos reais, autorização comercial, homologação multiplataforma, sinais nativos de pressão fora do Linux, CI e revisão humana seguem pendentes.
+
 ## ENG-004 — Personalização direta com saída JPEG (LOT-01–03, D08)
 
 Em 14/12/2026, no Linux Mint 22.3 com i7-7500U e 8 GB, o exemplo isolado `jersey_jpeg` usou o modelo sintético médio da Fase 3 (50 objetos, 300 × 200 mm). A cada unidade, um lote de dois comandos `SetShapeKind` substituiu o nome e o número da cópia em memória. O histórico de desfazer ficou limitado a um passo. TraceDraw renderizou a página inteira a 96 DPI. O codec JPEG da dependência de desenvolvimento `image`, já presente no lockfile via TraceDraw, codificou em RGB com qualidade 90. Não houve IPC, PDF nem gravação de cópia vetorial intermediária por jogador.

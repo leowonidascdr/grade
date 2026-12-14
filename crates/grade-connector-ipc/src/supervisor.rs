@@ -113,6 +113,7 @@ pub struct ConnectorSession {
     request_timeout: Duration,
     diagnosis: DiagnoseSessionResult,
     closed: bool,
+    economic: bool,
 }
 
 impl ConnectorSession {
@@ -124,11 +125,30 @@ impl ConnectorSession {
     /// Returns explicit [`ConnectorError`] variants for missing binary, spawn failure, timeout,
     /// malformed/oversized frames, mismatched IDs, EOF, or contract incompatibility.
     pub fn connect(binary_path: &Path, config: SessionConfig) -> Result<Self, ConnectorError> {
+        Self::spawn_session(binary_path, config, false)
+    }
+
+    /// Opt in only for headless connectors that support the economic startup flag.
+    pub fn connect_economic(
+        binary_path: &Path,
+        config: SessionConfig,
+    ) -> Result<Self, ConnectorError> {
+        Self::spawn_session(binary_path, config, true)
+    }
+
+    fn spawn_session(
+        binary_path: &Path,
+        config: SessionConfig,
+        economic: bool,
+    ) -> Result<Self, ConnectorError> {
         if !binary_path.is_file() {
             return Err(ConnectorError::BinaryNotFound(binary_path.to_path_buf()));
         }
 
         let mut cmd = Command::new(binary_path);
+        if economic {
+            cmd.arg("--economic");
+        }
         cmd.arg("--session-dir")
             .arg(&config.session_dir)
             .stdin(Stdio::piped())
@@ -221,6 +241,7 @@ impl ConnectorSession {
             request_timeout: config.request_timeout,
             diagnosis: placeholder_diagnosis,
             closed: false,
+            economic,
         };
 
         let params = DiagnoseSessionParams {
@@ -597,6 +618,16 @@ impl ConnectorSession {
         timeout: Duration,
         is_handshake: bool,
     ) -> Result<(T, usize), ConnectorError> {
+        if self.economic
+            && matches!(
+                method,
+                METHOD_APPLY_PLAN | METHOD_RENDER_PREVIEW | METHOD_EXPORT_UNIT
+            )
+            && crate::economy::Economy::critical(crate::economy::Economy::available_pct())
+        {
+            // No frame was sent. Read-only diagnostics and graceful close remain available.
+            return Err(ConnectorError::MemoryPressure);
+        }
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
 

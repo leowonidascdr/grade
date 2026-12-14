@@ -53,6 +53,9 @@ pub enum ConnectorError {
     #[error("invalid non-finite or inverted geometry bounds: {0}")]
     InvalidGeometry(String),
 
+    #[error("critical memory pressure: request not sent, pause at the current checkpoint")]
+    MemoryPressure,
+
     #[error("connector session is already closed or suspended")]
     SessionClosed,
 

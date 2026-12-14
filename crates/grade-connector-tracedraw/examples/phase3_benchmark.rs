@@ -44,6 +44,7 @@ fn default_worker_path() -> PathBuf {
 #[derive(Default)]
 struct BatchOptions {
     repeat_text: bool,
+    economic: bool,
     recycle_every: Option<std::num::NonZeroUsize>,
 }
 
@@ -77,6 +78,7 @@ fn parse_args() -> Result<(PathBuf, usize, usize, BatchOptions), String> {
                     .ok_or_else(|| "missing value for --reps".to_string())?;
                 reps = v.parse().map_err(|e| format!("invalid --reps: {e}"))?;
             }
+            "--economic" => options.economic = true,
             "--repeat-text" => options.repeat_text = true,
             "--recycle-every" => {
                 options.recycle_every = Some(
@@ -428,6 +430,11 @@ fn bench_batch_units(
     units: usize,
     options: &BatchOptions,
 ) -> Result<Value, String> {
+    let connect = if options.economic {
+        ConnectorSession::connect_economic
+    } else {
+        ConnectorSession::connect
+    };
     let master_sha_before = sha256_hex(&fs::read(master_path).map_err(|e| e.to_string())?);
     let logical_cores = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -436,6 +443,11 @@ fn bench_batch_units(
     let session_dir_copy;
     let total_wall_ms;
     let mut unit_latencies_us = Vec::with_capacity(units);
+    let mut apply_us = Vec::new();
+    let mut pdf_us = Vec::new();
+    let mut preview_us = Vec::new();
+    let mut slowest = json!(null);
+    let mut longest = 0;
     let mut checkpoints = Vec::new();
     let mut peak_disk_bytes = 0u64;
     let mut max_worker_rss_bytes = 0u64;
@@ -451,9 +463,8 @@ fn bench_batch_units(
     {
         let ws = SessionWorkspace::prepare(master_path).map_err(|e| e.to_string())?;
         session_dir_copy = ws.session_dir().to_path_buf();
-        let mut session =
-            ConnectorSession::connect(worker, SessionConfig::new(ws.session_dir().to_path_buf()))
-                .map_err(|e| e.to_string())?;
+        let mut session = connect(worker, SessionConfig::new(ws.session_dir().to_path_buf()))
+            .map_err(|e| e.to_string())?;
         let policy = MemoryPolicy::official_default();
 
         let start_snap = session.sample_memory_telemetry();
@@ -498,6 +509,8 @@ fn bench_batch_units(
                 )
                 .map_err(|e| format!("batch unit {unit} apply_plan: {e}"))?;
 
+            let plan_time = t_u.elapsed().as_micros() as u64;
+            let pdf_start = Instant::now();
             let edited_path = PathBuf::from(&plan.result.working_copy_path);
             let edited_sha = plan.result.revision_sha256.clone();
 
@@ -517,13 +530,25 @@ fn bench_batch_units(
                 )
                 .map_err(|e| format!("batch unit {unit} export_pdf: {e}"))?;
 
+            let pdf_time = pdf_start.elapsed().as_micros() as u64;
+            let preview_start = Instant::now();
+            let mut preview_time = 0;
             if unit % 32 == 0 {
                 let _ = session
                     .render_preview(&ws, &edited_path, &edited_sha, 0, 96.0, &prev_out)
                     .map_err(|e| format!("batch unit {unit} preview: {e}"))?;
+                preview_time = preview_start.elapsed().as_micros() as u64;
+                preview_us.push(preview_time);
             }
 
-            unit_latencies_us.push(t_u.elapsed().as_micros() as u64);
+            let total = t_u.elapsed().as_micros() as u64;
+            unit_latencies_us.push(total);
+            apply_us.push(plan_time);
+            pdf_us.push(pdf_time);
+            if total > longest {
+                longest = total;
+                slowest = json!({"unit":unit,"apply_us":plan_time,"pdf_us":pdf_time,"preview_us":preview_time});
+            }
             peak_disk_bytes = peak_disk_bytes.max(dir_size_bytes(ws.session_dir()));
 
             let recycle = options.recycle_after(unit, units);
@@ -561,11 +586,8 @@ fn bench_batch_units(
                     if !closed.closed || closed.session_id != id {
                         return Err("unconfirmed worker close at batch boundary".into());
                     }
-                    session = ConnectorSession::connect(
-                        worker,
-                        SessionConfig::new(ws.session_dir().to_owned()),
-                    )
-                    .map_err(|e| e.to_string())?;
+                    session = connect(worker, SessionConfig::new(ws.session_dir().to_owned()))
+                        .map_err(|e| e.to_string())?;
                     cpu_start_ms = session
                         .sample_memory_telemetry()
                         .worker
@@ -594,6 +616,7 @@ fn bench_batch_units(
 
     Ok(json!({
         "units": units,
+        "economic":options.economic,
         "repeat_text": options.repeat_text,
         "recycle_every": options.recycle_every,
         "recycled_workers": recycled,
@@ -601,6 +624,10 @@ fn bench_batch_units(
         "logical_cores": logical_cores,
         "total_wall_secs": ((total_wall_ms / 1000.0) * 100.0).round() / 100.0,
         "throughput_units_per_sec": (((units as f64) / (total_wall_ms / 1000.0)) * 100.0).round() / 100.0,
+        "slowest":slowest,
+        "apply_latency":stats_json(&apply_us),
+        "pdf_latency":stats_json(&pdf_us),
+        "preview_latency":stats_json(&preview_us),
         "per_unit_latency": stats_json(&unit_latencies_us),
         "worker_cpu_ms": worker_cpu_delta_ms,
         "worker_cpu_normalized_pct": cpu_normalized_pct,
