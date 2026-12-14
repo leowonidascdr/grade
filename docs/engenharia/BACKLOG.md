@@ -44,6 +44,14 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Dependência — `unicode-normalization` usa a decomposição canônica para tratar acentos compostos e decompostos na busca. O lockfile fixa a versão `0.1.25` e suas duas transitivas. [API da versão adotada](https://docs.rs/unicode-normalization/0.1.25/unicode_normalization/).
 - Teste e reversão — testes de domínio com catálogo sintético e verificador oficial. Alteração de consulta sem gravação de dados. Reverter pelo commit do recorte em PR, se necessário.
 
+## ENG-003 — Gestão de catálogo (CAT-04 a CAT-07)
+
+- Estado — Em revisão local na branch `feat/eng-003-catalogo-gestao` (base `main` `cc6658a`). Testes de domínio (22 em `grade-core`, 44 no workspace) e os cinco gates locais passaram; pendentes revisão humana e CI remota. [Evidências](VERIFICACAO.md#eng-003--gestão-de-catálogo-cat-04-a-cat-07).
+- Vínculos — CAT-02, CAT-04, CAT-05, CAT-06, CAT-07 e LIS-03 nos cenários U02, U03 e U04 da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt).
+- Objetivo e aceite — criar seções na raiz ou em subseções e vestimentas (sempre com pai e grupo `Padrão` com `PP, P, M, G, GG`); validar nomes, duplicatas por tipo/pai, ícones Lucide e imagens PNG/JPEG/WebP até 400 KB; editar e mover em rascunhos reversíveis sem ciclos nem colisões, mantendo identidade e descendentes; exigir confirmação explícita antes de excluir definitivamente, bloqueando seção com filhos, vestimenta em uso em projeto e última vestimenta.
+- Escopo — regras de domínio em memória no `grade-core`, sem novas dependências. Interface gráfica, catálogo legado `CAT-08` e persistência em disco (`D01`) ficam em recortes separados.
+- Teste e reversão — TDD Red/Green em [catalog_management.rs](../../crates/grade-core/tests/catalog_management.rs), regressão em U01/U02 e gates oficiais. Alteração em memória, reversível de forma limpa pelo PR da branch.
+
 ## ENG-004 — Desenho da integração de produção com TraceDraw
 
 - Tipo — arquitetura / investigação. Prioridade — marco 3.
