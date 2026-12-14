@@ -7,7 +7,7 @@ root=$(mktemp -d)
 echo "$root"
 mkdir "$root/input"
 for n in 1 2 3; do printf 'sample %s' "$n" > "$root/input/000$n.jpg"; done
-for mode in blob files; do
+for mode in blob files pipeline; do
     for stage in staged first synced committed; do
         dir="$root/$mode-$stage"
         code=0

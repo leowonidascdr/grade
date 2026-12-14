@@ -27,14 +27,26 @@ def cap_file_size():
     resource.setrlimit(resource.RLIMIT_FSIZE, (131072, 131072))
 
 
-def run(root):
+def run(root, mode):
     source = root / 'input'
     source.mkdir()
     first = source / '0001.jpg'
     first.write_bytes(b'a' * 262144)
+    # The writer must wake on producer failure, keeping the previous checkpoint.
+    missing = root / 'missing'
+    result = subprocess.run([EXE, source, missing, mode, '1', '2'],
+                            capture_output=True, timeout=10)
+    assert result.returncode == 1 and b'NotFound' in result.stderr, result
+    assert confirmed(missing) == [(1,)]
+    rejected(missing)
+
     short = root / 'short'
-    result = subprocess.run([EXE, source, short, 'files', '1', '1'],
-                            preexec_fn=cap_file_size, capture_output=True)
+    # A failed writer must also unblock a producer sending the second unit.
+    second = source / '0002.jpg'
+    second.write_bytes(b'next')
+    result = subprocess.run([EXE, source, short, mode, '1', '2'],
+                            preexec_fn=cap_file_size, capture_output=True, timeout=10)
+    second.unlink()
     assert result.returncode == 1 and b'File too large' in result.stderr, result
     assert (short / '.0001.jpg.pending').stat().st_size == 131072
     assert not confirmed(short) and not (short / '0001.jpg').exists()
@@ -43,7 +55,7 @@ def run(root):
     # Block the producer at the next input after the first durable group.
     os.mkfifo(source / '0002.jpg')
     killed = root / 'killed'
-    with subprocess.Popen([EXE, source, killed, 'files', '1', '2']) as child:
+    with subprocess.Popen([EXE, source, killed, mode, '1', '2']) as child:
         try:
             deadline = time.monotonic() + 10
             while not ((killed / '0001.jpg').exists() and confirmed(killed) == [(1,)]):
@@ -57,7 +69,7 @@ def run(root):
     assert confirmed(killed) == [(1,)] and (killed / '0001.jpg').read_bytes() == first.read_bytes()
 
     conflict = root / 'collision'
-    result = subprocess.run([EXE, source, conflict, 'files', '1', '1'],
+    result = subprocess.run([EXE, source, conflict, mode, '1', '1'],
                             env={**os.environ, 'GRADE_STOP': 'staged'})
     assert result.returncode == 73
     outside = root / 'outside'
@@ -70,6 +82,7 @@ def run(root):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('assertions required')
-    with tempfile.TemporaryDirectory() as directory:
-        run(Path(directory))
+    for mode in ('files', 'pipeline'):
+        with tempfile.TemporaryDirectory() as directory:
+            run(Path(directory), mode)
     print('Short write, SIGKILL and destination collision tests passed.')

@@ -175,7 +175,7 @@ pub fn persist(
 ) -> Result<()> {
     let files = match mode {
         "blob" => false,
-        "files" => true,
+        "files" | "pipeline" => true,
         _ => return Err("bad mode".into()),
     };
     if !(1..=8).contains(&batch) || count == 0 {
@@ -184,9 +184,43 @@ pub fn persist(
     fs::DirBuilder::new().mode(0o700).create(out)?;
     use std::os::unix::fs::DirBuilderExt;
     let dir = &PathBuf::from(out).canonicalize()?;
-    let mut db = Connection::open(dir.join("job.sqlite"))?;
+    let db = Connection::open(dir.join("job.sqlite"))?;
     db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE job(files INTEGER NOT NULL,total INTEGER NOT NULL); CREATE TABLE units(id INTEGER PRIMARY KEY,digest TEXT NOT NULL,staging BLOB,done INTEGER NOT NULL DEFAULT 0);")?;
     db.execute("INSERT INTO job VALUES(?,?)", params![files, count])?;
+    if mode != "pipeline" {
+        return consume(db, dir, mode, batch, count, produce);
+    }
+    // Only the writer touches SQLite. No queued frames or borrowed raster data.
+    std::thread::scope(|scope| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(0);
+        let writer = scope.spawn(move || {
+            consume(db, dir, mode, batch, count, |_| Ok(rx.recv()?)).map_err(|e| e.to_string())
+        });
+        let generation = (|| -> Result<()> {
+            for id in 1..=count {
+                if tx.send(produce(id)?).is_err() {
+                    break;
+                }
+            }
+            Ok(())
+        })();
+        drop(tx);
+        let result = writer.join().map_err(|_| "persistence thread panicked")?;
+        generation?;
+        result?;
+        Ok(())
+    })
+}
+
+fn consume(
+    mut db: Connection,
+    dir: &Path,
+    mode: &str,
+    batch: usize,
+    count: u32,
+    mut produce: impl FnMut(u32) -> Result<Vec<u8>>,
+) -> Result<()> {
+    let files = mode != "blob";
     let mut t = Times::default();
     let mut units = Vec::new();
     let mut elapsed = 0;

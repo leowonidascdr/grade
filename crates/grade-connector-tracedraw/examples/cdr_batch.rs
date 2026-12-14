@@ -2,6 +2,8 @@
 #[allow(dead_code)]
 #[path = "../src/engine.rs"]
 mod engine;
+#[path = "support/jpeg_strips.rs"]
+mod jpeg_strips;
 #[cfg(target_os = "linux")]
 #[path = "support/persistence.rs"]
 mod lab;
@@ -61,25 +63,55 @@ fn available() -> Result<u64> {
     }
 }
 
-fn render(doc: &Document, area: Rect, dpi: u32) -> Result<tiny_skia::Pixmap> {
+fn memory_mark(stage: &str) {
+    if let Ok(status) = fs::read_to_string("/proc/self/status") {
+        let read = |prefix: &str| {
+            status
+                .lines()
+                .find(|line| line.starts_with(prefix))
+                .unwrap_or("")
+        };
+        eprintln!("phase={stage} {} {}", read("VmRSS:"), read("VmHWM:"));
+    }
+}
+
+fn render(doc: &Document, area: Rect, dpi: u32, serial: bool) -> Result<tiny_skia::Pixmap> {
     let (width, height) = dimensions(area, dpi)?;
     let zoom = f64::from(dpi) / 25.4;
-    let objects = tracedraw_render::render_page(
-        doc,
-        doc.pages[0].id,
-        &tracedraw_render::RenderOptions {
-            width,
-            height,
-            view: tracedraw_render::ViewTransform {
-                zoom,
-                origin_x: -area.x0 * zoom,
-                origin_y: f64::from(height) + area.y0 * zoom,
-                stretch_y: 1.,
-            },
-            ..Default::default()
+    memory_mark("before-render");
+    let opts = tracedraw_render::RenderOptions {
+        width,
+        height,
+        view: tracedraw_render::ViewTransform {
+            zoom,
+            origin_x: -area.x0 * zoom,
+            origin_y: f64::from(height) + area.y0 * zoom,
+            stretch_y: 1.,
         },
-    )
-    .ok_or("render failed")?;
+        ..Default::default()
+    };
+    let page = doc.pages[0].id;
+    let objects = if serial {
+        let mut raster = tiny_skia::Pixmap::new(width, height).ok_or("canvas failed")?;
+        let step = band_step(height)?;
+        let stride = width as usize * 4;
+        for y in (0..height).step_by(step as usize) {
+            let end = (y + step).min(height);
+            let top = y.saturating_sub(16);
+            let mut band = opts.clone();
+            band.height = (end + 16).min(height) - top;
+            band.view.origin_y -= f64::from(top);
+            let strip = tracedraw_render::render_page_on_one_thread(doc, page, &band)
+                .ok_or("band failed")?;
+            raster.data_mut()[y as usize * stride..end as usize * stride].copy_from_slice(
+                &strip.data()[(y - top) as usize * stride..(end - top) as usize * stride],
+            );
+        }
+        raster
+    } else {
+        tracedraw_render::render_page(doc, page, &opts).ok_or("render failed")?
+    };
+    memory_mark("after-render");
     let mut out = tiny_skia::Pixmap::new(width, height).ok_or("canvas failed")?;
     out.fill(tiny_skia::Color::WHITE);
     out.draw_pixmap(
@@ -90,7 +122,13 @@ fn render(doc: &Document, area: Rect, dpi: u32) -> Result<tiny_skia::Pixmap> {
         tiny_skia::Transform::identity(),
         None,
     );
+    memory_mark("after-white");
     Ok(out)
+}
+
+fn band_step(h: u32) -> Result<u32> {
+    let cores = std::thread::available_parallelism()?.get().min(16) as u32;
+    Ok(h.div_ceil(cores).div_ceil(16) * 16)
 }
 
 fn dirty(rect: Rect, origin: f64, zoom: f64, start: u32, end: u32) -> bool {
@@ -246,7 +284,18 @@ fn main() -> Result<()> {
         extra.map(PathBuf::from)
     };
     let cached = sampled || reference.is_some();
-    if args.next().is_some() {
+    let mut strips = false;
+    let mut cache = jpeg_strips::Strips::default();
+    let mut serial = false;
+    for arg in args {
+        if arg == "--strips" && cached && !strips {
+            strips = true;
+            continue;
+        }
+        if arg == "--serial-bands" && reference.is_some() && !serial {
+            serial = true;
+            continue;
+        }
         return Err("unexpected argument".into());
     }
     let rows: Vec<_> = lines.collect();
@@ -309,8 +358,9 @@ fn main() -> Result<()> {
             for layer in &mut fixed.pages[0].layers {
                 layer.shapes.retain(|s| !is_text(s));
             }
-            background = Some(render(&fixed, area, dpi)?);
+            background = Some(render(&fixed, area, dpi, serial)?);
             frame = background.clone();
+            memory_mark("frame-copy");
         }
         let full;
         let pm = if let Some(base) = &background {
@@ -319,8 +369,7 @@ fn main() -> Result<()> {
             // Match the pinned renderer's 16-row alignment and margins for
             // unblurred parallel bands. Different origins affect edge rounding.
             let (w, h) = (base.width(), base.height());
-            let cores = std::thread::available_parallelism()?.get().min(16) as u32;
-            let step = h.div_ceil(cores).div_ceil(16) * 16;
+            let step = band_step(h)?;
             let stride = w as usize * 4;
             for y in (0..h).step_by(step as usize) {
                 let end = (y + step).min(h);
@@ -375,13 +424,13 @@ fn main() -> Result<()> {
             }
             &*out
         } else {
-            full = render(&doc, area, dpi)?;
+            full = render(&doc, area, dpi, false)?;
             &full
         };
         render_time += now.elapsed();
         if sampled && (i == 0 || id.is_multiple_of(100) || i + 1 == rows.len()) {
             let now = Instant::now();
-            let baseline = render(&doc, area, dpi)?;
+            let baseline = render(&doc, area, dpi, false)?;
             if pm.data() != baseline.data() {
                 return Err(format!("cached pixels diverged at {id}").into());
             }
@@ -394,21 +443,49 @@ fn main() -> Result<()> {
         if pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
             return Err("non-opaque pixels".into());
         }
-        let mut jpeg = codec.compress_to_vec(turbojpeg::Image {
+        let image = turbojpeg::Image {
             pixels,
             width,
             height,
             pitch: width * 4,
             format: turbojpeg::PixelFormat::RGBA,
-        })?;
+        };
+        let mut jpeg = if strips {
+            let zoom = f64::from(dpi) / 25.4;
+            cache.encode(&mut codec, image, |start, end| {
+                damage.is_some_and(|r| {
+                    dirty(
+                        r,
+                        f64::from(h) + area.y0 * zoom,
+                        zoom,
+                        start as u32,
+                        end as u32,
+                    )
+                })
+            })?
+        } else {
+            codec.compress_to_vec(image)?
+        };
         if stamp {
             set_density(&mut jpeg, dpi as u16)?;
         }
         encode_time += now.elapsed();
-        if let Some(root) = &reference
-            && fs::read(root.join(format!("{id:04}.jpg")))? != jpeg
-        {
-            return Err(format!("cached rendering diverged at {id}").into());
+        if id == 1 {
+            memory_mark("first-encode");
+        }
+        if let Some(root) = &reference {
+            let expected = fs::read(root.join(format!("{id:04}.jpg")))?;
+            let matches = if strips {
+                let rgb = turbojpeg::PixelFormat::RGB;
+                let a = turbojpeg::decompress(&expected, rgb)?;
+                let b = turbojpeg::decompress(&jpeg, rgb)?;
+                (a.width, a.height, a.pixels) == (b.width, b.height, b.pixels)
+            } else {
+                expected == jpeg
+            };
+            if !matches {
+                return Err(format!("cached rendering diverged at {id}").into());
+            }
         }
         #[cfg(target_os = "linux")]
         if (id == 1 || id.is_multiple_of(50))
@@ -425,6 +502,9 @@ fn main() -> Result<()> {
     {
         let _ = (producer, mode, batch);
         Err::<(), _>("Linux required")?;
+    }
+    if strips {
+        eprintln!("jpeg_hits={} jpeg_misses={}", cache.hits, cache.misses);
     }
     eprintln!(
         "render and persist ms {} render {} encode {} cached {}",

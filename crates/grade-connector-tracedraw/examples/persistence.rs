@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return lab::recover(&PathBuf::from(dir).canonicalize()?);
     }
     let [source, out, mode, batch, count] = args.as_slice() else {
-        return Err("SOURCE NEW_DIR blob|files BATCH COUNT".into());
+        return Err("SOURCE NEW_DIR blob|files|pipeline BATCH COUNT".into());
     };
     lab::persist(Path::new(out), mode, batch.parse()?, count.parse()?, |id| {
         Ok(fs::read(Path::new(source).join(format!("{id:04}.jpg")))?)
