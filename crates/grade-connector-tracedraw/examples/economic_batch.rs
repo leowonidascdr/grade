@@ -85,7 +85,7 @@ fn reconcile(db: &Connection, dir: &Path, count: u32, current: &mut u32) -> Resu
         }
         let hash: String = row.get(1)?;
         let data: Option<Vec<u8>> = row.get(2)?;
-        checkpoint::commit(db, dir, id, &hash, data.as_deref())?;
+        checkpoint::commit(db, dir, "jpg", id, &hash, data.as_deref())?;
         next += 1;
     }
     Ok(next)
@@ -175,7 +175,7 @@ fn segment(db: &Connection, dir: &Path, parent: u32, current: &mut u32) -> Resul
         stage_jpeg(db, unit, &digest, &jpeg)?;
         let stage = t.elapsed().as_micros();
         let t = Instant::now();
-        checkpoint::commit(db, dir, unit, &digest, Some(&jpeg))?;
+        checkpoint::commit(db, dir, "jpg", unit, &digest, Some(&jpeg))?;
         let publish = t.elapsed().as_micros();
         let snap = MemoryTelemetrySnapshot::from_samples(
             sample_process_memory(parent),

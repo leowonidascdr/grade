@@ -6,11 +6,15 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 pub fn commit(
     db: &Connection,
     dir: &Path,
+    extension: &str,
     id: u32,
     hash: &str,
     bytes: Option<&[u8]>,
 ) -> Result<()> {
-    let path = dir.join(format!("{id:04}.jpg"));
+    if !matches!(extension, "jpg" | "pdf") {
+        return Err("unsupported extension".into());
+    }
+    let path = dir.join(format!("{id:04}.{extension}"));
     if let Some(data) = bytes {
         if sha256_hex(data) != hash {
             return Err(format!("invalid staging hash at unit {id}").into());
@@ -62,18 +66,18 @@ mod tests {
             rusqlite::params![hash, b"valid".as_slice()],
         )?;
         fs::write(&path, b"conflict")?;
-        assert!(commit(&db, &dir, 1, &hash, Some(b"valid")).is_err());
+        assert!(commit(&db, &dir, "jpg", 1, &hash, Some(b"valid")).is_err());
         assert_eq!(fs::read(&path)?, b"conflict");
         fs::remove_file(&path)?;
-        assert!(commit(&db, &dir, 1, &hash, None).is_err());
-        commit(&db, &dir, 1, &hash, Some(b"valid"))?;
+        assert!(commit(&db, &dir, "jpg", 1, &hash, None).is_err());
+        commit(&db, &dir, "jpg", 1, &hash, Some(b"valid"))?;
         assert!(
             db.query_row("SELECT staging IS NULL FROM units", [], |row| row
                 .get::<_, bool>(0))?
         );
-        commit(&db, &dir, 1, &hash, None)?;
+        commit(&db, &dir, "jpg", 1, &hash, None)?;
         fs::write(&path, b"tampered")?;
-        assert!(commit(&db, &dir, 1, &hash, None).is_err());
+        assert!(commit(&db, &dir, "jpg", 1, &hash, None).is_err());
         fs::remove_dir_all(&dir)?;
         Ok(())
     }
