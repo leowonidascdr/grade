@@ -8,7 +8,11 @@ publish = false
 name = "grade-connector-tracedraw"
 path = "src/main.rs"
 
+[features]
+lab-turbo = ["dep:turbojpeg"]
+
 [dependencies]
+turbojpeg = { version = "1.6", optional = true, default-features = false, features = ["cmake", "require-simd"] }
 grade-core = { path = "../grade-core" }
 flate2 = "1"
 grade-connector-ipc = { path = "../grade-connector-ipc" }

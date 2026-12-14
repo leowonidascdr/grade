@@ -8,6 +8,7 @@ use grade_connector_ipc::{economy::Economy, sha256_hex};
 use grade_core::roster::{Player, cost, schedule, text_lower_bound};
 use rusqlite::{Connection, params};
 use serde_json::json;
+use std::time::Duration;
 use std::{
     env, fs,
     io::Write,
@@ -38,10 +39,50 @@ fn roster() -> Vec<Player> {
         .collect()
 }
 
-fn encode(engine: &Engine, turbo: bool) -> Result<Vec<u8>> {
+#[derive(Default)]
+struct Stages {
+    resize: Duration,
+    text: Duration,
+    render: Duration,
+    rgb: Duration,
+    encode: Duration,
+    decode: Duration,
+    persist: Duration,
+}
+
+enum Codec {
+    Native,
+    Cli,
+    #[cfg(feature = "lab-turbo")]
+    Direct(turbojpeg::Compressor),
+}
+
+impl Codec {
+    fn new(mode: &str) -> Result<Self> {
+        match mode {
+            "original" | "grouped" => Ok(Self::Native),
+            "turbo" => Ok(Self::Cli),
+            #[cfg(feature = "lab-turbo")]
+            "direct" => {
+                let mut compressor = turbojpeg::Compressor::new()?;
+                compressor.set_quality(90)?;
+                compressor.set_subsamp(turbojpeg::Subsamp::None)?;
+                Ok(Self::Direct(compressor))
+            }
+            #[cfg(not(feature = "lab-turbo"))]
+            "direct" => Err("direct requires --features lab-turbo".into()),
+            _ => Err("invalid mode".into()),
+        }
+    }
+}
+
+fn encode_at(engine: &Engine, codec: &mut Codec, times: &mut Stages, dpi: f64) -> Result<Vec<u8>> {
+    let start = Instant::now();
     let doc = engine.document();
-    let pm = tracedraw_render::render_page_export_image(doc, doc.pages[0].id, 96.)
+    let pm = tracedraw_render::render_page_export_image(doc, doc.pages[0].id, dpi)
         .ok_or("render failed")?;
+    times.render += start.elapsed();
+    let start = Instant::now();
     let (w, h) = (pm.width(), pm.height());
     let mut rgb = pm.take();
     let mut dst = 0;
@@ -53,41 +94,59 @@ fn encode(engine: &Engine, turbo: bool) -> Result<Vec<u8>> {
         dst += 3;
     }
     rgb.truncate(dst);
+    times.rgb += start.elapsed();
+    let start = Instant::now();
     let mut bytes = Vec::new();
-    if turbo {
-        let exe = PathBuf::from(env::var_os("CJPEG").ok_or("set CJPEG")?);
-        if !exe.is_absolute() {
-            return Err("absolute CJPEG required".into());
+    match codec {
+        #[cfg(feature = "lab-turbo")]
+        Codec::Direct(compressor) => {
+            bytes = compressor.compress_to_vec(turbojpeg::Image {
+                pixels: &rgb,
+                width: w as usize,
+                height: h as usize,
+                pitch: w as usize * 3,
+                format: turbojpeg::PixelFormat::RGB,
+            })?;
         }
-        let mut child = Command::new(exe)
-            .env_clear()
-            .args(["-quality", "90", "-sample", "1x1", "-dct", "int"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut input = child.stdin.take().ok_or("no input")?;
-        let send = std::thread::spawn(move || -> std::io::Result<()> {
-            write!(input, "P6\n{w} {h}\n255\n")?;
-            input.write_all(&rgb)
-        });
-        let result = child.wait_with_output()?;
-        send.join().map_err(|_| "encoder input thread")??;
-        if !result.status.success() {
-            return Err("cjpeg failed".into());
+        Codec::Cli => {
+            let exe = PathBuf::from(env::var_os("CJPEG").ok_or("set CJPEG")?);
+            if !exe.is_absolute() {
+                return Err("absolute CJPEG required".into());
+            }
+            let mut child = Command::new(exe)
+                .env_clear()
+                .args(["-quality", "90", "-sample", "1x1", "-dct", "int"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()?;
+            let mut input = child.stdin.take().ok_or("no input")?;
+            let send = std::thread::spawn(move || -> std::io::Result<()> {
+                write!(input, "P6\n{w} {h}\n255\n")?;
+                input.write_all(&rgb)
+            });
+            let result = child.wait_with_output()?;
+            send.join().map_err(|_| "encoder input thread")??;
+            if !result.status.success() {
+                return Err("cjpeg failed".into());
+            }
+            bytes = result.stdout;
         }
-        bytes = result.stdout;
-    } else {
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90).encode(
-            &rgb,
-            w,
-            h,
-            image::ExtendedColorType::Rgb8,
-        )?;
+        Codec::Native => {
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90).encode(
+                &rgb,
+                w,
+                h,
+                image::ExtendedColorType::Rgb8,
+            )?;
+        }
     }
+    times.encode += start.elapsed();
+    let start = Instant::now();
     let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)?;
     if (decoded.width(), decoded.height()) != (w, h) {
         return Err("size mismatch".into());
     }
+    times.decode += start.elapsed();
     Ok(bytes)
 }
 
@@ -95,9 +154,8 @@ fn main() -> Result<()> {
     let mut args = env::args().skip(1);
     let dir = PathBuf::from(args.next().ok_or("output folder")?);
     let mode = args.next().ok_or("mode")?;
-    if !matches!(mode.as_str(), "original" | "grouped" | "turbo") {
-        return Err("invalid mode".into());
-    }
+    let mut codec = Codec::new(&mode)?;
+    let mut times = Stages::default();
     fs::create_dir(&dir)?;
     let dir = fs::canonicalize(dir)?;
     let rows = roster();
@@ -126,6 +184,7 @@ fn main() -> Result<()> {
         }
         let row = &rows[index];
         if previous != Some(row) {
+            let start = Instant::now();
             if previous.is_none_or(|p| p.size != row.size) {
                 let scale = match row.size.as_str() {
                     "P" => 0.9,
@@ -142,6 +201,8 @@ fn main() -> Result<()> {
                 engine.set_max_history(1);
                 sizes += 1;
             }
+            times.resize += start.elapsed();
+            let start = Instant::now();
             let mut edits = Vec::new();
             for (field, value, changed) in [
                 (
@@ -181,9 +242,11 @@ fn main() -> Result<()> {
             if !edits.is_empty() {
                 engine.run_batch("personalize", &edits)?;
             }
-            jpeg = encode(&engine, mode == "turbo")?;
+            times.text += start.elapsed();
+            jpeg = encode_at(&engine, &mut codec, &mut times, 96.)?;
             renders += 1;
         }
+        let start = Instant::now();
         let id = (index + 1) as u32;
         let hash = sha256_hex(&jpeg);
         db.execute(
@@ -191,6 +254,7 @@ fn main() -> Result<()> {
             params![id, hash, jpeg, pos as i64, row.name, row.number, row.size],
         )?;
         checkpoint::commit(&db, &dir, "jpg", id, &hash, Some(&jpeg))?;
+        times.persist += start.elapsed();
         previous = Some(row);
         if (pos + 1) % 80 == 0 {
             economic_text::reset_offline_caches();
@@ -200,7 +264,13 @@ fn main() -> Result<()> {
     assert_eq!(revision, sha256_hex(&fs::read(master)?));
     println!(
         "{}",
-        json!({"mode":mode,"count":rows.len(),"names":names,"numbers":numbers,"sizes":sizes,"renders":renders,"text_lower_bound":text_lower_bound(&rows),"plan_us":plan_us})
+        json!({"mode":mode,"count":rows.len(),"names":names,"numbers":numbers,"sizes":sizes,"renders":renders,"text_lower_bound":text_lower_bound(&rows),"plan_us":plan_us,
+        "stages_us":{
+            "resize":times.resize.as_micros(), "text":times.text.as_micros(),
+            "render":times.render.as_micros(),"rgb":times.rgb.as_micros(),
+            "encode":times.encode.as_micros(),"decode":times.decode.as_micros(),
+            "persist":times.persist.as_micros()
+        }})
     );
     Ok(())
 }
@@ -228,4 +298,34 @@ fn roster_reaches_text_bound_and_keeps_each_original_id() {
             .count(),
         14
     );
+}
+
+#[cfg(all(test, feature = "lab-turbo"))]
+#[test]
+#[ignore = "requires CJPEG and the system TurboJPEG library"]
+fn compare_direct_with_cli_across_resolutions() -> Result<()> {
+    let dir = env::temp_dir().join(format!("grade-codec-{}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let master = dir.join("synthetic.tdraw");
+    support::build_garment_fixture(&master, "Jersey", 300., 200., 245)?;
+    tracedraw_text::install();
+    tracedraw_io::emf::install();
+    let engine = Engine::new(tracedraw_io::load_native(&master)?);
+    let mut codec = Codec::new("direct")?;
+    let mut times = Stages::default();
+    for dpi in [96., 300., 96.] {
+        let direct = encode_at(&engine, &mut codec, &mut times, dpi)?;
+        let cli = encode_at(&engine, &mut Codec::Cli, &mut times, dpi)?;
+        let decode =
+            |data: &[u8]| image::load_from_memory_with_format(data, image::ImageFormat::Jpeg);
+        let a = decode(&direct)?.into_rgb8();
+        let b = decode(&cli)?.into_rgb8();
+        assert_eq!(a.dimensions(), b.dimensions());
+        assert!(
+            a.as_raw() == b.as_raw(),
+            "decoded RGB mismatch at {dpi} DPI"
+        );
+    }
+    fs::remove_dir_all(dir)?;
+    Ok(())
 }
