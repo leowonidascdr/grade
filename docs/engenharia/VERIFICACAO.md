@@ -511,3 +511,50 @@ No replay isolado, medianas de seis rodadas por série e modo, excluindo a leitu
 Agrupar BLOBs não trouxe melhora consistente. Com files 8, as medianas das transações de staging e de confirmação na segunda série foram 7,2 e 7,3 ms. O sync dos arquivos ficou em 112,9 ms e a verificação em 168,0 ms. O modo files 8 reduziu o volume contabilizado de escrita em 54% ante blob 1. A vantagem é experimental e não elimina pausas do disco. Dados locais em `../grade-benchmarks/arte` fora do Git.
 
 Passaram `sh scripts/verify.sh` (60 testes), Clippy adicional com lab-turbo, o roteiro de falhas, a rejeição deliberada de referência JPEG errada e a verificação de todos os hashes. O Cargo ainda avisa que a dependência opcional turbojpeg é usada apenas nos exemplos. Permanecem pendentes CI, revisão humana, mais arquivos, validação de impressão e integração comercial.
+
+## ENG-004 — Invalidação seletiva e 500 combinações no CDR real
+
+Em 14 de dezembro de 2026 no mesmo Linux de 8 GB. Os dados permanecem fora do Git em `../grade-benchmarks/serie500`. Foram combinados 32 nomes e 32 números já renderizados. A planilha de 500 pares únicos agrupa os nomes e alterna o sentido dos números a cada grupo de 16. É um caso favorável ao reaproveitamento. Não houve mudança de tamanho de molde.
+
+O painel automático exige um objeto nomeado que contenha os centros de NOME e de um número de um a três dígitos. Aceita caixas coincidentes, rejeita áreas concorrentes e campos ambíguos. Os textos devem estar visíveis, desbloqueados, no primeiro nível e com um trecho cada. Com a opção de cache, mantém uma base por execução, que não é reutilizada entre revisões, fontes, resoluções ou painéis. Cada alteração invalida as faixas tocadas pelas caixas anterior e nova, com margem. As faixas afetadas recompõem todos os textos sobre a base original. O detector não cobre modelos arbitrários. Os limites visuais da importação anterior permanecem.
+
+### Ensaios
+
+| Lote | Tempo total | CPU | Pico RSS | Renderização | JPEG | Persistência |
+|---|---:|---:|---:|---:|---:|---:|
+| 500 a 96 DPI, seis conferências integrais | 43,05 s | 56,87 s | 386,7 MiB | 5,31 s | 18,19 s | 11,42 s |
+| 500 a 96 DPI, comparação com primeira saída por ID | 37,35 s | 32,66 s | 320,1 MiB | 5,33 s | 18,64 s | 12,57 s |
+
+A primeira rodada inclui 7,39 s de controles integrais de pixels nas linhas 1, 100, 200, 300, 400 e 500. A segunda leu os JPEGs da primeira e reproduziu os 500 hashes. As 11 amostras internas de RSS da repetição (linha 1 e múltiplos de 50) indicaram 188,5 MiB. Não houve crescimento nessas leituras, que não medem picos entre linhas. Foram 502 edições de campos e 1.003 faixas compostas de 2.000 possíveis em quatro núcleos lógicos. A sincronização de arquivos somou 6,54 s e 7,04 s.
+
+O verificador independente separou as imagens de 2.276 × 3.082 na linha 960, entre nome e número e alinhada aos blocos 8 × 8 do JPEG 4:4:4. Comparou todos os pixels decodificados com as regiões dos 32 JPEGs da renderização integral anterior, por nome acima e por número abaixo. Os 500 resultados RGB foram distintos e coincidentes com as referências regionais. Esse método exige zonas independentes e não substitui 500 renderizações integrais. O tempo dessa conferência externa não integra a tabela.
+
+| Três linhas | Dimensões | Tempo completo / cache | CPU completo / cache | Pico RSS completo / cache |
+|---|---|---:|---:|---:|
+| 150 DPI | 3.557 × 4.815 | 9,97 / 4,12 s | 33,02 / 12,42 s | 736,7 / 706,3 MiB |
+| 300 DPI | 7.113 × 9.629 | 39,19 / 16,37 s | 133,45 / 47,96 s | 2.578,2 / 2.541,3 MiB |
+
+As seis imagens de alta resolução conferiram byte por byte com as versões completas. O renderizador de página com área explícita evita o corte da prévia em 8.192 pixels. A opção --dpi grava também a densidade JFIF, verificada com Pillow. A omissão preserva o cabeçalho anterior. O pico de 300 DPI continua relevante. A política experimental limita o grupo a 8, 3 ou 1 nesta arte e recusa a operação quando dez rasters RGBA mais 384 MiB excederiam 75% da memória disponível do host. É uma estimativa, sem garantia de alocação nem leitura de limites de contêiner. O teste com GRADE_LAB_AVAILABLE_MIB=3200 recusou 300 DPI antes de criar a pasta. O limite só reduz a disponibilidade observada.
+
+### Reprodução
+
+Usar o ambiente e as variáveis do ensaio anterior. CSV500 é a planilha em CSV, CSV3 contém três linhas, CSV32 contém os 32 pares originais e REF32 aponta para as respectivas renderizações completas. OUT deve ter espaço livre e os subdiretórios de saída devem ser novos.
+
+```sh
+cargo build --release --locked --features lab-turbo --example cdr_batch --example persistence
+cargo test --release --locked --features lab-turbo --example cdr_batch
+exe=target/release/examples/cdr_batch
+/usr/bin/time -v "$exe" "$CDR" "$CSV500" "$OUT/lote" auto files 8 --dpi 96 --sampled
+/usr/bin/time -v "$exe" "$CDR" "$CSV500" "$OUT/repeat" auto files 8 --dpi 96 "$OUT/lote"
+python3 scripts/check_cdr_regions.py "$CSV32" "$REF32" "$CSV500" "$OUT/lote" --split 960 --dpi 96
+for dpi in 150 300; do
+    "$exe" "$CDR" "$CSV3" "$OUT/ref$dpi" auto files 8 --dpi "$dpi"
+    "$exe" "$CDR" "$CSV3" "$OUT/cache$dpi" auto files 8 --dpi "$dpi" "$OUT/ref$dpi"
+done
+sh scripts/test_persistence.sh
+python3 scripts/stress_persistence.py
+```
+
+O teste de estresse limita o tamanho de arquivo do processo filho a 128 KiB para provocar escrita parcial. Também interrompe o processo com SIGKILL após a primeira confirmação, enquanto aguarda a segunda entrada, e testa um link de destino conflitante. Não simula perda de energia ou esgotamento físico de disco. A produção continua bloqueada até os gates aplicáveis.
+
+Passaram sh scripts/verify.sh com 60 testes, quatro testes do exemplo, Clippy com lab-turbo, os dois roteiros de falhas, a rejeição deliberada de uma referência errada e a regressão das 32 saídas antigas. Permanece o aviso do Cargo sobre turbojpeg usado apenas nos exemplos. O hash do CDR original conferiu com a cópia após os ensaios. Pendentes CI e revisão humana.
