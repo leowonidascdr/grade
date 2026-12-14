@@ -439,3 +439,80 @@ fn phase3_separated_memory_telemetry_never_hides_worker_excess_and_forbids_hard_
     assert_eq!(stats.max_us, 1000);
     assert!((stats.mean_us - 550.0).abs() < 1e-9);
 }
+
+#[cfg(unix)]
+#[test]
+fn phase4_suspend_on_lost_mutation_reply_before_or_after_staging() {
+    use grade_connector_ipc::CONTRACT_VERSION;
+    for (fault, staged) in [
+        (
+            r#"printf '{"jsonrpc":"2.0","id":2,"result":{"session_id":"sess-1","working_copy_path":"%s/pending.tdraw","revision_sha256":"tampered","document":{"title":"copy","format":"tdraw","pages":[]}}}\n' "$2""#,
+            true,
+        ),
+        ("exit 1", false),
+        ("read next", false),
+        ("exit 1", true),
+        ("read next", true),
+        ("echo broken", true),
+        ("printf '{'", true),
+        ("printf '%2048s\\n' a", true),
+    ] {
+        let dir = TempTestDir::new("fault-worker");
+        let master = dir.path().join("master.svg");
+        fs::write(&master, SAMPLE_SVG).unwrap();
+        let confirmed = dir.path().join("confirmed.pdf");
+        fs::write(&confirmed, b"confirmed").unwrap();
+        let ws = SessionWorkspace::prepare(&master).unwrap();
+        let out = ws.staging_path("pending.tdraw").unwrap();
+        let write = if staged {
+            r#"printf pending > "$2/pending.tdraw""#
+        } else {
+            ":"
+        };
+        let script = format!(
+            r#"
+read req
+printf '{{"jsonrpc":"2.0","id":1,"result":{{"session_id":"sess-1","contract_version":"{CONTRACT_VERSION}","connector_name":"test-stub","connector_version":"0.1.0","engine_name":"stub","engine_version":"0.0.1","engine_revision":"test","session_state":"connected","capabilities":[]}}}}\n'
+read req
+{write}
+{fault}
+"#
+        );
+        let worker = write_mock_worker_script(dir.path(), "fault.sh", &script);
+        let mut cfg = SessionConfig::new(ws.session_dir().to_owned());
+        cfg.max_frame_bytes = 1024;
+        cfg.request_timeout = std::time::Duration::from_millis(300);
+        let mut session = ConnectorSession::connect(&worker, cfg).unwrap();
+        let err = session
+            .apply_plan(
+                &ws,
+                ws.working_copy_path(),
+                ws.master_revision_sha256(),
+                vec![],
+                Some(&out),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(session.ping(1), Err(ConnectorError::SessionClosed)),
+            "{fault}: {err}"
+        );
+        let ConnectorError::Indeterminate { method, source } = err else {
+            panic!("{err}")
+        };
+        assert_eq!(method, "apply_plan");
+        match fault {
+            "read next" => assert!(matches!(*source, ConnectorError::RequestTimeout(_))),
+            "exit 1" => assert!(matches!(*source, ConnectorError::UnexpectedEof)),
+            f if f.contains("tampered") => {
+                assert!(matches!(*source, ConnectorError::RevisionMismatch { .. }))
+            }
+            f if f.contains("2048") => {
+                assert!(matches!(*source, ConnectorError::FrameTooLarge { .. }))
+            }
+            _ => assert!(matches!(*source, ConnectorError::InvalidJsonFrame(_))),
+        }
+        assert_eq!(out.exists(), staged);
+        assert_eq!(fs::read_to_string(&master).unwrap(), SAMPLE_SVG);
+        assert_eq!(fs::read(&confirmed).unwrap(), b"confirmed");
+    }
+}

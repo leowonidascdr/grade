@@ -41,7 +41,23 @@ fn default_worker_path() -> PathBuf {
     PathBuf::from("target").join("release").join(exe_name)
 }
 
-fn parse_args() -> Result<(PathBuf, usize, usize), String> {
+#[derive(Default)]
+struct BatchOptions {
+    repeat_text: bool,
+    recycle_every: Option<std::num::NonZeroUsize>,
+}
+
+impl BatchOptions {
+    fn recycle_after(&self, unit: usize, units: usize) -> bool {
+        unit < units
+            && self
+                .recycle_every
+                .is_some_and(|n| unit.is_multiple_of(n.get()))
+    }
+}
+
+fn parse_args() -> Result<(PathBuf, usize, usize, BatchOptions), String> {
+    let mut options = BatchOptions::default();
     let mut args = env::args().skip(1);
     let mut worker = default_worker_path();
     let mut reps: usize = 10;
@@ -61,6 +77,15 @@ fn parse_args() -> Result<(PathBuf, usize, usize), String> {
                     .ok_or_else(|| "missing value for --reps".to_string())?;
                 reps = v.parse().map_err(|e| format!("invalid --reps: {e}"))?;
             }
+            "--repeat-text" => options.repeat_text = true,
+            "--recycle-every" => {
+                options.recycle_every = Some(
+                    args.next()
+                        .ok_or("missing --recycle-every interval")?
+                        .parse()
+                        .map_err(|_| "expected positive --recycle-every interval")?,
+                );
+            }
             "--batch" => {
                 let v = args
                     .next()
@@ -73,7 +98,7 @@ fn parse_args() -> Result<(PathBuf, usize, usize), String> {
     if reps < 10 {
         return Err("Phase 3 requires --reps >= 10 for p50/p95 validity".to_string());
     }
-    Ok((worker, reps, batch_units))
+    Ok((worker, reps, batch_units, options))
 }
 
 fn build_garment_fixture(
@@ -523,7 +548,12 @@ fn dir_size_bytes(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<Value, String> {
+fn bench_batch_units(
+    worker: &Path,
+    master_path: &Path,
+    units: usize,
+    options: &BatchOptions,
+) -> Result<Value, String> {
     let master_sha_before = sha256_hex(&fs::read(master_path).map_err(|e| e.to_string())?);
     let logical_cores = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -537,7 +567,10 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
     let mut max_worker_rss_bytes = 0u64;
     let mut max_consolidated_rss_bytes = 0u64;
     let mut any_alert_triggered = false;
-    let cpu_start_ms;
+    let mut previous_cpu_ms = 0u64;
+    let mut previous_peak = None;
+    let mut recycled = 0;
+    let mut cpu_start_ms;
     let cpu_end_ms;
     let final_snap;
 
@@ -564,6 +597,7 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
             .map_err(|e| e.to_string())?;
 
         for unit in 1..=units {
+            let text_id = if options.repeat_text { 1 } else { unit };
             let t_u = Instant::now();
             let plan = session
                 .apply_plan(
@@ -575,14 +609,14 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
                             target: ObjectTarget::Name {
                                 name: "player_name".to_string(),
                             },
-                            new_text: format!("ATLETA {unit:03} ÁVILA"),
+                            new_text: format!("ATLETA {text_id:03} ÁVILA"),
                             overflow_policy: TextOverflowPolicy::ReportOnly,
                         },
                         PlanOperation::SetText {
                             target: ObjectTarget::Name {
                                 name: "player_number".to_string(),
                             },
-                            new_text: format!("{unit:03}"),
+                            new_text: format!("{text_id:03}"),
                             overflow_policy: TextOverflowPolicy::ReportOnly,
                         },
                     ],
@@ -618,7 +652,8 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
             unit_latencies_us.push(t_u.elapsed().as_micros() as u64);
             peak_disk_bytes = peak_disk_bytes.max(dir_size_bytes(ws.session_dir()));
 
-            if unit == 1 || unit % 50 == 0 || unit == units {
+            let recycle = options.recycle_after(unit, units);
+            if unit == 1 || unit % 50 == 0 || unit == units || recycle {
                 let snap = session.sample_memory_telemetry();
                 let eval = policy.evaluate(&snap);
                 if let Some(w_rss) = snap.worker.rss_bytes {
@@ -632,12 +667,38 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
                 }
                 checkpoints.push(json!({
                     "unit": unit,
+                    "worker_generation": recycled,
                     "orchestrator_rss_mib": bytes_to_mib(snap.orchestrator.rss_bytes),
                     "worker_rss_mib": bytes_to_mib(snap.worker.rss_bytes),
                     "worker_peak_rss_mib": bytes_to_mib(snap.worker.peak_rss_bytes),
                     "consolidated_rss_mib": bytes_to_mib(snap.consolidated_rss_bytes),
                     "adaptive_action": eval.adaptive_action,
                 }));
+                if recycle {
+                    // Only after every requested artifact for this unit was verified.
+                    previous_cpu_ms += snap
+                        .worker
+                        .cpu_time_ms
+                        .unwrap_or(0)
+                        .saturating_sub(cpu_start_ms);
+                    previous_peak = previous_peak.max(snap.worker.peak_rss_bytes);
+                    let id = session.diagnosis().session_id.clone();
+                    let closed = session.close().map_err(|e| e.to_string())?;
+                    if !closed.closed || closed.session_id != id {
+                        return Err("unconfirmed worker close at batch boundary".into());
+                    }
+                    session = ConnectorSession::connect(
+                        worker,
+                        SessionConfig::new(ws.session_dir().to_owned()),
+                    )
+                    .map_err(|e| e.to_string())?;
+                    cpu_start_ms = session
+                        .sample_memory_telemetry()
+                        .worker
+                        .cpu_time_ms
+                        .unwrap_or(0);
+                    recycled += 1;
+                }
             }
         }
 
@@ -649,7 +710,7 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
 
     let session_cleaned = !session_dir_copy.exists();
     let master_sha_after = sha256_hex(&fs::read(master_path).map_err(|e| e.to_string())?);
-    let worker_cpu_delta_ms = cpu_end_ms.saturating_sub(cpu_start_ms);
+    let worker_cpu_delta_ms = previous_cpu_ms + cpu_end_ms.saturating_sub(cpu_start_ms);
     let cpu_normalized_pct = if total_wall_ms > 0.0 {
         let pct = (worker_cpu_delta_ms as f64 / (total_wall_ms * logical_cores as f64)) * 100.0;
         Some((pct * 100.0).round() / 100.0)
@@ -659,6 +720,10 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
 
     Ok(json!({
         "units": units,
+        "repeat_text": options.repeat_text,
+        "recycle_every": options.recycle_every,
+        "recycled_workers": recycled,
+        "max_worker_peak_rss_mib": bytes_to_mib(previous_peak.max(final_snap.worker.peak_rss_bytes)),
         "logical_cores": logical_cores,
         "total_wall_secs": ((total_wall_ms / 1000.0) * 100.0).round() / 100.0,
         "throughput_units_per_sec": (((units as f64) / (total_wall_ms / 1000.0)) * 100.0).round() / 100.0,
@@ -677,7 +742,7 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
 }
 
 fn run() -> Result<(), String> {
-    let (worker, reps, batch_units) = parse_args()?;
+    let (worker, reps, batch_units, options) = parse_args()?;
     if !worker.is_file() {
         return Err(format!(
             "worker binary not found at {}; build release binary first",
@@ -701,7 +766,7 @@ fn run() -> Result<(), String> {
     let small = bench_fixture(&worker, "small", &small_path, small_n, small_b, reps)?;
     let medium = bench_fixture(&worker, "medium", &medium_path, med_n, med_b, reps)?;
     let large = bench_fixture(&worker, "large", &large_path, large_n, large_b, reps)?;
-    let batch = bench_batch_units(&worker, &medium_path, batch_units)?;
+    let batch = bench_batch_units(&worker, &medium_path, batch_units, &options)?;
 
     let output = json!({
         "worker_binary_path": worker.to_string_lossy(),
@@ -724,5 +789,27 @@ fn main() -> ExitCode {
             eprintln!("phase3_benchmark: {msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recycle_only_between_complete_segments_with_more_work_pending() {
+        let options = BatchOptions {
+            recycle_every: std::num::NonZeroUsize::new(400),
+            ..Default::default()
+        };
+        let boundaries = |n| {
+            (1..=n)
+                .filter(|&i| options.recycle_after(i, n))
+                .collect::<Vec<_>>()
+        };
+        assert!(boundaries(400).is_empty());
+        assert_eq!(boundaries(401), [400]);
+        assert_eq!(boundaries(3200), [400, 800, 1200, 1600, 2000, 2400, 2800]);
+        assert!(!BatchOptions::default().recycle_after(400, 3200));
     }
 }

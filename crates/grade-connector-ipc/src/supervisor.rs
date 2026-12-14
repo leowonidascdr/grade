@@ -407,21 +407,20 @@ impl ConnectorSession {
         };
         let (result, response_frame_bytes): (ApplyPlanResult, usize) = self.call_with_timeout(
             METHOD_APPLY_PLAN,
-            serde_json::to_value(params).map_err(|e| {
+            serde_json::to_value(&params).map_err(|e| {
                 ConnectorError::InvalidJsonFrame(format!("serialize apply_plan params: {e}"))
             })?,
             self.request_timeout,
             false,
         )?;
-
-        let saved_path = workspace.validate_worker_path(Path::new(&result.working_copy_path))?;
-        let disk_hash = sha256_hex(&fs::read(&saved_path)?);
-        if disk_hash != result.revision_sha256 {
-            return Err(ConnectorError::RevisionMismatch {
-                expected: result.revision_sha256,
-                actual: disk_hash,
-            });
-        }
+        self.verify_artifact(
+            workspace,
+            METHOD_APPLY_PLAN,
+            &result.session_id,
+            &result.working_copy_path,
+            params.output_path.as_deref(),
+            &result.revision_sha256,
+        )?;
 
         Ok(MeasuredPlan {
             result,
@@ -459,21 +458,20 @@ impl ConnectorSession {
         };
         let (result, response_frame_bytes): (RenderPreviewResult, usize) = self.call_with_timeout(
             METHOD_RENDER_PREVIEW,
-            serde_json::to_value(params).map_err(|e| {
+            serde_json::to_value(&params).map_err(|e| {
                 ConnectorError::InvalidJsonFrame(format!("serialize render_preview params: {e}"))
             })?,
             self.request_timeout,
             false,
         )?;
-
-        let out_path = workspace.validate_worker_path(Path::new(&result.output_path))?;
-        let disk_hash = sha256_hex(&fs::read(&out_path)?);
-        if disk_hash != result.output_sha256 {
-            return Err(ConnectorError::RevisionMismatch {
-                expected: result.output_sha256,
-                actual: disk_hash,
-            });
-        }
+        self.verify_artifact(
+            workspace,
+            METHOD_RENDER_PREVIEW,
+            &result.session_id,
+            &result.output_path,
+            Some(params.output_path.as_str()),
+            &result.output_sha256,
+        )?;
 
         Ok(MeasuredPreview {
             result,
@@ -509,21 +507,20 @@ impl ConnectorSession {
         };
         let (result, response_frame_bytes): (ExportUnitResult, usize) = self.call_with_timeout(
             METHOD_EXPORT_UNIT,
-            serde_json::to_value(params).map_err(|e| {
+            serde_json::to_value(&params).map_err(|e| {
                 ConnectorError::InvalidJsonFrame(format!("serialize export_unit params: {e}"))
             })?,
             self.request_timeout,
             false,
         )?;
-
-        let out_path = workspace.validate_worker_path(Path::new(&result.output_path))?;
-        let disk_hash = sha256_hex(&fs::read(&out_path)?);
-        if disk_hash != result.output_sha256 {
-            return Err(ConnectorError::RevisionMismatch {
-                expected: result.output_sha256,
-                actual: disk_hash,
-            });
-        }
+        self.verify_artifact(
+            workspace,
+            METHOD_EXPORT_UNIT,
+            &result.session_id,
+            &result.output_path,
+            Some(params.output_path.as_str()),
+            &result.output_sha256,
+        )?;
 
         Ok(MeasuredExport {
             result,
@@ -556,6 +553,43 @@ impl ConnectorSession {
         Ok(result)
     }
 
+    fn verify_artifact(
+        &mut self,
+        workspace: &SessionWorkspace,
+        method: &str,
+        session_id: &str,
+        path: &str,
+        expected_path: Option<&str>,
+        hash: &str,
+    ) -> Result<(), ConnectorError> {
+        let verify = || {
+            let saved = workspace.validate_worker_path(Path::new(path))?;
+            if self.diagnosis.session_id != session_id
+                || expected_path.is_some_and(|p| Path::new(p) != saved)
+            {
+                return Err(ConnectorError::InvalidJsonFrame(
+                    "unexpected session or artifact path".into(),
+                ));
+            }
+            let actual = sha256_hex(&fs::read(saved)?);
+            if actual != hash {
+                return Err(ConnectorError::RevisionMismatch {
+                    expected: hash.into(),
+                    actual,
+                });
+            }
+            Ok(())
+        };
+        verify().map_err(|source| {
+            self.closed = true;
+            self.wait_or_terminate();
+            ConnectorError::Indeterminate {
+                method: method.into(),
+                source: Box::new(source),
+            }
+        })
+    }
+
     fn call_with_timeout<T: DeserializeOwned>(
         &mut self,
         method: &str,
@@ -571,6 +605,36 @@ impl ConnectorSession {
             .map_err(|e| ConnectorError::InvalidJsonFrame(format!("encode request: {e}")))?;
         encoded.push('\n');
 
+        let result = self.exchange(id, &encoded, timeout, is_handshake);
+        match result {
+            Ok(_) | Err(ConnectorError::RemoteError { .. }) => result,
+            Err(err) if is_handshake => Err(err),
+            Err(err) => {
+                // A late reply must never be consumed by the next operation.
+                self.closed = true;
+                self.wait_or_terminate();
+                if matches!(
+                    method,
+                    METHOD_APPLY_PLAN | METHOD_RENDER_PREVIEW | METHOD_EXPORT_UNIT
+                ) {
+                    Err(ConnectorError::Indeterminate {
+                        method: method.to_owned(),
+                        source: Box::new(err),
+                    })
+                } else {
+                    Err(err)
+                }
+            }
+        }
+    }
+
+    fn exchange<T: DeserializeOwned>(
+        &mut self,
+        id: u64,
+        encoded: &str,
+        timeout: Duration,
+        is_handshake: bool,
+    ) -> Result<(T, usize), ConnectorError> {
         let stdin = self.stdin.as_mut().ok_or(ConnectorError::SessionClosed)?;
         stdin.write_all(encoded.as_bytes())?;
         stdin.flush()?;
@@ -580,7 +644,6 @@ impl ConnectorSession {
             Ok(ReaderEvent::Eof) => return Err(ConnectorError::UnexpectedEof),
             Ok(ReaderEvent::Error(err)) => return Err(err),
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.closed = true;
                 return Err(if is_handshake {
                     ConnectorError::HandshakeTimeout(timeout)
                 } else {

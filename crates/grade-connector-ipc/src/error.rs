@@ -17,6 +17,13 @@ pub enum ConnectorError {
     #[error("connector request exceeded timeout of {0:?}")]
     RequestTimeout(Duration),
 
+    #[error("{method} outcome indeterminate, reconcile before retry: {source}")]
+    Indeterminate {
+        method: String,
+        #[source]
+        source: Box<ConnectorError>,
+    },
+
     #[error("incompatible connector contract version: expected {expected}, got {actual}")]
     IncompatibleContract { expected: String, actual: String },
 

@@ -1,5 +1,52 @@
 # Evidências de verificação
 
+## ENG-004 — Fase 4 em andamento (PLG-04, REC-02 e D08)
+
+Em 14/12/2026, sobre a base `cc6658a`, o teste Unix `phase4_suspend_on_lost_mutation_reply_before_or_after_staging` falhou primeiro com EOF e depois com divergência de hash. Após a correção, o supervisor suspende a sessão e devolve `Indeterminate` com método e causa se perder a resposta de uma operação com efeito ou falhar ao validar seu artefato. Respostas explícitas de erro RPC continuam distintas. O teste utiliza um worker simulado e cobre queda e timeout antes e depois da gravação, JSON corrompido, truncado, quadro excessivo e hash divergente. Verifica a recusa de novo comando, a presença esperada do arquivo pendente e a preservação do mestre e de uma saída confirmada. O staging continua temporário durante a vida do workspace. Ainda falta reconciliação durável entre processos.
+
+`sh scripts/verify.sh` passou localmente no Linux Mint 22.3 com 38 testes e os quatro controles do cargo-deny, com avisos de versões duplicadas. O teste adicional de fronteiras da reciclagem passou separadamente. Reprodução no i7-7500U com 8 GB e Rust 1.100.1
+
+```sh
+cargo test --locked -p grade-connector-tracedraw --example phase3_benchmark
+cargo build --locked --release -p grade-connector-tracedraw --bin grade-connector-tracedraw --example phase3_benchmark
+target/release/examples/phase3_benchmark --batch 3200
+target/release/examples/phase3_benchmark --batch 3200 --recycle-every 400
+target/release/examples/phase3_benchmark --batch 3200 --repeat-text
+```
+
+| Cenário | Tempo | p95 por unidade | Máximo por unidade | Maior RSS do worker amostrado | Maior RSS consolidado amostrado |
+|---|---:|---:|---:|---:|---:|
+| Textos únicos | 47,81 s | 21,18 ms | 1.107,61 ms | 189,21 MiB | 196,24 MiB |
+| Textos únicos com 7 trocas | 42,58 s | 19,79 ms | 911,13 ms | 51,20 MiB | 57,52 MiB |
+| Nome e número repetidos | 41,95 s | 18,67 ms | 383,94 ms | 30,50 MiB | 37,53 MiB |
+
+Uma rodada sequencial por cenário, 10 repetições por tamanho de modelo e um lote por cenário. Em todos, o SHA-256 do mestre foi preservado, o diretório de sessão foi removido e nenhum alerta disparou. A duração total inclui a troca entre unidades, a latência individual exclui essa etapa. Os tempos variaram entre rodadas e não demonstram ganho de desempenho.
+
+Com textos únicos, o RSS do worker cresceu de 26,09 a 189,21 MiB. Repetir textos estabilizou o consumo próximo de 30 MiB. A revisão `03e60a9` de TraceDraw mantém caches de contornos e layout dependentes de texto em `crates/text/src/lib.rs`. O contraste é compatível com retenção nesses caches, mas não identifica o alocador responsável nem demonstra vazamento. A reciclagem opcional reduziu em 70,7% o maior RSS consolidado amostrado. Apenas o benchmark troca o processo depois de validar a unidade e confirmar o fechamento da sessão. Calibrar D08 com arquivos reais, instrumentar alocações e separar tempos de gravação e renderização para investigar os extremos.
+
+## ENG-004 — Fase 3 em Linux Mint com 8 GB de RAM
+
+Em 14/12/2026, o responsável autorizou a integração do [PR #12](https://github.com/leowonidascdr/grade/pull/12) após aprovação dos três jobs do PR. A árvore de `5882c0d` é idêntica à de `cc6658a` em `main`. Nessa árvore, `sh scripts/verify.sh` passou com 37 testes, sem falhas ou testes ignorados, e os quatro controles do cargo-deny passaram com avisos de versões duplicadas.
+
+Linux Mint 22.3 x86_64, Intel Core i7-7500U (4 processadores lógicos), Intel HD Graphics 620, 7,6 GiB de RAM visível e Rust 1.100.1. Comandos na raiz do projeto
+
+```sh
+cargo build --offline --locked --release -p grade-connector-tracedraw --bin grade-connector-tracedraw --example phase3_benchmark
+target/release/examples/phase3_benchmark --reps 10 --batch 320
+target/release/examples/phase3_benchmark --reps 10 --batch 3200
+```
+
+Na primeira execução, as medianas até a primeira prévia foram 129,35 ms, 133,55 ms e 188,51 ms para os modelos pequeno, médio e grande. Com a sessão aberta, as medianas a 96 DPI foram 12,46 ms, 43,20 ms e 167,90 ms. O maior pico consolidado entre os três modelos foi 137,05 MiB.
+
+| Unidades | Tempo | Unid/s | p50 | p95 | Máximo | Maior RSS consolidado amostrado |
+|---|---|---|---|---|---|---|
+| 320 | 3,60 s | 89,00 | 9,90 ms | 13,11 ms | 118,00 ms | 51,64 MiB |
+| 3.200 | 43,25 s | 73,99 | 9,93 ms | 13,47 ms | 867,93 ms | 194,87 MiB |
+
+Cada lote foi executado uma vez. Ambos preservaram o SHA-256 do mestre, removeram a pasta de sessão e terminaram sem alertas de memória. No ensaio ampliado, o RSS do worker passou de 26,51 MiB para 188,00 MiB, com pico de 194,57 MiB. Investigar o crescimento da memória e as latências extremas antes de definir uma política de reciclagem do worker. O ensaio com modelos sintéticos em Linux não encerra a homologação multiplataforma.
+
+[CI pós-merge](https://github.com/leowonidascdr/grade/actions/runs/49291615679) aprovada em Ubuntu 24.04, Windows 2022 e macOS 15 Intel.
+
 ## ENG-004 — Fase 3 (benchmarks controlados em release e telemetria separada de RAM)
 
 Sessão de 12 de dezembro de 2026 na branch `spike/eng-004-fase3-benchmarks`, base `main` `a1ac819` (merge do [PR #11](https://github.com/leowonidascdr/grade/pull/11) da Fase 2 após aprovação 3/3 na CI [48903615960](https://github.com/leowonidascdr/grade/actions/runs/48903615960)). Ambiente de medição: Linux `7.0.0-44-generic` (Ubuntu 24.04 x86_64), `AMD Ryzen 5 3500X 6-Core Processor` (6 núcleos lógicos), `15 935 MiB` RAM (observação: acima da máquina de referência oficial de `8 GB RAM`, que segue pendente para a Fase 5), `rustc 1.100.1`, `cargo 1.100.1`, `cargo-deny 0.19.0`, binário `target/release/grade-connector-tracedraw` (`28,0 MiB`, vs `160 MB` do binário GUI/MCP oficial). Zero novas dependências externas e zero alterações em `crates/grade-core`, `Cargo.lock`, `deny.toml` ou `docs/referencias/`. [Cartão](BACKLOG.md#eng-004--desenho-da-integração-de-produção-com-tracedraw) · [ADR-0002 v2](../adr/0002-integracao-producao-tracedraw.md).
