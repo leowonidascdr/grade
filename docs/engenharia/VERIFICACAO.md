@@ -558,3 +558,55 @@ python3 scripts/stress_persistence.py
 O teste de estresse limita o tamanho de arquivo do processo filho a 128 KiB para provocar escrita parcial. Também interrompe o processo com SIGKILL após a primeira confirmação, enquanto aguarda a segunda entrada, e testa um link de destino conflitante. Não simula perda de energia ou esgotamento físico de disco. A produção continua bloqueada até os gates aplicáveis.
 
 Passaram sh scripts/verify.sh com 60 testes, quatro testes do exemplo, Clippy com lab-turbo, os dois roteiros de falhas, a rejeição deliberada de uma referência errada e a regressão das 32 saídas antigas. Permanece o aviso do Cargo sobre turbojpeg usado apenas nos exemplos. O hash do CDR original conferiu com a cópia após os ensaios. Pendentes CI e revisão humana.
+
+## ENG-004 — RAM da base, persistência paralela e faixas JPEG
+
+Em 14 de dezembro de 2026, mesmo CDR, painel das costas e planilhas da seção anterior. Uma execução por configuração no Linux de 8 GB. Medidas exploratórias em release com /usr/bin/time -v, CPU de usuário mais sistema e pico RSS do processo inteiro. Os dados privados ficam em `../grade-benchmarks/pipeline`, fora do repositório. As opções são exclusivas dos exemplos de laboratório.
+
+### 500 combinações a 96 DPI
+
+| Configuração | Total | CPU | Pico RSS | JPEG | Persistência |
+|---|---:|---:|---:|---:|---:|
+| files | 40,88 s | 56,46 s | 386,2 MiB | 17,74 s | 9,76 s |
+| pipeline | 37,69 s | 58,35 s | 392,2 MiB | 18,46 s | 12,03 s |
+| pipeline e --strips | 27,11 s | 49,05 s | 385,4 MiB | 8,91 s | 10,26 s |
+
+Todos usaram cache de renderização, grupos de oito e seis conferências integrais de RGBA contra o renderizador nativo (7,24 a 7,56 s incluídos). O tempo JPEG inclui a conferência de opacidade. Em pipeline um único gravador recebe o JPEG por canal sem fila. O produtor pode trabalhar na próxima unidade durante a persistência, sem enviar o raster. A duração das etapas sobrepostas não é aditiva. O custo de sincronizar e conferir os arquivos permanece. SQLite continua em WAL e synchronous=FULL. As amostras de RSS da terceira rodada oscilaram entre 137 e 285 MiB após a codificação, com 241 MiB na última unidade. Isso não exclui crescimento em trabalhos mais longos.
+
+O cache por trabalho guarda uma varredura comprimida por faixa de 128 linhas. O primeiro quadro preenche todas. Depois, a união das caixas antigas e novas dos textos, com margem de dois pixels, seleciona as faixas a substituir. Houve 7.692 reutilizações e 4.808 codificações. O montador aceita apenas a saída local baseline 4:4:4 do TurboJPEG com tabelas estáveis, qualidade 90 e geometria fixa. Insere DRI antes do SOS e alterna RST0 a RST7 entre faixas. O arquivo muda de hash. Alterações de fonte, perfil, efeitos ou geometria exigem nova validação.
+
+### Três unidades a 300 DPI
+
+O perfil files com cache atingiu 2.543 MiB durante a renderização inicial da base pelo TraceDraw. Após essa chamada o RSS era de 468 MiB e após o primeiro JPEG, 733 MiB. Cada raster RGBA de 7.113 × 9.629 ocupa 261,3 MiB. Os três JPEGs convencionais somaram 8,17 MiB em disco.
+
+Com pipeline e --serial-bands, uma faixa por vez usa as mesmas origens e margens da renderização paralela desse molde sem desfoque. O pico caiu para 854 MiB e o tempo passou de 14,24 para 27,97 s (CPU de 44,51 para 28,86 s). A renderização passou de 12,35 para 26,17 s. Ambas as rodadas usaram grupos de uma unidade e conferência byte a byte. A opção exige diretório de referência. O limite conservador de admissão por memória disponível permanece. Não foi ensaiado o uso em uma máquina com apenas 1 GiB de RAM.
+
+Com as duas opções juntas, o pico até a primeira codificação foi de 856 MiB. O processo completo chegou a 1.039 MiB com a verificação de duas imagens RGB decodificadas em memória. Essa rodada levou 29,58 s, incluindo a comparação RGB, com 0,74 s de codificação e 78 de 228 faixas reaproveitadas. A comparação convencional por bytes leva menos trabalho, portanto os tempos totais dessas validações não são diretamente comparáveis.
+
+### Reprodução
+
+Usar as variáveis da seção anterior e diretórios novos. Medir cada chamada de geração com /usr/bin/time -v. Executar recover para cada diretório gerado. A referência de 500 é o lote já conferido por regiões.
+
+```sh
+cargo build --offline --locked --release --example cdr_batch --example persistence --features lab-turbo
+exe=target/release/examples/cdr_batch
+for mode in files pipeline; do
+    "$exe" "$CDR" "$CSV500" "$OUT/$mode" auto "$mode" 8 --dpi 96 --sampled
+done
+"$exe" "$CDR" "$CSV500" "$OUT/strips" auto pipeline 8 --dpi 96 --sampled --strips
+"$exe" "$CDR" "$CSV3" "$OUT/peak" auto files 8 --dpi 300 "$OUT/ref300"
+"$exe" "$CDR" "$CSV3" "$OUT/slim" auto pipeline 8 --dpi 300 "$OUT/ref300" --serial-bands
+"$exe" "$CDR" "$CSV3" "$OUT/slimjpg" auto pipeline 8 --dpi 300 "$OUT/ref300" --serial-bands --strips
+for name in files pipeline strips peak slim slimjpg; do "$exe" recover "$OUT/$name"; done
+python3 scripts/check_jpeg_strips.py "$OUT/lote" "$OUT/strips"
+python3 scripts/check_jpeg_strips.py "$OUT/ref300" "$OUT/slimjpg"
+sh scripts/test_persistence.sh
+python3 scripts/stress_persistence.py
+sh scripts/verify.sh
+cargo clippy --offline --locked -p grade-connector-tracedraw --all-targets --features lab-turbo -- -D warnings
+cargo test --offline --release --locked --features lab-turbo --example cdr_batch
+```
+
+Os dois lotes convencionais de 500 reproduziram todos os bytes da referência. Pelo Pillow 10.2.0, os 503 JPEGs com faixas comprimidas reproduziram todos os pixels RGB, dimensões, densidade, amostragem 4:4:4 e quantização das respectivas referências. O comparador rejeitou uma troca deliberada. Os 500 JPEGs ocuparam 255.808.361 bytes convencionais e 255.794.458 bytes com faixas. O SHA-256 do CDR original conferiu com a cópia.
+
+Passaram 60 testes do workspace, seis do exemplo, Clippy, cargo deny e os roteiros de falhas com interrupção, colisão, escrita parcial e falha do produtor. Persistem avisos de versões duplicadas e de turbojpeg usado somente em exemplos. Pendentes CI, revisão humana e ensaios em outros moldes. Para reverter os modos experimentais, usar files sem as duas opções.
