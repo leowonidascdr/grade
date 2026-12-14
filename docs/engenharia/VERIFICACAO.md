@@ -340,3 +340,60 @@ Em 9 de dezembro de 2026, na branch `docs/eng-001-aceite` a partir de `adccc21`,
 | Integração do registro de aceite | Em 9 de dezembro de 2026, `gh pr view 4` confirmou o merge de `8f84a1b` em `3768725` e os três checks `Verify` aprovados no PR. `git diff --exit-code 8f84a1b 3768725` retornou 0. `gh run view 48279743035` confirmou os três jobs e a etapa `Verify workspace` de cada runner em `main`. O responsável confirmou nesta sessão, após o merge, que revisou o diff final `8f84a1b` do PR #4. [PR #4](https://github.com/leowonidascdr/grade/pull/4) · [CI do PR](https://github.com/leowonidascdr/grade/actions/runs/48276118329) · [CI em `main`](https://github.com/leowonidascdr/grade/actions/runs/48279743035). |
 
 Enquanto o repositório privado estiver no plano atual, o procedimento aceito aplica o [fluxo vigente](FLUXO.md) por conferência do mantenedor. Integrar mudanças por PR, após registro de revisão humana e sucesso dos três jobs `Verify` no SHA do PR. Proibir push direto, force push e reescrita de `main` pelo procedimento e conferir a CI no SHA integrado. Esse controle é manual. Antes da distribuição crítica, habilitar proteção no provedor com PR obrigatório, os três checks `Verify` e bloqueio de force push, ou migrar para um remoto privado com controles equivalentes, conforme o roteiro §8.
+
+## ENG-004 — Fase 4, ordenação e recuperação por IPC
+
+Ensaio de 14 de dezembro de 2026 no i7-7500U, Linux Mint 22.3, quatro processadores lógicos e 8 GB. Os dados são sintéticos. Nenhum arquivo de cliente foi usado.
+
+### Reprodução
+
+Executar a partir da raiz com Rust fixado, Python 3 e Pillow no Linux. Usar um diretório de saída novo. Para medir só o Rust, passar `--no-turbo`. Para incluir libjpeg-turbo, instalar `cjpeg` no PATH ou definir CJPEG com caminho absoluto.
+
+```sh
+cargo build --locked --example tracedraw_lab_worker --example ipc_recovery --bin grade-connector-tracedraw
+sh scripts/test_recovery.sh
+cargo test --locked --example roster_batch
+cargo build --locked --release --example roster_batch
+python3 scripts/roster_compare.py ../grade-benchmarks/novo-lote
+cargo run --locked --release --example codec_inputs -- ../grade-benchmarks/novos-rasters
+```
+
+O benchmark da fase 3 agora requer também `cargo build --release --locked --example tracedraw_lab_worker`. O exemplo de laboratório substitui a autorização comercial por uma verificação de sessão e sequência para testes. Não distribuir esse executável.
+
+### Integridade e autorização
+
+O ensaio de três PDFs usa SQLite em WAL com synchronous FULL e o worker de laboratório via IPC. Marca cada operação antes do envio, guarda o resultado com SHA-256 e só descarta o BLOB depois de verificar e sincronizar o arquivo. O script pausa após persistir a segunda unidade, retoma, confere uma nova execução sem worker, simula adulteração e confirma o bloqueio de operação incerta após recusa comercial. O teste com GRADE_ISOLATE_NETWORK=1 também concluiu no Linux. O isolamento usa unshare, depende de permissão e é opcional. A validação de caminhos e identidades não substitui uma sandbox de arquivos contra processos hostis com o mesmo usuário.
+
+A política comum usa ed25519-dalek para verificar a assinatura e rustix para CLOCK_BOOTTIME no Linux. Há testes de expiração, revogação, mudança de boot e repetição de comando por sessão. A primeira verificação acusou RUSTSEC-2026-0620 em curve25519-dalek 4.1.3. A atualização para ed25519-dalek 3.0.0 trouxe curve25519-dalek 5.1.0 sem exceção no cargo-deny. Faltam emissão, armazenamento confiável, relógios das outras plataformas e definição dos identificadores de operação e idempotência no contrato. A autorização das duas camadas ainda depende dessa integração. O worker de produção recusa edição, prévia e exportação.
+
+### Planejamento do lote
+
+O modelo único usa 45 elementos de padrão, duas caixas de texto e três escalas absolutas. Dos 500 registros intercalados, 48 têm ÁVILA e 007, 60 têm MÁRIO e 14 desses têm 014. Os outros 392 têm nomes distintos. O planejador compara ordem de entrada, ordenações por nome e número e percursos gulosos com índices em árvore. Alinha tamanhos dentro dos grupos quando a chave secundária é única. O custo prioriza alterações textuais, depois ajustes de tamanho e depois renderizações. Complexidade O(n log n) com espaço O(n) para chaves de comprimento limitado. Aplicar separadamente por revisão, tipografia e perfil de saída compatíveis.
+
+A primeira atribuição conta dois campos. Cada par distinto exige ao menos uma alteração e cada componente conexo do grafo nome–número exige mais uma. Neste lote, 440 pares e 100 componentes dão o limite de 540. A heurística o alcançou, sem garantia de ótimo geral. O teste de alinhamento passou de 12 para 5 ajustes de tamanho em 12 linhas com 14 atribuições de texto. O ensaio mede comandos de edição, sem busca automática de tamanho de fonte.
+
+### Codificação isolada
+
+Medianas de três imagens por resolução, RGB 4:4:4, qualidade 90. A referência de PSNR é o raster antes da compressão. A CPU mediana por imagem a 96 e 300 DPI foi de 25,74 e 234,29 ms com image 0.25.10, 5,81 e 47,75 ms com cjpeg 2.1.5 e 19,16 e 127,91 ms com ImageMagick 6.9.12-98 Q16. O PSNR foi respectivamente 44,32/46,14, 44,35/46,16 e 44,25/46,02 dB. Contra o JPEG nativo, cjpeg alterou 11,14% e 5,68% dos pixels, com diferenças máximas de 15 e 17 níveis por canal. Mantido o Rust por padrão. Avaliar licença, fidelidade visual, cores e impressão em amostras reais antes de adotar outro codificador.
+
+### Lote completo a 96 DPI
+
+O executável de laboratório usa o núcleo TraceDraw diretamente. Cada posição original tem um arquivo e um registro SQLite. Só a última imagem fica disponível para reutilização entre entradas idênticas consecutivas. O lote inclui renderização, codificação, decodificação de controle e gravação com sincronização. A verificação independente dos 1.500 arquivos pelo Pillow ocorre depois da medição. O tempo de CPU soma usuário e sistema do processo e dos filhos aguardados. O monitor Python fica fora da conta.
+
+| Ordem e codificador | Nome | Número | Tamanho | Rasters | Tempo (s) | CPU (s) | CPU/unidade (ms) | CPU total disponível | RSS somado máximo (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Original, image | 500 | 498 | 364 | 500 | 25,03 | 22,41 | 44,82 | 22,39% | 51,81 |
+| Agrupada, image | 394 | 146 | 253 | 444 | 23,72 | 20,05 | 40,10 | 21,13% | 50,14 |
+| Agrupada, cjpeg | 394 | 146 | 253 | 444 | 17,13 | 13,70 | 27,40 | 20,00% | 97,52 |
+
+Primeira passagem com amostragem de RSS. Planejar a ordem levou 1,34 ms. Todos os 500 hashes agrupados em Rust conferiram por ID com os originais. Com cjpeg os 500 hashes foram diferentes, mantendo dimensões e 4:4:4. A soma de RSS pode incluir as mesmas páginas em mais de um processo. A segunda passagem, com a dependência de assinatura atualizada, lê também PSS via /proc. O monitor espera 3 ms entre coletas. As leituras são sequenciais, podem perder filhos curtos e afetam o tempo decorrido. Cada passagem usou a mesma ordem de modos. São medições exploratórias, sem inferência estatística.
+
+| Segunda passagem | Tempo (s) | CPU (s) | CPU/unidade (ms) | RSS somado máximo (MiB) | PSS somado máximo (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Original, image | 27,53 | 22,89 | 45,77 | 50,18 | 48,04 |
+| Agrupada, image | 30,99 | 20,72 | 41,44 | 49,97 | 47,71 |
+| Agrupada, cjpeg | 17,38 | 14,03 | 28,05 | 48,80 | 44,93 |
+
+A segunda passagem confirmou os hashes nativos. Houve 650 amostras válidas de PSS com filho. O pico de RSS da primeira passagem com cjpeg não se repetiu e sua causa permanece incerta. O agrupamento reduziu o trabalho de CPU em 10,6% e 9,5%, com tempos de parede em sentidos opostos. Com cjpeg a economia de CPU sobre o original foi de 38,9% e 38,7%. Repetir com ordem alternada e arquivos reais antes de estimar capacidade. Os relatórios locais estão em `../grade-benchmarks/{roster-run,roster-pss}/report.json` e `../grade-benchmarks/codec/RESULTADOS.md`.
+
+Após a atualização, `sh scripts/verify.sh` passou com 60 testes, formatação, check, Clippy e cargo-deny, mantendo avisos de versões duplicadas. Os dois testes explícitos do exemplo roster_batch e o script de recuperação passaram. Revisão humana e CI remota pendentes.

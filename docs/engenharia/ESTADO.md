@@ -15,7 +15,7 @@ Os [originais preservados 1.0, revisões textuais vigentes 1.1 e hashes](../espe
 ## Retomada
 
 1. ENG-004 em andamento na branch `spike/eng-004-fase4-memoria`. Revisar o perfil econômico opcional do worker e o ensaio sequencial JPEG com checkpoints SQLite, pausa e recuperação. O pico do worker caiu de 195,12 para 42,61 MiB em 3.200 exportações PDF. [Evidências](VERIFICACAO.md).
-2. Continuar a [Fase 4](../adr/0002-integracao-producao-tracedraw.md) com autorização em duas camadas, expiração, proteção contra replay, confinamento, falhas adicionais e reconciliação através do conector real. O ensaio JPEG permanece restrito a modelos sintéticos. D08 e D09 continuam abertas. Validar arquivos reais, sinais nativos e homologação multiplataforma antes da liberação.
+2. Continuar a [Fase 4](../adr/0002-integracao-producao-tracedraw.md) com a integração do adaptador comercial, persistência de autorizações e aprovação dos identificadores no contrato IPC. A política assinada e o controle de repetição por sessão têm testes independentes. O executável de produção bloqueia operações protegidas. Revisar o ensaio de recuperação de PDF por IPC e o planejamento de 500 jogadores. O ensaio JPEG permanece restrito a modelos sintéticos. D08 e D09 continuam abertas. Validar arquivos reais, sinais nativos e homologação multiplataforma antes da liberação.
 3. No marco 2, manter separados o registro da revisão de U02 (PR #7), a resolução dos advisories do piloto Slint (`feat/eng-003-gui-piloto`), o cadastro contextual de CAT-04 e a persistência.
 
 A fundação segue com três runners, conforme autorizado pelo responsável. A verificação em Apple Silicon fica pendente de ambiente macOS ARM nativo antes de liberar para essa plataforma.
