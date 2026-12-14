@@ -679,3 +679,97 @@ cargo test --offline --release --locked --features lab-turbo --example cdr_batch
 Os 11 diretórios passaram em recover. Os 1.027 JPEGs produzidos nas repetições coincidiram byte a byte com suas respectivas referências segmentadas. O Pillow conferiu ainda todos os pixels RGB, dimensões, densidade, amostragem 4:4:4 e quantização das 503 imagens do modo de duas faixas contra os lotes sem segmentação. O SHA-256 do CDR original e da cópia coincidiu.
 
 A primeira chamada com --stream foi rejeitada pelo binário anterior. O teste sintético cobre três alturas, atualização na borda das linhas 127 e 128, última faixa parcial e unidade repetida. Na menor altura foi necessário posicionar a mudança dentro da imagem para que o teste exercitasse uma alteração real. Passaram 60 testes do workspace, sete do exemplo, Clippy e cargo deny. Persistem os avisos sobre dependências duplicadas e turbojpeg restrito aos exemplos. Pendentes CI e revisão humana. Para voltar ao caminho anterior, substituir --stream N por --strips no laboratório.
+
+## ENG-004 — 500 peças a 300 DPI e fidelidade de cor RGB
+
+Investigação local de 14 de dezembro de 2026 no mesmo Linux de quatro CPUs disponíveis. A arte, as planilhas, os perfis e as saídas permanecem em diretórios externos ao Git. A pasta de resultados é `../grade-benchmarks/print300`. O painel é o das costas da camiseta, com substituições de nome e número. Os resultados de desempenho usam o codificador rápido anterior. A avaliação de cor isola outras configurações em três personalizações.
+
+### Desempenho
+
+Uma execução por modo com a mesma planilha de 500 pares únicos agrupados, 7.113 × 9.629 pixels, qualidade 90, 4:4:4, pipeline, grupos de uma unidade, JPEG por faixas de 128 linhas e cache da base em DEFLATE no modo contínuo. Medição externa com /usr/bin/time -v, CPU de usuário mais sistema. Um e dois renderizadores foram medidos separadamente, sem compilações durante essas rodadas. Não foi ensaiado o modo de quatro faixas em lote longo.
+
+O controle usa o caminho anterior com --sampled --strips. Confronta o RGBA das linhas 1, 100, 200, 300, 400 e 500 com a renderização integral. Essas conferências duraram 72,10 s. Houve desenvolvimento e compilação durante a geração do controle. Ele serve como referência de conteúdo e não como linha de base de desempenho. Os modos contínuos leem os 500 JPEGs de controle e recusam qualquer byte diferente antes do envio ao gravador. O tempo total inclui essa leitura.
+
+| Lote de 500 a 300 DPI | Total | CPU | Pico RSS | RSS após 1.º JPEG | RSS em id=500 | Renderização | Codificação | Persistência |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Controle (`--sampled --strips`) | 4 min 15,94 s | 468,81 s | 3.130,7 MiB | 758,5 MiB | 792,6 MiB | 72,29 s | 93,49 s | 62,33 s |
+| `--stream 2` | 2 min 37,70 s | 174,16 s | 1.241,6 MiB | 163,3 MiB | 39,9 MiB | 70,26 s | 63,51 s | 63,77 s |
+| `--stream 1` | 2 min 40,61 s | 167,72 s | 710,7 MiB | 135,5 MiB | 139,1 MiB | 78,50 s | 62,64 s | 57,26 s |
+
+Em todas as três séries, os 500 JPEGs ocuparam 1.440.643.113 bytes (1,342 GiB), com 24.156 reaproveitamentos e 13.844 codificações de faixas (502 edições de campos e 1.003 faixas compostas). A base DEFLATE ocupou 3.194.671 bytes nos modos contínuos. A conferência externa confirmou zero bytes divergentes entre controle, `--stream 2` e `--stream 1` nos 500 arquivos. No modo de uma faixa, o RSS após o primeiro JPEG estabilizou entre 139,0 e 139,1 MiB de id=50 até id=500 (142.476 KiB fixos de id=350 a id=500, sem swaps). No modo de duas faixas, ficou em 168,2–168,3 MiB até id=400 e recuou para 39,8–39,9 MiB em id=450–500 (612 falhas maiores de página e zero swaps, compatível com recuperação de páginas limpas pelo kernel). Não houve evidência de crescimento de memória ao longo das 500 peças.
+
+No lote longo, `--stream 1` acrescentou apenas 2,91 s (1,8%) ante `--stream 2`, gastou 6,44 s menos CPU e reduziu o pico de RAM em 530,9 MiB (42,8%). Como a base é gerada uma vez e reaproveitada 500 vezes, uma faixa passa a ser a opção preferencial para lotes longos a 300 DPI. Em lotes curtos, duas faixas ainda economizam cerca de 12 s no preparo inicial da base.
+
+### O que significa equivalência de cor
+
+O color/color.xml do CDR informa modelo RGB, objetos RGB, CMYK e cinza, sRGB IEC61966-2.1, U.S. Web Coated (SWOP) v2, Dot Gain 20% e intenção colorimétrica relativa. O perfil CMYK do desenho é de entrada. O ensaio não o atribui à impressora. O perfil RGB ficou fora do repositório, com identificação por SHA-256 no gerador de provas.
+
+Na revisão TraceDraw 03e60a9, consultar em apps/tracedraw/src os arquivos settings.rs (ColorPrefs), app.rs (apply_color_settings e gray_dot_gain), ui/dialogs.rs (ExportState) e export.rs (page_file, encode_raster_with e record_dpi). Em crates/render/src/lib.rs, page_image_in ativa o papel antes de desenhar e compõe o resultado sobre branco. A exportação JPEG RGB usa image 0.25.10, qualidade inicial 90 e densidade JFIF, sem atribuir um ICC RGB. A política padrão da aplicação usa sRGB, escolhe o CMYK do desenho se disponível, ativa compensação do ponto preto e deixa a aplicação de ganho de ponto cinza desativada. Uma instalação com configurações personalizadas pode divergir.
+
+O modo --tracedraw-rgb reproduz essas escolhas no painel automático do laboratório. A opção --no-bpc antes desse modo desliga só a compensação do ponto preto. O caminho anterior do worker continua inalterado. A opção --proof-rgb gera em um processo separado o JPEG RGB integral mais três diagnósticos por unidade, fora do diário de recuperação. São o PNG RGBA opaco sem perdas, o JPEG TurboJPEG e o JPEG image com reinícios, todos provenientes do mesmo raster. O modo --paper permite testar somente a composição com papel no caminho TurboJPEG. Nenhum ensaio executou a interface gráfica do TraceDraw, o CorelDRAW ou um RIP de produção.
+
+| Três peças a 300 DPI (cor RGB) | Total | CPU | Pico RSS | Renderização | Codificação |
+|---|---:|---:|---:|---:|---:|
+| `bpc` (`--proof-rgb`, integral + diagnósticos, BPC ligada) | 50,07 s | 141,54 s | 2.586,8 MiB | 35,32 s | 14,00 s |
+| `bpc2` (`--tracedraw-rgb --stream 2`, BPC ligada) | 17,66 s | 30,86 s | 1.245,9 MiB | 13,47 s | 3,51 s |
+| `bpc1` (`--tracedraw-rgb --stream 1`, BPC ligada) | 30,17 s | 30,70 s | 712,2 MiB | 25,47 s | 3,72 s |
+| `rgb2` (`--tracedraw-rgb --stream 2`, BPC desligada) | 19,68 s | 32,57 s | 1.246,1 MiB | 14,43 s | 3,82 s |
+| `rgb1` (`--tracedraw-rgb --stream 1`, BPC desligada) | 29,45 s | 30,29 s | 711,2 MiB | 25,09 s | 3,66 s |
+
+As rodadas `rgb`, `rgb1` e `rgb2` (com BPC desligada) foram geradas antes da introdução da opção `--no-bpc`, reproduzindo o mesmo estado da preparação (`bpc=false`). Em `bpc`, `bpc1` e `bpc2`, a saída confirmou `cmyk_to_srgb_bpc=true`, `paper=true`, `desktop_rgb=true`, `cmyk_icc=true` e `bpc=true`. A base DEFLATE com BPC ligada ocupou 3.194.533 bytes. O codificador `image` 0.25.10 consumiu 3,51–3,72 s para 150 faixas (~24 ms/faixa), frente a ~4,5 ms/faixa do TurboJPEG no lote longo (~5,3 vezes mais rápido na codificação).
+
+A comparação compare-rgb lê os valores de canais com a mesma decodificação TurboJPEG para os dois JPEGs. Para PNG usa tiny-skia. Mede diferença absoluta por canal e ΔE00 digital sobre todos os pixels, interpretando ambos os arquivos em sRGB pelo Color::delta_e2000 do TraceDraw. O corte de 2 é descritivo e não define tolerância de impressão. Não há conversão da impressora nessa medida. Os testes de equivalência verificam também dimensões, amostragem, tabelas de quantização, DPI e marcadores APP2 e APP14. Um teste negativo detectou e corrigiu a aceitação de um novo perfil ICC em uma imagem com os mesmos pixels.
+
+| Comparação em 300 DPI (3 peças, 68.491.077 pixels cada) | Pixels diferentes | Pixels com ΔE00 > 2 | ΔE00 médio | ΔE00 máximo | Máx. RGB (R, G, B) |
+|---|---:|---:|---:|---:|---|
+| Papel (`ref300` vs. `rgb/diagnostics/turbo`) | 0 | 0 | 0,0000 | 0,00 | 0, 0, 0 |
+| BPC (`rgb` sem BPC vs. `bpc` com BPC, mesmo `image`) | 753.331 | 614.757 | 0,0640 | 15,85 | 40, 42, 43 |
+| Codificador (`bpc` `image` vs. `bpc/diagnostics/turbo`, mesmo raster) | 716.058–796.502 | 22.480–23.505 | 0,0060–0,0066 | 13,38 | 14, 12, 17 |
+| Combinado (`ref300` antigo vs. `bpc` TraceDraw RGB) | 1.293.322–1.373.766 | 620.161–621.186 | 0,0679–0,0685 | 15,66 | 38, 39, 42 |
+| Perda JPEG `image` (`bpc/diagnostics/*.png` vs. `bpc/*.jpg`) | 61.598.353–61.722.548 | 258.274–270.639 | 0,1477–0,1593 | 23,90–26,94 | 44, 34, 45 |
+| Perda JPEG TurboJPEG (`bpc/diagnostics/*.png` vs. `bpc/diagnostics/turbo/*.jpg`) | 61.598.749–61.723.050 | 258.807–267.719 | 0,1477–0,1593 | 25,00–27,04 | 43, 33, 45 |
+| Faixas contínuas (`bpc` integral vs. `bpc2` e `bpc1`) | 0 | 0 | 0,0000 | 0,00 | 0, 0, 0 |
+
+Os resultados isolam a origem da diferença de cor nesta arte. O papel antes dos modos de mesclagem não alterou nenhum pixel neste arquivo, embora deva ser mantido para artes com mesclagem. A compensação do ponto preto é o fator dominante: sem BPC, a conversão CMYK→sRGB clareia sombras de forma sistemática (na peça `0001`, diferença média com sinal `[-0,17888, -0,19654, -0,19475]` frente a MAE `[0,18226, 0,19959, 0,19774]`, com 614.757 pixels acima de ΔE00 2 e desvio máximo de 15,85). Já a troca entre `image` 0.25.10 e TurboJPEG 3.1.0 sobre o mesmo raster (com papel e BPC ligados) preserva exatamente as tabelas de quantização IJG Q90 4:4:4, apresenta viés médio com sinal próximo de zero (`[-0,00015, -0,00022, +0,00018]`) e mantém a mesma distância média frente ao PNG sem perdas (`ΔE00 médio 0,1477–0,1593`). A segmentação por faixas contínuas (`bpc1` e `bpc2`) reproduziu exatamente os 68.491.077 pixels da exportação integral `bpc`.
+
+### Como reproduzir
+
+Usar CDR, CSV3, CSV500 da seção anterior e uma nova pasta OUT, com espaço para os três lotes de 500 e os diagnósticos. Para cronometrar, usar /usr/bin/time -v antes do executável nas três primeiras chamadas de geração. Executar a comparação de cor depois, fora do cronômetro.
+
+```sh
+cargo build --offline --locked --release --example cdr_batch --features lab-turbo
+exe=target/release/examples/cdr_batch
+"$exe" "$CDR" "$CSV500" "$OUT/control" auto pipeline 8 --dpi 300 --sampled --strips
+for n in 2 1; do
+    "$exe" "$CDR" "$CSV500" "$OUT/s$n" auto pipeline 8 --dpi 300 "$OUT/control" --stream "$n"
+done
+"$exe" "$CDR" "$CSV3" "$OUT/rgb" auto pipeline 8 --no-bpc --proof-rgb --dpi 300
+"$exe" "$CDR" "$CSV3" "$OUT/bpc" auto pipeline 8 --proof-rgb --dpi 300
+for n in 2 1; do
+    "$exe" "$CDR" "$CSV3" "$OUT/bpc$n" auto pipeline 8 --tracedraw-rgb --dpi 300 "$OUT/bpc/diagnostics/segmented" --stream "$n"
+    python3 -B scripts/check_jpeg_strips.py "$OUT/bpc" "$OUT/bpc$n"
+done
+for job in control s2 s1 rgb bpc bpc2 bpc1; do "$exe" recover "$OUT/$job"; done
+for id in 0001 0002 0003; do
+    "$exe" compare-rgb "$SERIE/ref300/$id.jpg" "$OUT/rgb/diagnostics/turbo/$id.jpg"
+    "$exe" compare-rgb "$OUT/rgb/$id.jpg" "$OUT/bpc/$id.jpg"
+    "$exe" compare-rgb "$OUT/bpc/$id.jpg" "$OUT/bpc/diagnostics/turbo/$id.jpg"
+    "$exe" compare-rgb "$SERIE/ref300/$id.jpg" "$OUT/bpc/$id.jpg"
+    "$exe" compare-rgb "$OUT/bpc/diagnostics/$id.png" "$OUT/bpc/$id.jpg"
+    "$exe" compare-rgb "$OUT/bpc/diagnostics/$id.png" "$OUT/bpc/diagnostics/turbo/$id.jpg"
+    "$exe" compare-rgb "$OUT/bpc/$id.jpg" "$OUT/bpc2/$id.jpg"
+done
+python3 -B scripts/print_proof.py "$CDR" "$OUT/provas" "$OUT/bpc/0001.jpg" "$OUT/bpc2/0001.jpg" "$OUT/s2/0001.jpg"
+python3 -B scripts/test_print_proof.py
+sh scripts/verify.sh
+cargo clippy --offline --locked -p grade-connector-tracedraw --all-targets --features lab-turbo -- -D warnings
+cargo test --offline --release --locked --features lab-turbo --example cdr_batch
+```
+
+O gerador de provas exige o perfil sRGB previamente conferido desse CDR. Ele cria cópias em diretório novo. O marcador APP2 vem depois de APP0 e não altera as tabelas nem os dados comprimidos. O perfil é atribuído aos valores que já estão em sRGB. Não há conversão para o perfil de saída do dispositivo. O [guia do RasterLink7, página 62](https://mimaki.com/archives/034/202412/D203522-28_RasterLink7_ReferenceGuide_e.pdf#page=62) descreve a escolha do perfil de entrada e a preferência pelo perfil incorporado. Registrar essa opção no RIP real durante a homologação, junto com a mídia, tinta, perfil de saída, modo de impressão e eventual transferência térmica.
+
+Os três pares de prova gerados em `../grade-benchmarks/print300/provas` a partir de `0001` (`CAIO;7`) são: `01` (`bpc/0001.jpg`, TraceDraw RGB integral com papel e BPC, 2.752.473 / 2.755.635 bytes), `02` (`bpc2/0001.jpg`, TraceDraw RGB contínuo em 2 faixas com reinícios RST0–RST7, 2.752.949 / 2.756.111 bytes) e `03` (`s2/0001.jpg`, caminho rápido anterior sem BPC em TurboJPEG, 2.771.723 / 2.774.885 bytes). Em cada par, a versão `-sRGB-ICC.jpg` difere apenas pela inserção de 3.162 bytes do segmento APP2; os seis hashes foram conferidos contra `proof-hashes.txt`.
+
+Todos os diretórios de ensaio (`control`, `s2`, `s1`, `rgb`, `rgb1`, `rgb2`, `bpc`, `bpc2` e `bpc1`) passaram em `recover`. `check_jpeg_strips.py` confirmou igualdade em pixels RGB, dimensões, densidade, marcadores APP2/APP14 e quantização para `bpc` vs. `bpc2`, `bpc` vs. `bpc1`, `rgb` vs. `rgb2` e `rgb` vs. `rgb1`. A opção inválida `--no-bpc --paper` foi rejeitada antes de criar o diretório de saída. Os dados digitais completos constam em `../grade-benchmarks/print300/digital.json` e o SHA-256 do CDR permaneceu íntegro (`e335b3de...26de5c`).
+
+Passaram os cinco gates de `sh scripts/verify.sh` (60 testes do workspace, `cargo deny --offline check` com `advisories ok, bans ok, licenses ok, sources ok`), os três testes de `scripts/test_print_proof.py`, `cargo clippy --features lab-turbo` e os nove testes do exemplo `cdr_batch`. Persistem os avisos sobre versões duplicadas e `turbojpeg` usado apenas em exemplos. Pendentes homologação real em RIP/impressora (incluindo decisão sobre ICC incorporado e avaliação de TurboJPEG com `paper=true` + `bpc=true`), ensaio com artes de fundo fotográfico pouco compressível, CI remota e revisão humana. Para manter o comportamento anterior do conector, nenhum ajuste de BPC ou papel foi ativado no caminho padrão do worker.
