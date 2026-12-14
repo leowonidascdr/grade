@@ -456,3 +456,58 @@ python3 scripts/roster_compare.py ../grade-benchmarks/tj3-e --pair --no-monitor
 A razão das medianas sem monitor indica redução de 7,5% no tempo, 13,6% na CPU e 38,5% na etapa de codificação. O tempo de sistema mediano passou de 1,73 para 0,82 s. Entre as cinco comparações, a CPU caiu em todas, o tempo total caiu em quatro e todos os 2.500 pares de arquivos por ID tiveram SHA-256 idêntico. São repetições da mesma planilha sintética. A variação da persistência superou o ganho da codificação na rodada D. Medir a gravação por subetapa antes de mudar a política de durabilidade.
 
 Passaram `sh scripts/verify.sh` (60 testes), os três testes do exemplo com a opção ligada, os dois testes Python, Clippy com lab-turbo e `cargo deny --all-features check` com avisos de versões duplicadas. O primeiro Clippy opcional não encontrou CMake. A repetição com PATH local passou. Relatórios locais em `../grade-benchmarks/tj3-{a,b,c,d,e}/report.json`. Pendentes revisão humana, CI remota e amostras reais.
+
+## ENG-004 — Primeiro CDR real e custo de persistência
+
+Linux, 14 de dezembro de 2026. Não versionar o desenho, as fontes, os dados do cliente ou suas saídas. O original foi copiado e conferido por SHA-256. O arquivo tinha uma página com quatro peças fora dos limites do papel. Usamos a caixa do objeto das costas, com 32 pares de nome e número fictícios. Não houve objetos reportados como ignorados. O importador manteve um contorno como desenhado por não localizar o objeto ou os passos. Há textos repetidos em grupos, portanto o exemplo exige dois textos superiores visíveis, desbloqueados, de um só trecho, únicos na área e com fontes disponíveis. A edição conserva o centro horizontal e rejeita largura superior a 72% da caixa como limite experimental. Validar visualmente o contraste do nome e a equivalência com o editor de origem.
+
+### Reprodução no laboratório Linux
+
+Usar o ambiente de compilação opcional acima. As variáveis CDR, CSV, PANEL e OUT apontam respectivamente para uma cópia local, uma lista UTF-8 simples com cabeçalho `Nome;Numero`, o nome do objeto do molde e uma pasta local existente com espaço para os ensaios. O exemplo assume os textos iniciais NOME e 10. Cada saída requer diretório novo.
+
+```sh
+cargo build --release --locked --features lab-turbo --example cdr_batch --example persistence
+sh scripts/test_persistence.sh
+exe=target/release/examples/cdr_batch
+/usr/bin/time -v "$exe" "$CDR" "$CSV" "$OUT/base" "$PANEL" blob 1
+/usr/bin/time -v "$exe" "$CDR" "$CSV" "$OUT/files" "$PANEL" files 8
+/usr/bin/time -v "$exe" "$CDR" "$CSV" "$OUT/cache" "$PANEL" files 8 "$OUT/base"
+target/release/examples/persistence recover "$OUT/cache"
+python3 scripts/compare_persistence.py "$OUT/base" "$OUT/replay"
+```
+
+O último argumento opcional ativa o ensaio de fundo fixo com uma referência completa por ID. O primeiro protótipo sobrepunha uma camada de texto transparente e falhou na primeira comparação. Desenhar contornos diretamente sobre a base ainda divergiu. A versão final usa trajetórias e cores do TraceDraw, preenchimento sólido e faixas com alinhamento e margem de 16 linhas, como o renderizador fixado para objetos sem desfoque. A comparação byte a byte ocorre antes de aceitar cada JPEG. O método pode alterar a ordem de pintura. Fica restrito ao teste com referências. Sem o argumento é feita renderização completa. A conferência valida a equivalência com a versão importada pelo TraceDraw, sem certificar impressão ou igualdade com o CorelDRAW.
+
+### Recuperação e limites
+
+A medição isolada reproduz os mesmos JPEGs em ordem direta e inversa, conferindo hashes e reabrindo o banco a cada rodada. O modo blob grava os bytes no WAL e os descarta na confirmação. O modo files mantém um JPEG por vez durante a preparação, verifica a releitura e sincroniza o temporário no mesmo diretório privado. Depois da sincronização do diretório, grava os hashes pendentes numa transação SQLite FULL. Verifica cada temporário novamente, publica via renameat2 com NOREPLACE usando rustix e confirma o grupo só após nova sincronização do diretório. A dependência de desenvolvimento rustix habilita essa operação no Linux sem código inseguro local.
+
+A publicação é atômica por arquivo. Consumidores devem consultar o estado confirmado no banco para observar o grupo. A recuperação reconcilia registros existentes, sem refazer renderizações. Conflitos, órfãos anteriores ao diário e lotes com linhas ainda não registradas exigem revisão. O ensaio cobre saída abrupta após staging, após o primeiro arquivo, após sincronização do diretório e após confirmação, retomada repetida e recusa de corrupção. Não simula perda física de energia. A persistência do produto e os gates comerciais continuam separados deste laboratório.
+
+### Resultados locais
+
+32 JPEGs distintos das costas em 2.276 × 3.082, escala de renderização de 96 DPI, qualidade 90 e 4:4:4. O XLSX foi conferido contra o CSV. Os 32 arquivos foram idênticos por ID em todas as seis execuções cronometradas e na referência. Nas prévias de 16 DPI da primeira linha, as diferenças se restringiram à região do nome e do número nas costas. A miniatura interna do CDR difere da prévia TraceDraw na bermuda, que exibe um algarismo adicional. Revisão visual pendente.
+
+| Desenho e persistência | Tempo total (s) | CPU usuário + sistema (s) | RSS máximo (MiB) | Persistência (s) |
+|---|---:|---:|---:|---:|
+| Completo, blob 1 | 41,89 | 136,17 | 357,5 | 0,711 |
+| Completo, files 8 | 44,33 | 144,64 | 336,6 | 0,502 |
+| Completo, files 8, repetição | 42,02 | 136,92 | 332,6 | 1,068 |
+| Fundo fixo, files 8 | 6,33 | 7,78 | 327,2 | 2,703 |
+| Fundo fixo, files 8, repetição 1 | 4,05 | 7,76 | 318,0 | 0,392 |
+| Fundo fixo, files 8, repetição 2 | 4,26 | 8,18 | 320,7 | 0,398 |
+
+O tempo de processo inclui abertura, duas prévias e, no cache, leitura das referências já geradas. A geração prévia dessas referências fica fora do tempo de cache. A repetição completa gastou 39,12 s renderizando e 1,15 s na preparação e compressão JPEG. No cache a renderização levou 1,83–2,00 s incluindo o fundo. No primeiro ensaio de cache o sync dos arquivos consumiu 2,43 s. A carga do disco variou substancialmente.
+
+No replay isolado, medianas de seis rodadas por série e modo, excluindo a leitura dos JPEGs de entrada. O fim da série 1 coincidiu com outro teste. A série 2 foi repetida separadamente. A CPU inclui leitura, abertura e fechamento do processo de replay. Os blocos são contadores de saída de getrusage, sem inferência sobre a escrita física no dispositivo.
+
+| Persistência | Série 1 (ms) | Série 2 (ms) | CPU série 2 (ms) | Blocos de saída série 2 |
+|---|---:|---:|---:|---:|
+| blob 1 | 674 | 1.657 | 333 | 70.840 |
+| blob 8 | 1.662 | 1.600 | 334 | 89.352 |
+| files 1 | 525 | 568 | 279 | 33.320 |
+| files 8 | 440 | 395 | 274 | 32.424 |
+
+Agrupar BLOBs não trouxe melhora consistente. Com files 8, as medianas das transações de staging e de confirmação na segunda série foram 7,2 e 7,3 ms. O sync dos arquivos ficou em 112,9 ms e a verificação em 168,0 ms. O modo files 8 reduziu o volume contabilizado de escrita em 54% ante blob 1. A vantagem é experimental e não elimina pausas do disco. Dados locais em `../grade-benchmarks/arte` fora do Git.
+
+Passaram `sh scripts/verify.sh` (60 testes), Clippy adicional com lab-turbo, o roteiro de falhas, a rejeição deliberada de referência JPEG errada e a verificação de todos os hashes. O Cargo ainda avisa que a dependência opcional turbojpeg é usada apenas nos exemplos. Permanecem pendentes CI, revisão humana, mais arquivos, validação de impressão e integração comercial.
