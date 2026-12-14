@@ -1,4 +1,4 @@
-//! Only handles locally generated baseline TurboJPEG 4:4:4 scans.
+//! Only handles locally generated baseline 4:4:4 scans.
 //! Each independent scan starts with zero DC predictors, as after a restart.
 use super::Result;
 use turbojpeg::{Compressor, Image};
@@ -49,16 +49,53 @@ fn split(bytes: &[u8], width: usize, rows: usize, height: usize) -> Result<(Vec<
     Err("missing scan".into())
 }
 
+// Only restart markers may differ from the full encoder before the scan.
+// An unexpected ICC, color transform, density or quantizer must fail closed.
+pub(super) fn check_reference(
+    full: &[u8],
+    segmented: &[u8],
+    width: usize,
+    height: usize,
+) -> Result<()> {
+    let (header, _) = split(full, width, height, height)?;
+    if !segmented.starts_with(&header) {
+        return Err("JPEG reference header mismatch".into());
+    }
+    Ok(())
+}
+
 // Scoped to a single job with fixed geometry, encoder and tables.
 #[derive(Default)]
 pub(super) struct Strips {
+    use_rgb_encoder: bool,
     header: Vec<u8>,
     scans: Vec<Vec<u8>>,
     pub hits: usize,
     pub misses: usize,
 }
 
+// Match the pinned desktop RGB JPEG path (image 0.25.10, default quality 90).
+// The caller has already composited onto white and checked opacity.
+pub(super) fn encode_rgb(frame: Image<&[u8]>) -> Result<Vec<u8>> {
+    let mut rgb = Vec::with_capacity(frame.width * frame.height * 3);
+    for pixel in frame.pixels.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&pixel[..3]);
+    }
+    let image = image::RgbImage::from_raw(frame.width.try_into()?, frame.height.try_into()?, rgb)
+        .ok_or("RGB layout")?;
+    let mut bytes = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut bytes, 90).encode_image(&image)?;
+    Ok(bytes)
+}
+
 impl Strips {
+    pub fn tracedraw() -> Self {
+        Self {
+            use_rgb_encoder: true,
+            ..Self::default()
+        }
+    }
+
     pub fn encode(
         &mut self,
         codec: &mut Compressor,
@@ -100,7 +137,11 @@ impl Strips {
             if image.height != (height - i * ROWS).min(ROWS) {
                 return Err("wrong strip height".into());
             }
-            let bytes = codec.compress_to_vec(image)?;
+            let bytes = if self.use_rgb_encoder {
+                encode_rgb(image)?
+            } else {
+                codec.compress_to_vec(image)?
+            };
             let (header, scan) = split(&bytes, image.width, image.height, height)?;
             if self.header.is_empty() {
                 self.header = header;
@@ -160,6 +201,42 @@ mod tests {
             assert!(jpeg.windows(2).any(|p| p == [255, 215]));
         }
         assert_eq!((cache.hits, cache.misses), (21, 12));
+        Ok(())
+    }
+
+    #[test]
+    fn rgb_matches_tracedraw_encoder_with_restarts() -> Result<()> {
+        let (w, h) = (47, 128 * 9 + 5);
+        let mut pixels = vec![255u8; w * h * 4];
+        for (i, p) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            p[..3].copy_from_slice(&[(i * 79) as u8, (i / 17) as u8, (i * 7) as u8]);
+        }
+        let mut cache = Strips::tracedraw();
+        let mut codec = Compressor::new()?;
+        let image = Image {
+            pixels: &pixels[..],
+            width: w,
+            height: h,
+            pitch: w * 4,
+            format: PixelFormat::RGBA,
+        };
+        let full = encode_rgb(image)?;
+        let jpeg = cache.encode(&mut codec, image, |_, _| true)?;
+        assert_eq!(
+            decompress(&full, PixelFormat::RGB)?.pixels,
+            decompress(&jpeg, PixelFormat::RGB)?.pixels
+        );
+        assert!(jpeg.windows(2).any(|p| p == [255, 215]));
+        check_reference(&full, &jpeg, w, h)?;
+        let mut tagged = full.clone();
+        tagged.splice(20..20, [255, 226, 0, 2]);
+        assert!(check_reference(&tagged, &jpeg, w, h).is_err());
+        let mut changed = jpeg.clone();
+        changed[14] ^= 1;
+        assert!(check_reference(&full, &changed, w, h).is_err());
+        assert!(!jpeg.windows(12).any(|p| p == b"ICC_PROFILE\0"));
+        let repeated = cache.encode(&mut codec, image, |_, _| false)?;
+        assert_eq!(jpeg, repeated);
         Ok(())
     }
 

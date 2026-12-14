@@ -7,6 +7,8 @@ mod jpeg_strips;
 #[cfg(target_os = "linux")]
 #[path = "support/persistence.rs"]
 mod lab;
+#[path = "support/rgb_diff.rs"]
+mod rgb_diff;
 #[path = "support/streaming.rs"]
 mod streaming;
 use grade_connector_ipc::{economy::Economy, sha256_hex};
@@ -77,11 +79,18 @@ fn memory_mark(stage: &str) {
     }
 }
 
-fn render(doc: &Document, area: Rect, dpi: u32, serial: bool) -> Result<tiny_skia::Pixmap> {
+fn render(
+    doc: &Document,
+    area: Rect,
+    dpi: u32,
+    serial: bool,
+    paper: bool,
+) -> Result<tiny_skia::Pixmap> {
     let (width, height) = dimensions(area, dpi)?;
     let zoom = f64::from(dpi) / 25.4;
     memory_mark("before-render");
     let opts = tracedraw_render::RenderOptions {
+        paper,
         width,
         height,
         view: tracedraw_render::ViewTransform {
@@ -202,6 +211,11 @@ fn main() -> Result<()> {
             &PathBuf::from(args.nth(1).ok_or("directory required")?).canonicalize()?,
         );
     }
+    if args.len() == 3 && env::args_os().nth(1).is_some_and(|s| s == "compare-rgb") {
+        let first = PathBuf::from(args.nth(1).ok_or("reference required")?);
+        let second = PathBuf::from(args.next().ok_or("candidate required")?);
+        return rgb_diff::compare(&first, &second);
+    }
     let master = PathBuf::from(args.next().ok_or("CDR required")?);
     let list = fs::read_to_string(args.next().ok_or("CSV required")?)?;
     let dir = PathBuf::from(args.next().ok_or("new directory required")?);
@@ -210,6 +224,33 @@ fn main() -> Result<()> {
         .ok_or("panel name required")?
         .into_string()
         .map_err(|_| "invalid panel")?;
+    let mode = args
+        .next()
+        .ok_or("blob or files required")?
+        .into_string()
+        .map_err(|_| "bad mode")?;
+    let batch: usize = args
+        .next()
+        .ok_or("batch required")?
+        .to_string_lossy()
+        .parse()?;
+    // External references are strict. Sampling is a separate lab experiment.
+    let mut extra = args.next();
+    let no_bpc = extra.as_deref() == Some(std::ffi::OsStr::new("--no-bpc"));
+    if no_bpc {
+        extra = args.next();
+    }
+    // Separate the desktop paper/merge-mode behavior from the JPEG encoder.
+    let proof = extra.as_deref() == Some(std::ffi::OsStr::new("--proof-rgb"));
+    let desktop = proof || extra.as_deref() == Some(std::ffi::OsStr::new("--tracedraw-rgb"));
+    let paper = desktop || extra.as_deref() == Some(std::ffi::OsStr::new("--paper"));
+    if paper {
+        extra = args.next();
+    }
+    if no_bpc && !desktop {
+        return Err("--no-bpc requires a desktop RGB mode".into());
+    }
+    let bpc = desktop && !no_bpc;
     let mut lines = list.lines();
     if lines.next() != Some("Nome;Numero") {
         return Err("expected Nome;Numero".into());
@@ -219,7 +260,28 @@ fn main() -> Result<()> {
     engine::init_engine();
     let (mut doc, mut report) =
         tracedraw_cdr::open_bytes(&bytes, "Fixture").map_err(|e| e.to_string())?;
-    engine::prepare_loaded_document(&mut doc, &mut report.warnings);
+    engine::prepare_with_black_point_compensation(&mut doc, &mut report.warnings, bpc);
+    if paper {
+        let active = tracedraw_core::color::engine::icc();
+        if doc.cmyk_profile.is_some() {
+            let engine = active.as_ref().ok_or("missing CMYK profile")?;
+            if engine.black_point_compensation() != bpc || engine.rgb_profile().is_some() {
+                return Err("unexpected RGB or black point setting".into());
+            }
+            let transform = tracedraw_core::icc::Transform::new(
+                engine.cmyk_profile().ok_or("missing CMYK profile")?,
+                engine.display_profile(),
+                engine.intent(),
+                bpc,
+            )
+            .ok_or("CMYK profile cannot convert to sRGB")?;
+            eprintln!("cmyk_to_srgb_bpc={}", transform.has_bpc());
+        }
+        eprintln!(
+            "paper=true desktop_rgb={desktop} cmyk_icc={} bpc={bpc}",
+            doc.cmyk_profile.is_some()
+        );
+    }
     eprintln!(
         "skipped {} warnings {:?}",
         report.skipped_objects, report.warnings
@@ -252,18 +314,6 @@ fn main() -> Result<()> {
     drop(candidates);
     let name = field(&doc, area, false)?;
     let number = field(&doc, area, true)?;
-    let mode = args
-        .next()
-        .ok_or("blob or files required")?
-        .into_string()
-        .map_err(|_| "bad mode")?;
-    let batch: usize = args
-        .next()
-        .ok_or("batch required")?
-        .to_string_lossy()
-        .parse()?;
-    // External references are strict. Sampling is a separate lab experiment.
-    let mut extra = args.next();
     let stamp = extra.as_deref() == Some(std::ffi::OsStr::new("--dpi"));
     let dpi = if stamp {
         let dpi = args
@@ -286,8 +336,15 @@ fn main() -> Result<()> {
         extra.map(PathBuf::from)
     };
     let cached = sampled || reference.is_some();
+    if proof && (cached || !stamp) {
+        return Err("RGB proof requires --dpi and an uncached render".into());
+    }
     let mut strips = false;
-    let mut cache = jpeg_strips::Strips::default();
+    let mut cache = if desktop {
+        jpeg_strips::Strips::tracedraw()
+    } else {
+        jpeg_strips::Strips::default()
+    };
     let mut serial = false;
     let mut stream = None;
     let mut bases = Vec::new();
@@ -420,6 +477,7 @@ fn main() -> Result<()> {
             };
             let before = *sink.encode_time;
             let bytes = streaming::Frame {
+                paper,
                 area,
                 dpi,
                 limit,
@@ -430,7 +488,7 @@ fn main() -> Result<()> {
             bytes
         } else {
             if let Some(base_doc) = fixed {
-                background = Some(render(&base_doc, area, dpi, serial)?);
+                background = Some(render(&base_doc, area, dpi, serial, paper)?);
                 frame = background.clone();
                 memory_mark("frame-copy");
             }
@@ -466,13 +524,13 @@ fn main() -> Result<()> {
                 }
                 &*out
             } else {
-                full = render(&doc, area, dpi, false)?;
+                full = render(&doc, area, dpi, false, paper)?;
                 &full
             };
             render_time += now.elapsed();
             if sampled && (i == 0 || id.is_multiple_of(100) || i + 1 == rows.len()) {
                 let now = Instant::now();
-                let baseline = render(&doc, area, dpi, false)?;
+                let baseline = render(&doc, area, dpi, false, paper)?;
                 if pm.data() != baseline.data() {
                     return Err(format!("cached pixels diverged at {id}").into());
                 }
@@ -492,6 +550,24 @@ fn main() -> Result<()> {
                 pitch: width * 4,
                 format: turbojpeg::PixelFormat::RGBA,
             };
+            if proof {
+                // Diagnostics are separate from the durable output journal. Use the same
+                // opaque raster to isolate the encoder from compositing and text layout.
+                let samples = dir.join("diagnostics");
+                if id == 1 {
+                    fs::create_dir(&samples)?;
+                    fs::create_dir(samples.join("turbo"))?;
+                    fs::create_dir(samples.join("segmented"))?;
+                }
+                pm.save_png(samples.join(format!("{id:04}.png")))?;
+                let mut turbo = codec.compress_to_vec(image)?;
+                let mut segmented =
+                    jpeg_strips::Strips::tracedraw().encode(&mut codec, image, |_, _| true)?;
+                for (folder, data) in [("turbo", &mut turbo), ("segmented", &mut segmented)] {
+                    set_density(data, dpi as u16)?;
+                    fs::write(samples.join(folder).join(format!("{id:04}.jpg")), data)?;
+                }
+            }
             let bytes = if strips {
                 let zoom = f64::from(dpi) / 25.4;
                 cache.encode(&mut codec, image, |start, end| {
@@ -505,6 +581,8 @@ fn main() -> Result<()> {
                         )
                     })
                 })?
+            } else if desktop {
+                jpeg_strips::encode_rgb(image)?
             } else {
                 codec.compress_to_vec(image)?
             };
@@ -521,6 +599,7 @@ fn main() -> Result<()> {
         if let Some(root) = &reference {
             let expected = fs::read(root.join(format!("{id:04}.jpg")))?;
             let matches = if strips && stream.is_none() && jpeg != expected {
+                jpeg_strips::check_reference(&expected, &jpeg, w as usize, h as usize)?;
                 let rgb = turbojpeg::PixelFormat::RGB;
                 let a = turbojpeg::decompress(&expected, rgb)?;
                 let b = turbojpeg::decompress(&jpeg, rgb)?;

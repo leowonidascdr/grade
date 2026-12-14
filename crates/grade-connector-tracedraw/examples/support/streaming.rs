@@ -20,6 +20,7 @@ pub(super) struct Frame {
     pub area: Rect,
     pub dpi: u32,
     pub limit: usize,
+    pub paper: bool,
     pub damage: Option<Rect>,
 }
 
@@ -67,6 +68,7 @@ impl Frame {
                 if let Some(doc) = fixed {
                     for &(_, _, top, height) in batch {
                         let opts = tracedraw_render::RenderOptions {
+                            paper: self.paper,
                             width: w,
                             height,
                             view: tracedraw_render::ViewTransform {
@@ -182,6 +184,7 @@ mod tests {
             area: Rect::new(0., 0., 13., height_mm),
             dpi: 96,
             limit: 2,
+            paper: false,
             damage: None,
         };
         let (w, h) = dimensions(frame.area, frame.dpi)?;
