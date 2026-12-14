@@ -7,12 +7,20 @@ mod jpeg_strips;
 #[cfg(target_os = "linux")]
 #[path = "support/persistence.rs"]
 mod lab;
+#[path = "support/photo_fixture.rs"]
+mod photo_fixture;
+#[path = "support/plan.rs"]
+mod plan;
 #[path = "support/rgb_diff.rs"]
 mod rgb_diff;
 #[path = "support/streaming.rs"]
 mod streaming;
 use grade_connector_ipc::{economy::Economy, sha256_hex};
-use std::{env, fs, path::PathBuf, time::Instant};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 use tracedraw_core::{Affine, Document, Rect, ShapeKind, document::Shape};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -203,6 +211,21 @@ fn replace(doc: &mut Document, source: &Shape, value: &str, area: Rect) -> Resul
     Ok(())
 }
 
+fn open_master(path: &Path, bytes: &[u8]) -> Result<(Document, usize, Vec<String>)> {
+    let is_tdraw = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("tdraw"));
+    if is_tdraw {
+        let doc = Document::from_tdraw_bytes(bytes).map_err(|e| e.to_string())?;
+        Ok((doc, 0, Vec::new()))
+    } else {
+        let (doc, report) =
+            tracedraw_cdr::open_bytes(bytes, "Fixture").map_err(|e| e.to_string())?;
+        Ok((doc, report.skipped_objects, report.warnings))
+    }
+}
+
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     #[cfg(target_os = "linux")]
@@ -215,6 +238,19 @@ fn main() -> Result<()> {
         let first = PathBuf::from(args.nth(1).ok_or("reference required")?);
         let second = PathBuf::from(args.next().ok_or("candidate required")?);
         return rgb_diff::compare(&first, &second);
+    }
+    if matches!(args.len(), 2 | 3)
+        && env::args_os()
+            .nth(1)
+            .is_some_and(|s| s == "make-photo-fixture")
+    {
+        let out = PathBuf::from(args.nth(1).ok_or("output path required")?);
+        let profile = args
+            .next()
+            .map(|s| s.into_string().map_err(|_| "invalid profile"))
+            .transpose()?
+            .unwrap_or_else(|| "photo".to_string());
+        return photo_fixture::generate(&out, &profile);
     }
     let master = PathBuf::from(args.next().ok_or("CDR required")?);
     let list = fs::read_to_string(args.next().ok_or("CSV required")?)?;
@@ -258,9 +294,8 @@ fn main() -> Result<()> {
     let bytes = fs::read(&master)?;
     let revision = sha256_hex(&bytes);
     engine::init_engine();
-    let (mut doc, mut report) =
-        tracedraw_cdr::open_bytes(&bytes, "Fixture").map_err(|e| e.to_string())?;
-    engine::prepare_with_black_point_compensation(&mut doc, &mut report.warnings, bpc);
+    let (mut doc, skipped_objects, mut warnings) = open_master(&master, &bytes)?;
+    engine::prepare_with_black_point_compensation(&mut doc, &mut warnings, bpc);
     if paper {
         let active = tracedraw_core::color::engine::icc();
         if doc.cmyk_profile.is_some() {
@@ -282,11 +317,8 @@ fn main() -> Result<()> {
             doc.cmyk_profile.is_some()
         );
     }
-    eprintln!(
-        "skipped {} warnings {:?}",
-        report.skipped_objects, report.warnings
-    );
-    if report.skipped_objects != 0 || doc.pages.len() != 1 {
+    eprintln!("skipped {skipped_objects} warnings {warnings:?}");
+    if skipped_objects != 0 || doc.pages.len() != 1 {
         return Err("review import".into());
     }
     let page = doc.pages[0].id;
@@ -327,8 +359,6 @@ fn main() -> Result<()> {
         96
     };
     let (w, h) = dimensions(area, dpi)?;
-    let batch = memory_plan(w, h, batch, available()?)?;
-    eprintln!("{w}x{h} dpi={dpi} batch={batch}");
     let sampled = extra.as_deref() == Some(std::ffi::OsStr::new("--sampled"));
     let reference = if sampled {
         None
@@ -346,19 +376,24 @@ fn main() -> Result<()> {
         jpeg_strips::Strips::default()
     };
     let mut serial = false;
-    let mut stream = None;
+    let mut stream_req: Option<Option<usize>> = None;
     let mut bases = Vec::new();
     while let Some(arg) = args.next() {
-        if arg == "--stream" && reference.is_some() && stream.is_none() && !serial && !strips {
-            let limit = args
+        if arg == "--stream" && reference.is_some() && stream_req.is_none() && !serial && !strips {
+            let raw = args
                 .next()
                 .ok_or("missing concurrency")?
                 .to_string_lossy()
-                .parse::<usize>()?;
-            if !matches!(limit, 1..=4) {
-                return Err("expected concurrency 1..4".into());
+                .into_owned();
+            if raw == "auto" {
+                stream_req = Some(None);
+            } else {
+                let limit = raw.parse::<usize>()?;
+                if !matches!(limit, 1..=4) {
+                    return Err("expected concurrency 1..4 or auto".into());
+                }
+                stream_req = Some(Some(limit));
             }
-            stream = Some(limit);
             strips = true;
             continue;
         }
@@ -366,13 +401,50 @@ fn main() -> Result<()> {
             strips = true;
             continue;
         }
-        if arg == "--serial-bands" && reference.is_some() && !serial && stream.is_none() {
+        if arg == "--serial-bands" && reference.is_some() && !serial && stream_req.is_none() {
             serial = true;
             continue;
         }
         return Err("unexpected argument".into());
     }
     let rows: Vec<_> = lines.collect();
+    let (batch, stream, stream_plan) = if let Some(req) = stream_req {
+        if !(1..=8).contains(&batch) {
+            return Err("invalid batch".into());
+        }
+        let art = plan::inspect_art_memory(&doc, area);
+        let input = plan::ParallelismInput {
+            width: w,
+            height: h,
+            band_step: band_step(h)?,
+            units: rows.len(),
+            cores: std::thread::available_parallelism()?.get(),
+            available_mib: available()?,
+            available_pct: Economy::available_pct(),
+            art,
+        };
+        let chosen = match req {
+            None => plan::select_concurrency(input)?,
+            Some(limit) => plan::validate_concurrency(input, limit)?,
+        };
+        let frame_mib = (4 * u64::from(w) * u64::from(h)).div_ceil(1 << 20);
+        let capped_batch = batch.min((256 / frame_mib).clamp(1, 8) as usize);
+        eprintln!(
+            "stream_plan mode={} concurrency={} est_peak_mib={} base_reserve_mib={} bitmap_mib={} raster_pct={} low_compress={} reason={}",
+            if req.is_none() { "auto" } else { "fixed" },
+            chosen.concurrency,
+            chosen.estimated_peak_mib,
+            chosen.base_reserve_mib,
+            art.bitmap_mib,
+            art.raster_coverage_pct,
+            art.low_compressibility(),
+            chosen.reason
+        );
+        (capped_batch, Some(chosen.concurrency), Some(chosen))
+    } else {
+        (memory_plan(w, h, batch, available()?)?, None, None)
+    };
+    eprintln!("{w}x{h} dpi={dpi} batch={batch}");
     let preview = |d: &Document, file: &str| -> Result<()> {
         tracedraw_render::render_area_image(d, page, all, 16.)
             .ok_or("preview failed")?
@@ -402,7 +474,13 @@ fn main() -> Result<()> {
         if Economy::critical(Economy::available_pct()) {
             return Err("memory pressure".into());
         }
-        memory_plan(w, h, batch, available()?)?;
+        if let Some(chosen) = stream_plan {
+            if available()? < chosen.base_reserve_mib.min(256) {
+                return Err("insufficient memory for streaming".into());
+            }
+        } else {
+            memory_plan(w, h, batch, available()?)?;
+        }
         let (n, v) = line.split_once(';').ok_or("bad row")?;
         if n.is_empty() || v.is_empty() || !v.bytes().all(|c| c.is_ascii_digit()) {
             return Err("invalid player".into());

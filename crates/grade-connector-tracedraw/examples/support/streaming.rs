@@ -5,10 +5,162 @@ use super::{
 };
 use flate2::{Compression, read::DeflateDecoder, write::DeflateEncoder};
 use std::{
-    io::{Read, Write},
+    io::{self, Read, Write},
     time::{Duration, Instant},
 };
 use tiny_skia::Pixmap;
+
+const CHUNK_PIXELS: usize = 16_384;
+
+pub(super) enum BandBase {
+    DeflateRgb(Vec<u8>),
+    RawRgb(Vec<u8>),
+}
+
+struct BoundedWriter {
+    buf: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl BoundedWriter {
+    fn new(limit: usize) -> Self {
+        Self {
+            buf: Vec::new(),
+            limit,
+            exceeded: false,
+        }
+    }
+}
+
+impl Write for BoundedWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.limit {
+            self.exceeded = true;
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "compression budget exceeded",
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl BandBase {
+    pub(super) fn from_opaque_rgba(rgba: &[u8]) -> Result<Self> {
+        if !rgba.len().is_multiple_of(4) {
+            return Err("invalid RGBA band length".into());
+        }
+        let pixels = rgba.len() / 4;
+        let raw_rgb_len = pixels * 3;
+        // Only keep DEFLATE when it reduces RGB storage by at least 12.5%.
+        // Incompressible photographic bands stay raw RGB to bound RAM at 3 B/px
+        // and skip repeated decompression CPU across the batch.
+        let deflate_limit = raw_rgb_len * 7 / 8;
+        let mut encoder =
+            DeflateEncoder::new(BoundedWriter::new(deflate_limit), Compression::fast());
+        let mut scratch = Vec::with_capacity(CHUNK_PIXELS.min(pixels) * 3);
+        let mut exceeded = false;
+
+        for chunk in rgba.chunks(CHUNK_PIXELS * 4) {
+            scratch.clear();
+            for p in chunk.as_chunks::<4>().0 {
+                if p[3] != 255 {
+                    return Err("non-opaque pixels".into());
+                }
+                scratch.extend_from_slice(&p[..3]);
+            }
+            if !exceeded && let Err(err) = encoder.write_all(&scratch) {
+                if encoder.get_ref().exceeded {
+                    exceeded = true;
+                } else {
+                    return Err(err.into());
+                }
+            }
+        }
+
+        if !exceeded {
+            match encoder.finish() {
+                Ok(writer) if !writer.exceeded => return Ok(Self::DeflateRgb(writer.buf)),
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::WriteZero => {}
+                Err(err) => return Err(err.into()),
+            }
+        } else {
+            drop(encoder);
+        }
+
+        let mut raw = Vec::with_capacity(raw_rgb_len);
+        for p in rgba.as_chunks::<4>().0 {
+            raw.extend_from_slice(&p[..3]);
+        }
+        Ok(Self::RawRgb(raw))
+    }
+
+    pub(super) fn restore_rgba(&self, out: &mut [u8]) -> Result<()> {
+        if !out.len().is_multiple_of(4) {
+            return Err("invalid RGBA destination length".into());
+        }
+        match self {
+            Self::RawRgb(rgb) => {
+                if rgb.len() != (out.len() / 4) * 3 {
+                    return Err("band RGB length mismatch".into());
+                }
+                for (src, dst) in rgb
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(out.as_chunks_mut::<4>().0)
+                {
+                    dst[0] = src[0];
+                    dst[1] = src[1];
+                    dst[2] = src[2];
+                    dst[3] = 255;
+                }
+                Ok(())
+            }
+            Self::DeflateRgb(bytes) => {
+                let mut decoder = DeflateDecoder::new(bytes.as_slice());
+                let mut scratch = vec![0u8; CHUNK_PIXELS * 3];
+                for chunk in out.chunks_mut(CHUNK_PIXELS * 4) {
+                    let rgb_len = (chunk.len() / 4) * 3;
+                    decoder.read_exact(&mut scratch[..rgb_len])?;
+                    for (src, dst) in scratch[..rgb_len]
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .zip(chunk.as_chunks_mut::<4>().0)
+                    {
+                        dst[0] = src[0];
+                        dst[1] = src[1];
+                        dst[2] = src[2];
+                        dst[3] = 255;
+                    }
+                }
+                let mut trailing = [0u8; 1];
+                if decoder.read(&mut trailing)? != 0 {
+                    return Err("trailing deflated band bytes".into());
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) fn byte_len(&self) -> usize {
+        match self {
+            Self::DeflateRgb(v) | Self::RawRgb(v) => v.len(),
+        }
+    }
+
+    pub(super) fn is_deflate(&self) -> bool {
+        matches!(self, Self::DeflateRgb(_))
+    }
+}
 
 pub(super) struct Sink<'a> {
     pub cache: &'a mut Strips,
@@ -27,7 +179,7 @@ pub(super) struct Frame {
 impl Frame {
     pub fn encode(
         &self,
-        bases: &mut Vec<Vec<u8>>,
+        bases: &mut Vec<BandBase>,
         fixed: Option<&Document>,
         mut paint: impl FnMut(&mut Pixmap, u32) -> Result<()>,
         sink: &mut Sink<'_>,
@@ -104,12 +256,9 @@ impl Frame {
                                 None,
                             );
                             drop(objects);
-                            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
-                            encoder.write_all(base.data())?;
-                            bases.push(encoder.finish()?);
+                            bases.push(BandBase::from_opaque_rgba(base.data())?);
                         } else {
-                            let bytes = &bases[group * self.limit + j];
-                            DeflateDecoder::new(bytes.as_slice()).read_exact(base.data_mut())?;
+                            bases[group * self.limit + j].restore_rgba(base.data_mut())?;
                         }
                         paint(&mut base, top)?;
                         Some(base)
@@ -156,9 +305,14 @@ impl Frame {
             })?;
         }
         if fixed.is_some() {
+            tracedraw_render::clear_kept_memory();
+            let deflate_bands = bases.iter().filter(|b| b.is_deflate()).count();
+            let raw_bands = bases.len() - deflate_bands;
             eprintln!(
-                "base_bytes={} concurrency={}",
-                bases.iter().map(Vec::len).sum::<usize>(),
+                "base_bytes={} deflate_bands={} raw_bands={} concurrency={}",
+                bases.iter().map(BandBase::byte_len).sum::<usize>(),
+                deflate_bands,
+                raw_bands,
                 self.limit
             );
         }
@@ -242,6 +396,39 @@ mod tests {
         }
         let count = (h as usize).div_ceil(ROWS);
         assert_eq!(sink.cache.hits, count + count.saturating_sub(2));
+        Ok(())
+    }
+
+    #[test]
+    fn band_base_adapts_between_deflate_rgb_and_raw_rgb() -> Result<()> {
+        let pixels = 64 * 64;
+        let flat = vec![255u8; pixels * 4];
+        let flat_base = BandBase::from_opaque_rgba(&flat)?;
+        assert!(flat_base.is_deflate());
+        assert!(flat_base.byte_len() < pixels * 3 / 20);
+        let mut restored = vec![0u8; flat.len()];
+        flat_base.restore_rgba(&mut restored)?;
+        assert_eq!(restored, flat);
+
+        let mut noisy = vec![255u8; pixels * 4];
+        let mut state = 0x1234_5678_9abc_def0u64;
+        for px in noisy.as_chunks_mut::<4>().0 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            px[0] = (state >> 56) as u8;
+            px[1] = (state >> 48) as u8;
+            px[2] = (state >> 40) as u8;
+            px[3] = 255;
+        }
+        let noisy_base = BandBase::from_opaque_rgba(&noisy)?;
+        assert!(!noisy_base.is_deflate());
+        assert_eq!(noisy_base.byte_len(), pixels * 3);
+        let mut restored_noisy = vec![0u8; noisy.len()];
+        noisy_base.restore_rgba(&mut restored_noisy)?;
+        assert_eq!(restored_noisy, noisy);
+
+        let mut non_opaque = vec![255u8; 16];
+        non_opaque[7] = 254;
+        assert!(BandBase::from_opaque_rgba(&non_opaque).is_err());
         Ok(())
     }
 }
