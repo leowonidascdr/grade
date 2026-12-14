@@ -2,7 +2,7 @@
 //! Each independent scan starts with zero DC predictors, as after a restart.
 use super::Result;
 use turbojpeg::{Compressor, Image};
-const ROWS: usize = 128;
+pub(super) const ROWS: usize = 128;
 
 fn interval(width: usize) -> Result<u16> {
     Ok((width.div_ceil(8) * (ROWS / 8)).try_into()?)
@@ -68,36 +68,61 @@ impl Strips {
         let mut output = Vec::new();
         for (i, start) in (0..image.height).step_by(ROWS).enumerate() {
             let end = (start + ROWS).min(image.height);
-            if i == self.scans.len() || dirty(start, end) {
-                let bytes = codec.compress_to_vec(Image {
-                    pixels: &image.pixels[start * image.pitch..end * image.pitch],
-                    height: end - start,
-                    ..image
-                })?;
-                let (header, scan) = split(&bytes, image.width, end - start, image.height)?;
-                if self.header.is_empty() {
-                    self.header = header;
-                } else if self.header != header {
-                    return Err("incompatible JPEG tables".into());
-                }
-                if i == self.scans.len() {
-                    self.scans.push(Vec::new());
-                }
-                self.scans[i].clear();
-                self.scans[i].extend_from_slice(scan);
-                self.misses += 1;
-            } else {
-                self.hits += 1;
-            }
-            if i == 0 {
-                output.extend_from_slice(&self.header);
-            } else {
-                output.extend([255, 0xd0 + ((i - 1) % 8) as u8]);
-            }
-            output.extend_from_slice(&self.scans[i]);
+            let strip = Image {
+                pixels: &image.pixels[start * image.pitch..end * image.pitch],
+                height: end - start,
+                ..image
+            };
+            self.append(
+                codec,
+                image.height,
+                i,
+                (i == self.scans.len() || dirty(start, end)).then_some(strip),
+                &mut output,
+            )?;
         }
         output.extend([255, 217]);
         Ok(output)
+    }
+
+    pub(super) fn append(
+        &mut self,
+        codec: &mut Compressor,
+        height: usize,
+        i: usize,
+        strip: Option<Image<&[u8]>>,
+        output: &mut Vec<u8>,
+    ) -> Result<()> {
+        if i > self.scans.len() || (i == self.scans.len() && strip.is_none()) {
+            return Err("missing JPEG strip".into());
+        }
+        if let Some(image) = strip {
+            if image.height != (height - i * ROWS).min(ROWS) {
+                return Err("wrong strip height".into());
+            }
+            let bytes = codec.compress_to_vec(image)?;
+            let (header, scan) = split(&bytes, image.width, image.height, height)?;
+            if self.header.is_empty() {
+                self.header = header;
+            } else if self.header != header {
+                return Err("incompatible JPEG tables".into());
+            }
+            if i == self.scans.len() {
+                self.scans.push(Vec::new());
+            }
+            self.scans[i].clear();
+            self.scans[i].extend_from_slice(scan);
+            self.misses += 1;
+        } else {
+            self.hits += 1;
+        }
+        if i == 0 {
+            output.extend_from_slice(&self.header);
+        } else {
+            output.extend([255, 0xd0 + ((i - 1) % 8) as u8]);
+        }
+        output.extend_from_slice(&self.scans[i]);
+        Ok(())
     }
 }
 #[cfg(test)]

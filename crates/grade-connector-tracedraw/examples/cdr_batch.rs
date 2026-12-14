@@ -7,6 +7,8 @@ mod jpeg_strips;
 #[cfg(target_os = "linux")]
 #[path = "support/persistence.rs"]
 mod lab;
+#[path = "support/streaming.rs"]
+mod streaming;
 use grade_connector_ipc::{economy::Economy, sha256_hex};
 use std::{env, fs, path::PathBuf, time::Instant};
 use tracedraw_core::{Affine, Document, Rect, ShapeKind, document::Shape};
@@ -287,12 +289,27 @@ fn main() -> Result<()> {
     let mut strips = false;
     let mut cache = jpeg_strips::Strips::default();
     let mut serial = false;
-    for arg in args {
+    let mut stream = None;
+    let mut bases = Vec::new();
+    while let Some(arg) = args.next() {
+        if arg == "--stream" && reference.is_some() && stream.is_none() && !serial && !strips {
+            let limit = args
+                .next()
+                .ok_or("missing concurrency")?
+                .to_string_lossy()
+                .parse::<usize>()?;
+            if !matches!(limit, 1..=4) {
+                return Err("expected concurrency 1..4".into());
+            }
+            stream = Some(limit);
+            strips = true;
+            continue;
+        }
         if arg == "--strips" && cached && !strips {
             strips = true;
             continue;
         }
-        if arg == "--serial-bands" && reference.is_some() && !serial {
+        if arg == "--serial-bands" && reference.is_some() && !serial && stream.is_none() {
             serial = true;
             continue;
         }
@@ -352,130 +369,158 @@ fn main() -> Result<()> {
             preview(&doc, "after.png")?
         }
         let now = Instant::now();
-        if cached && background.is_none() {
-            let is_text = |s: &Shape| s.id == name.id || s.id == number.id;
-            let mut fixed = doc.clone();
-            for layer in &mut fixed.pages[0].layers {
-                layer.shapes.retain(|s| !is_text(s));
-            }
-            background = Some(render(&fixed, area, dpi, serial)?);
-            frame = background.clone();
-            memory_mark("frame-copy");
-        }
-        let full;
-        let pm = if let Some(base) = &background {
-            let out = frame.as_mut().ok_or("missing cached frame")?;
-            let zoom = f64::from(dpi) / 25.4;
-            // Match the pinned renderer's 16-row alignment and margins for
-            // unblurred parallel bands. Different origins affect edge rounding.
-            let (w, h) = (base.width(), base.height());
-            let step = band_step(h)?;
-            let stride = w as usize * 4;
-            for y in (0..h).step_by(step as usize) {
-                let end = (y + step).min(h);
-                if i > 0
-                    && !damage
-                        .is_some_and(|r| dirty(r, f64::from(h) + area.y0 * zoom, zoom, y, end))
-                {
-                    continue;
-                }
-                repainted += 1;
-                let top = y.saturating_sub(16);
-                let bottom = (end + 16).min(h);
-                let mut strip = base
-                    .clone_rect(
-                        tiny_skia::IntRect::from_xywh(0, top as i32, w, bottom - top)
-                            .ok_or("band")?,
-                    )
-                    .ok_or("invalid strip")?;
-                let view = tracedraw_render::ViewTransform {
-                    zoom,
-                    origin_x: -area.x0 * zoom,
-                    origin_y: f64::from(base.height()) + area.y0 * zoom - f64::from(top),
-                    stretch_y: 1.,
+        let zoom = f64::from(dpi) / 25.4;
+        let mut paint_text = |strip: &mut tiny_skia::Pixmap, top: u32| -> Result<()> {
+            repainted += 1;
+            let view = tracedraw_render::ViewTransform {
+                zoom,
+                origin_x: -area.x0 * zoom,
+                origin_y: f64::from(h) + area.y0 * zoom - f64::from(top),
+                stretch_y: 1.,
+            };
+            for shape in doc.pages[0]
+                .layers
+                .iter()
+                .flat_map(|l| &l.shapes)
+                .filter(|s| s.id == name.id || s.id == number.id)
+            {
+                let tracedraw_core::Fill::Solid(color) = shape.fill else {
+                    return Err("solid text required".into());
                 };
-                for shape in doc.pages[0]
-                    .layers
-                    .iter()
-                    .flat_map(|l| &l.shapes)
-                    .filter(|s| s.id == name.id || s.id == number.id)
-                {
-                    let tracedraw_core::Fill::Solid(color) = shape.fill else {
-                        return Err("solid text required".into());
-                    };
-                    if shape.stroke.is_some() || !shape.effects.is_empty() || shape.opacity != 1.0 {
-                        return Err("unsupported text effects".into());
-                    }
-                    let path = tracedraw_render::to_sk_path_in(view.affine(), &shape.page_path())
-                        .ok_or("text outline missing")?;
-                    let mut paint = tiny_skia::Paint::default();
-                    paint.set_color(tracedraw_render::sk_color(color));
-                    strip.fill_path(
-                        &path,
-                        &paint,
-                        tiny_skia::FillRule::Winding,
-                        tiny_skia::Transform::identity(),
-                        None,
-                    );
+                if shape.stroke.is_some() || !shape.effects.is_empty() || shape.opacity != 1.0 {
+                    return Err("unsupported text effects".into());
                 }
-                out.data_mut()[y as usize * stride..end as usize * stride].copy_from_slice(
-                    &strip.data()[(y - top) as usize * stride..(end - top) as usize * stride],
+                let path = tracedraw_render::to_sk_path_in(view.affine(), &shape.page_path())
+                    .ok_or("text outline missing")?;
+                let mut paint = tiny_skia::Paint::default();
+                paint.set_color(tracedraw_render::sk_color(color));
+                strip.fill_path(
+                    &path,
+                    &paint,
+                    tiny_skia::FillRule::Winding,
+                    tiny_skia::Transform::identity(),
+                    None,
                 );
             }
-            &*out
-        } else {
-            full = render(&doc, area, dpi, false)?;
-            &full
+            Ok(())
         };
-        render_time += now.elapsed();
-        if sampled && (i == 0 || id.is_multiple_of(100) || i + 1 == rows.len()) {
-            let now = Instant::now();
-            let baseline = render(&doc, area, dpi, false)?;
-            if pm.data() != baseline.data() {
-                return Err(format!("cached pixels diverged at {id}").into());
+        let mut fixed = (cached && i == 0).then(|| doc.clone());
+        if let Some(base) = fixed.as_mut() {
+            for layer in &mut base.pages[0].layers {
+                layer
+                    .shapes
+                    .retain(|s| s.id != name.id && s.id != number.id);
             }
-            checks += 1;
-            check_time += now.elapsed();
         }
-        let now = Instant::now();
-        let (width, height) = (pm.width() as usize, pm.height() as usize);
-        let pixels = pm.data();
-        if pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
-            return Err("non-opaque pixels".into());
-        }
-        let image = turbojpeg::Image {
-            pixels,
-            width,
-            height,
-            pitch: width * 4,
-            format: turbojpeg::PixelFormat::RGBA,
-        };
-        let mut jpeg = if strips {
-            let zoom = f64::from(dpi) / 25.4;
-            cache.encode(&mut codec, image, |start, end| {
-                damage.is_some_and(|r| {
-                    dirty(
-                        r,
-                        f64::from(h) + area.y0 * zoom,
-                        zoom,
-                        start as u32,
-                        end as u32,
-                    )
-                })
-            })?
+        let mut jpeg = if let Some(limit) = stream {
+            let mut sink = streaming::Sink {
+                cache: &mut cache,
+                codec: &mut codec,
+                encode_time: &mut encode_time,
+            };
+            let before = *sink.encode_time;
+            let bytes = streaming::Frame {
+                area,
+                dpi,
+                limit,
+                damage,
+            }
+            .encode(&mut bases, fixed.as_ref(), paint_text, &mut sink)?;
+            render_time += now.elapsed().saturating_sub(encode_time - before);
+            bytes
         } else {
-            codec.compress_to_vec(image)?
+            if let Some(base_doc) = fixed {
+                background = Some(render(&base_doc, area, dpi, serial)?);
+                frame = background.clone();
+                memory_mark("frame-copy");
+            }
+            let full;
+            let pm = if let Some(base) = &background {
+                let out = frame.as_mut().ok_or("missing cached frame")?;
+                let zoom = f64::from(dpi) / 25.4;
+                // Match the pinned renderer's 16-row alignment and margins for
+                // unblurred parallel bands. Different origins affect edge rounding.
+                let (w, h) = (base.width(), base.height());
+                let step = band_step(h)?;
+                let stride = w as usize * 4;
+                for y in (0..h).step_by(step as usize) {
+                    let end = (y + step).min(h);
+                    if i > 0
+                        && !damage
+                            .is_some_and(|r| dirty(r, f64::from(h) + area.y0 * zoom, zoom, y, end))
+                    {
+                        continue;
+                    }
+                    let top = y.saturating_sub(16);
+                    let bottom = (end + 16).min(h);
+                    let mut strip = base
+                        .clone_rect(
+                            tiny_skia::IntRect::from_xywh(0, top as i32, w, bottom - top)
+                                .ok_or("band")?,
+                        )
+                        .ok_or("invalid strip")?;
+                    paint_text(&mut strip, top)?;
+                    out.data_mut()[y as usize * stride..end as usize * stride].copy_from_slice(
+                        &strip.data()[(y - top) as usize * stride..(end - top) as usize * stride],
+                    );
+                }
+                &*out
+            } else {
+                full = render(&doc, area, dpi, false)?;
+                &full
+            };
+            render_time += now.elapsed();
+            if sampled && (i == 0 || id.is_multiple_of(100) || i + 1 == rows.len()) {
+                let now = Instant::now();
+                let baseline = render(&doc, area, dpi, false)?;
+                if pm.data() != baseline.data() {
+                    return Err(format!("cached pixels diverged at {id}").into());
+                }
+                checks += 1;
+                check_time += now.elapsed();
+            }
+            let now = Instant::now();
+            let (width, height) = (pm.width() as usize, pm.height() as usize);
+            let pixels = pm.data();
+            if pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
+                return Err("non-opaque pixels".into());
+            }
+            let image = turbojpeg::Image {
+                pixels,
+                width,
+                height,
+                pitch: width * 4,
+                format: turbojpeg::PixelFormat::RGBA,
+            };
+            let bytes = if strips {
+                let zoom = f64::from(dpi) / 25.4;
+                cache.encode(&mut codec, image, |start, end| {
+                    damage.is_some_and(|r| {
+                        dirty(
+                            r,
+                            f64::from(h) + area.y0 * zoom,
+                            zoom,
+                            start as u32,
+                            end as u32,
+                        )
+                    })
+                })?
+            } else {
+                codec.compress_to_vec(image)?
+            };
+            encode_time += now.elapsed();
+            bytes
         };
         if stamp {
             set_density(&mut jpeg, dpi as u16)?;
         }
-        encode_time += now.elapsed();
+
         if id == 1 {
             memory_mark("first-encode");
         }
         if let Some(root) = &reference {
             let expected = fs::read(root.join(format!("{id:04}.jpg")))?;
-            let matches = if strips {
+            let matches = if strips && stream.is_none() && jpeg != expected {
                 let rgb = turbojpeg::PixelFormat::RGB;
                 let a = turbojpeg::decompress(&expected, rgb)?;
                 let b = turbojpeg::decompress(&jpeg, rgb)?;
