@@ -397,3 +397,62 @@ Primeira passagem com amostragem de RSS. Planejar a ordem levou 1,34 ms. Todos o
 A segunda passagem confirmou os hashes nativos. Houve 650 amostras válidas de PSS com filho. O pico de RSS da primeira passagem com cjpeg não se repetiu e sua causa permanece incerta. O agrupamento reduziu o trabalho de CPU em 10,6% e 9,5%, com tempos de parede em sentidos opostos. Com cjpeg a economia de CPU sobre o original foi de 38,9% e 38,7%. Repetir com ordem alternada e arquivos reais antes de estimar capacidade. Os relatórios locais estão em `../grade-benchmarks/{roster-run,roster-pss}/report.json` e `../grade-benchmarks/codec/RESULTADOS.md`.
 
 Após a atualização, `sh scripts/verify.sh` passou com 60 testes, formatação, check, Clippy e cargo-deny, mantendo avisos de versões duplicadas. Os dois testes explícitos do exemplo roster_batch e o script de recuperação passaram. Revisão humana e CI remota pendentes.
+
+## ENG-004 — TurboJPEG no processo de laboratório
+
+Em 14 de dezembro de 2026, foi adicionada a opção `lab-turbo` para o exemplo `roster_batch`. A integração usa a API Rust segura de turbojpeg 1.6.0 e turbojpeg-sys 1.2.0 com libjpeg-turbo 3.1.0 compilada pelo CMake com SIMD. Há um compressor por lote. No Linux x86-64, a compilação opcional requer compilador C, Make, CMake e NASM. O comparativo requer Pillow e cjpeg 2.1.5 no PATH ou CJPEG absoluto. Os pacotes auxiliares deste ensaio foram extraídos localmente após verificação de SHA-256. A configuração padrão dispensa a nova biblioteca. Revisar a distribuição do código C e respectivas licenças antes de qualquer adoção em produção.
+
+### Reprodução
+
+```sh
+cargo build --locked --release --example roster_batch --features lab-turbo
+export CJPEG="$(command -v cjpeg)"
+cargo test --locked --release --example roster_batch --features lab-turbo -- --include-ignored
+python3 -B scripts/test_roster_compare.py
+python3 scripts/roster_compare.py ../grade-benchmarks/tj3-a --direct
+python3 scripts/roster_compare.py ../grade-benchmarks/tj3-b --direct --reverse
+```
+
+Usar diretórios novos. O teste opcional alterna 96, 300 e 96 DPI em um modelo com 245 elementos de padrão. Compara os pixels RGB com o CLI usando DCT inteira. O teste Python aceita diferenças no cabeçalho de densidade e rejeita alteração de pixels, dimensões, subamostragem, quantização e truncamento. Isso verifica a imagem decodificada. A interpretação de perfis de cor, densidade de impressão e EXIF em arquivos reais ainda requer homologação.
+
+O modo direct inicialmente era recusado pelo executável e o teste Python falhou antes da implementação de compare_jpeg. O primeiro protótipo, com turbojpeg 0.5.4 e a API 2.1.5, falhou na comparação do primeiro jogador. A transformação rápida padrão da API antiga difere da configuração inteira do CLI. Observamos diferenças máximas RGB de 16, 11 e 17 nesse arquivo. A versão 3.1.0 usa a transformação precisa por padrão na API tj3. Os resultados do protótipo descartado ficam fora da tabela.
+
+### Duas rodadas com amostragem de memória
+
+Cada coluna mostra a rodada na ordem da tabela e a rodada inversa. Em cada modo foram gravados 500 JPEGs a 96 DPI, qualidade 90 e 4:4:4. O tempo de CPU inclui subprocessos aguardados. O PSS soma amostras sequenciais dos processos e não captura necessariamente picos breves.
+
+| Modo | Tempo (s) | CPU (s) | Pico PSS (MiB) | Codificação (s) | Persistência (s) |
+|---|---:|---:|---:|---:|---:|
+| Original Rust | 26,96 / 25,64 | 23,50 / 23,40 | 47,99 / 47,92 | 12,72 / 12,50 | 7,54 / 6,38 |
+| Agrupado Rust | 25,09 / 23,25 | 21,02 / 20,81 | 47,62 / 46,94 | 11,41 / 11,09 | 7,90 / 6,30 |
+| Agrupado cjpeg | 16,04 / 16,81 | 13,87 / 13,85 | 46,11 / 46,21 | 3,73 / 3,74 | 6,63 / 7,47 |
+| Agrupado direto | 15,41 / 14,20 | 11,90 / 11,98 | 46,48 / 48,08 | 2,05 / 2,10 | 7,44 / 6,14 |
+
+As duas rodadas confirmaram 500 hashes iguais entre os modos Rust e 500 entre cjpeg e direto por rodada. A referência para o modo direto é o cjpeg. O JPEG do Rust permanece diferente. O PSS do modo direto foi ligeiramente superior ao do CLI. A comparação inclui versões distintas de libjpeg-turbo e o custo de transportar o RGB e abrir 444 processos no modo CLI.
+
+No modo direto, as demais etapas levaram 2,65 / 2,71 s para renderizar, 1,07 / 1,05 s para converter RGBA em RGB, 2,07 / 2,05 s para decodificar e conferir dimensões, 27 / 26 ms para editar texto e 19 / 20 ms para alterar escala. O desenho das letras está na renderização. A persistência inclui hash, SQLite, criação, releitura e sincronização. Os cronômetros de etapa medem tempo decorrido e não incluem inicialização, limpeza e amostragem de pressão de memória.
+
+### Controle sem monitor de memória
+
+O monitor disputa processamento com a aplicação. A CPU do monitor Python não entra na soma do processo medido. Para reduzir esse viés, o modo `--no-monitor` aguarda o término sem consultar /proc e registra valores de memória nulos. As rodadas extras alternam a ordem do par. Ordem, temperatura e variação do armazenamento ainda podem afetar os tempos. Os dados não isolam o efeito causal do monitor.
+
+Neste computador, para reproduzir com os auxiliares locais, executar a partir da raiz do Grade antes da compilação e dos ensaios, em um shell dedicado.
+
+```sh
+export PATH="$PWD/../grade-benchmarks/tj-build/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$PWD/../grade-benchmarks/tj-build/usr/lib/x86_64-linux-gnu"
+export CJPEG="$PWD/../grade-benchmarks/tj/usr/bin/cjpeg"
+python3 scripts/roster_compare.py ../grade-benchmarks/tj3-c --pair --no-monitor
+python3 scripts/roster_compare.py ../grade-benchmarks/tj3-d --pair --no-monitor --reverse
+python3 scripts/roster_compare.py ../grade-benchmarks/tj3-e --pair --no-monitor
+```
+
+| Rodada sem monitor | Tempo cjpeg / direto (s) | CPU cjpeg / direto (s) | Codificação cjpeg / direto (s) | Persistência cjpeg / direto (s) |
+|---|---:|---:|---:|---:|
+| C | 21,14 / 14,98 | 14,83 / 12,12 | 4,16 / 2,19 | 10,45 / 6,44 |
+| D | 13,55 / 14,75 | 13,18 / 11,29 | 3,12 / 1,90 | 5,16 / 7,57 |
+| E | 15,96 / 13,80 | 13,29 / 11,49 | 3,14 / 1,93 | 7,53 / 6,47 |
+
+A razão das medianas sem monitor indica redução de 7,5% no tempo, 13,6% na CPU e 38,5% na etapa de codificação. O tempo de sistema mediano passou de 1,73 para 0,82 s. Entre as cinco comparações, a CPU caiu em todas, o tempo total caiu em quatro e todos os 2.500 pares de arquivos por ID tiveram SHA-256 idêntico. São repetições da mesma planilha sintética. A variação da persistência superou o ganho da codificação na rodada D. Medir a gravação por subetapa antes de mudar a política de durabilidade.
+
+Passaram `sh scripts/verify.sh` (60 testes), os três testes do exemplo com a opção ligada, os dois testes Python, Clippy com lab-turbo e `cargo deny --all-features check` com avisos de versões duplicadas. O primeiro Clippy opcional não encontrou CMake. A repetição com PATH local passou. Relatórios locais em `../grade-benchmarks/tj3-{a,b,c,d,e}/report.json`. Pendentes revisão humana, CI remota e amostras reais.
