@@ -610,3 +610,72 @@ cargo test --offline --release --locked --features lab-turbo --example cdr_batch
 Os dois lotes convencionais de 500 reproduziram todos os bytes da referência. Pelo Pillow 10.2.0, os 503 JPEGs com faixas comprimidas reproduziram todos os pixels RGB, dimensões, densidade, amostragem 4:4:4 e quantização das respectivas referências. O comparador rejeitou uma troca deliberada. Os 500 JPEGs ocuparam 255.808.361 bytes convencionais e 255.794.458 bytes com faixas. O SHA-256 do CDR original conferiu com a cópia.
 
 Passaram 60 testes do workspace, seis do exemplo, Clippy, cargo deny e os roteiros de falhas com interrupção, colisão, escrita parcial e falha do produtor. Persistem avisos de versões duplicadas e de turbojpeg usado somente em exemplos. Pendentes CI, revisão humana e ensaios em outros moldes. Para reverter os modos experimentais, usar files sem as duas opções.
+
+## ENG-004 — Renderização contínua e paralelismo limitado
+
+Ensaio de 14 de dezembro de 2026 no mesmo Linux com quatro CPUs disponíveis. O modo experimental `--stream N` do exemplo cdr_batch requer referência JPEG previamente segmentada e validada. N limita a concorrência da renderização da base de 1 a 4, sem mudar a geometria das faixas do TraceDraw. Cada grupo produz as faixas na ordem do documento. O exemplo compõe sobre branco e guarda a base sem texto por faixa com DEFLATE rápido, via flate2 já presente. As margens e origens são preservadas ao aplicar os textos.
+
+Um buffer RGBA de até 128 linhas reúne as partes que cruzam uma emenda antes da codificação JPEG. Nas próximas unidades, só as faixas de base necessárias para reconstruir os segmentos JPEG alterados são descomprimidas. O gravador recebe o JPEG completo e mantém os mesmos checkpoints. O processo dispensa os dois rasters integrais persistentes. Ainda há superfícies temporárias no renderizador e um cache cujo tamanho depende do conteúdo. A base comprimida desse molde ocupou 3.194.671 bytes a 300 DPI e 430.214 bytes a 96 DPI, somando comprimentos dos blocos sem contar capacidade ociosa.
+
+### Método
+
+Todos os modos usam pipeline, qualidade 90 e 4:4:4 com reinícios a cada 128 linhas. Cada processo foi medido isoladamente com /usr/bin/time -v, incluindo leitura da arte, duas prévias, verificação por arquivo e persistência. CPU soma usuário e sistema. O RSS após o primeiro JPEG é uma amostra anterior à comparação com o arquivo de referência. Os picos incluem todas as etapas. Os arquivos ficam em `../grade-benchmarks/stream`. O modo convencional com --strips evita decodificação quando os bytes coincidem. O novo modo exige igualdade binária em cada unidade. O verificador externo também compara com os JPEGs sem segmentação.
+
+### Lote de 500 pares únicos a 96 DPI
+
+| Modo | Total | CPU | Pico RSS | RSS após primeiro JPEG |
+|---|---:|---:|---:|---:|
+| Nativo com --strips | 20,98 s | 24,35 s | 314,9 MiB | 191,9 MiB |
+| --stream 2 | 20,14 s | 20,71 s | 220,1 MiB | 120,7 MiB |
+
+Uma rodada por modo com grupos de oito. As onze amostras internas do novo modo registraram 123.560 KiB desde a primeira até a última unidade. Não há evidência de crescimento nesse intervalo. O ensaio anterior de 27,11 s incluía seis renderizações completas de controle. Aqui a verificação de cada ID usa arquivos já produzidos e validados, sem essas renderizações extras.
+
+### Lote de três unidades a 300 DPI
+
+| Configuração | Total | CPU | Pico RSS | RSS após primeiro JPEG |
+|---|---:|---:|---:|---:|
+| Nativo com --strips | 14,92 s | 46,83 s | 2.545,6 MiB | 731,0 MiB |
+| --serial-bands com --strips | 27,76 s | 28,60 s | 855,9 MiB | 646,0 MiB |
+| --stream 1 | 27,57 s | 28,42 s | 711,3 MiB | 136,5 MiB |
+| --stream 2 | 15,87 s | 29,93 s | 1.242,8 MiB | 164,5 MiB |
+| --stream 4 | 13,57 s | 44,65 s | 2.284,4 MiB | 218,7 MiB |
+
+Medianas por coluna de três processos para nativo (15,63 / 14,92 / 14,82 s) e duas faixas (15,87 / 15,45 / 15,91 s). Os demais modos foram medidos uma vez. O primeiro nativo teve 1,38 s de persistência contra 0,22 e 0,18 s nas repetições, com parte do tempo sobreposta à geração. Usar duas faixas reduziu o pico em 51,2% e a CPU acumulada em 36,1% com 6,4% a mais no tempo mediano. Quatro faixas deram o menor tempo observado. Uma faixa deu o menor pico. A base representa a maior parte do tempo desse lote muito curto.
+
+O modo requer referências validadas e mantém a reserva de RAM conservadora. O exemplo continua limitado ao molde com dois textos sólidos sem efeitos, sem lentes ou desfoque que exijam margens maiores. Validar com outras artes, inclusive fundos fotográficos pouco compressíveis, mais repetições e lotes grandes a 300 DPI antes de calibrar a escolha automática. A quantidade de faixas nativas varia com o paralelismo disponível. Os resultados não determinam uma exigência mínima de RAM da máquina.
+
+### Reprodução
+
+Usar o mesmo CDR, CSV3, CSV500 e as referências da seção anterior. A pasta STREAM deve estar vazia. No ensaio anterior os diretórios slimjpg e strips ficam em PIPE e ref300 e lote ficam em SERIE.
+
+```sh
+cargo build --offline --locked --release --example cdr_batch --features lab-turbo
+exe=target/release/examples/cdr_batch
+measure_stream() {
+    tag=$1
+    dpi=$2
+    csv=$3
+    ref=$4
+    shift 4
+    /usr/bin/time -v "$exe" "$CDR" "$csv" "$STREAM/$tag" auto pipeline 8 --dpi "$dpi" "$ref" "$@" >"$STREAM/$tag.json" 2>"$STREAM/$tag.log" || return 1
+    "$exe" recover "$STREAM/$tag"
+}
+measure_stream native 300 "$CSV3" "$PIPE/slimjpg" --strips
+measure_stream serial 300 "$CSV3" "$PIPE/slimjpg" --strips --serial-bands
+for n in 2 1 4; do measure_stream "stream$n" 300 "$CSV3" "$PIPE/slimjpg" --stream "$n"; done
+measure_stream lote2 96 "$CSV500" "$PIPE/strips" --stream 2
+measure_stream loteNative 96 "$CSV500" "$PIPE/strips" --strips
+measure_stream 2b 300 "$CSV3" "$PIPE/slimjpg" --stream 2
+measure_stream nb 300 "$CSV3" "$PIPE/slimjpg" --strips
+measure_stream nc 300 "$CSV3" "$PIPE/slimjpg" --strips
+measure_stream 2c 300 "$CSV3" "$PIPE/slimjpg" --stream 2
+python3 scripts/check_jpeg_strips.py "$SERIE/ref300" "$STREAM/2c"
+python3 scripts/check_jpeg_strips.py "$SERIE/lote" "$STREAM/lote2"
+sh scripts/verify.sh
+cargo clippy --offline --locked -p grade-connector-tracedraw --all-targets --features lab-turbo -- -D warnings
+cargo test --offline --release --locked --features lab-turbo --example cdr_batch
+```
+
+Os 11 diretórios passaram em recover. Os 1.027 JPEGs produzidos nas repetições coincidiram byte a byte com suas respectivas referências segmentadas. O Pillow conferiu ainda todos os pixels RGB, dimensões, densidade, amostragem 4:4:4 e quantização das 503 imagens do modo de duas faixas contra os lotes sem segmentação. O SHA-256 do CDR original e da cópia coincidiu.
+
+A primeira chamada com --stream foi rejeitada pelo binário anterior. O teste sintético cobre três alturas, atualização na borda das linhas 127 e 128, última faixa parcial e unidade repetida. Na menor altura foi necessário posicionar a mudança dentro da imagem para que o teste exercitasse uma alteração real. Passaram 60 testes do workspace, sete do exemplo, Clippy e cargo deny. Persistem os avisos sobre dependências duplicadas e turbojpeg restrito aos exemplos. Pendentes CI e revisão humana. Para voltar ao caminho anterior, substituir --stream N por --strips no laboratório.
