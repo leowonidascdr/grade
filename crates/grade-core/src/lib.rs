@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod project;
+pub mod sizing;
 
 use std::num::{NonZeroU64, ParseIntError};
 

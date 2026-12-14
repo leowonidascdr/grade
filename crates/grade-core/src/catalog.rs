@@ -1,6 +1,13 @@
+use std::collections::HashMap;
+
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 use crate::project::Project;
+pub use crate::sizing::SizeGroup;
+use crate::sizing::{
+    DemandEntry, DemandLine, DemandReviewReason, DemandStatus, GraduationDimension,
+    GraduationSizeSummary, SizeGroupDeletionConfirmation, SizeGroupId, SizeGroupPreset,
+};
 
 /// Maximum allowed byte size for custom catalog item images (CAT-05: 400 KB).
 pub const MAX_REPRESENTATION_IMAGE_BYTES: usize = 400 * 1024;
@@ -118,26 +125,6 @@ impl ItemRepresentation {
     }
 }
 
-/// A named group of garment sizes attached to a catalog garment (CAT-04).
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct SizeGroup {
-    pub name: String,
-    pub sizes: Vec<String>,
-}
-
-impl SizeGroup {
-    /// Returns the default size group assigned to every newly created garment (CAT-04).
-    pub fn default_standard() -> Self {
-        Self {
-            name: "Padrão".into(),
-            sizes: ["PP", "P", "M", "G", "GG"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CatalogError {
     EmptyName,
@@ -145,6 +132,7 @@ pub enum CatalogError {
     UnknownSection,
     UnknownParentSection,
     UnknownGarment,
+    UnknownSizeGroup,
     GarmentRequiresParentSection,
     CannotMoveIntoSelf,
     CannotMoveIntoDescendant,
@@ -160,7 +148,7 @@ impl From<RepresentationError> for CatalogError {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Garment {
     pub id: GarmentId,
     pub name: String,
@@ -179,7 +167,7 @@ impl Garment {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CatalogSection {
     pub id: SectionId,
     pub name: String,
@@ -201,6 +189,16 @@ impl CatalogSection {
 
     fn contains_section(&self, id: &SectionId) -> bool {
         &self.id == id || self.sections.iter().any(|s| s.contains_section(id))
+    }
+
+    fn contains_size_group(&self, id: &SizeGroupId) -> bool {
+        self.garments
+            .iter()
+            .any(|g| g.size_groups.iter().any(|grp| &grp.id == id))
+            || self
+                .sections
+                .iter()
+                .any(|section| section.contains_size_group(id))
     }
 
     fn contains_garment(&self, id: &GarmentId) -> bool {
@@ -643,11 +641,12 @@ impl GarmentDeletionConfirmation {
     pub fn cancel(self) {}
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Catalog {
     sections: Vec<CatalogSection>,
     next_section_seq: u64,
     next_garment_seq: u64,
+    next_group_seq: u64,
 }
 
 impl Catalog {
@@ -660,6 +659,7 @@ impl Catalog {
             sections,
             next_section_seq: 1,
             next_garment_seq: 1,
+            next_group_seq: 1,
         }
     }
 
@@ -980,7 +980,7 @@ impl Catalog {
             return Err(CatalogError::GarmentInUseInProject);
         }
         let size_group_count = garment.size_groups.len();
-        let size_count = garment.size_groups.iter().map(|g| g.sizes.len()).sum();
+        let size_count = garment.size_groups.iter().map(|g| g.sizes().len()).sum();
         Ok(GarmentDeletionConfirmation {
             garment_id: garment.id.clone(),
             garment_name: garment.name.clone(),
@@ -1002,6 +1002,299 @@ impl Catalog {
         self.request_delete_garment(&confirmation.garment_id, projects)?;
         self.detach_garment(&confirmation.garment_id)
             .ok_or(CatalogError::UnknownGarment)
+    }
+
+    /// Returns a read-only reference to a size group within a garment (TAM-01).
+    pub fn size_group(&self, garment_id: &GarmentId, group_id: &SizeGroupId) -> Option<&SizeGroup> {
+        self.garment(garment_id)?
+            .size_groups
+            .iter()
+            .find(|g| &g.id == group_id)
+    }
+
+    /// Returns a mutable reference to a size group within a garment for editing sizes/measurements (TAM-01, MED-01–03).
+    pub fn size_group_mut(
+        &mut self,
+        garment_id: &GarmentId,
+        group_id: &SizeGroupId,
+    ) -> Option<&mut SizeGroup> {
+        self.find_garment_mut(garment_id)?
+            .size_groups
+            .iter_mut()
+            .find(|g| &g.id == group_id)
+    }
+
+    /// Creates a new size group inside a garment, either empty or with `PP..GG` and `M` as reference (TAM-01).
+    ///
+    /// # Errors
+    ///
+    /// Rejects unknown garments, blank names, and duplicate group names within the same garment.
+    pub fn create_size_group(
+        &mut self,
+        garment_id: &GarmentId,
+        name: impl Into<String>,
+        preset: SizeGroupPreset,
+    ) -> Result<SizeGroupId, CatalogError> {
+        let name = normalize_non_empty_name(&name.into())?;
+        let garment = self
+            .garment(garment_id)
+            .ok_or(CatalogError::UnknownGarment)?;
+        if has_duplicate_group_name(&garment.size_groups, &name, None) {
+            return Err(CatalogError::DuplicateName);
+        }
+        let id = self.allocate_size_group_id();
+        let group = match preset {
+            SizeGroupPreset::Empty => SizeGroup::new_empty(id.clone(), name),
+            SizeGroupPreset::Standard => SizeGroup::new_standard(id.clone(), name),
+        };
+        let garment = self
+            .find_garment_mut(garment_id)
+            .ok_or(CatalogError::UnknownGarment)?;
+        garment.size_groups.push(group);
+        Ok(id)
+    }
+
+    /// Renames an existing size group within its garment (TAM-01).
+    ///
+    /// # Errors
+    ///
+    /// Rejects unknown garment/group, blank names, and collisions with sibling groups.
+    pub fn rename_size_group(
+        &mut self,
+        garment_id: &GarmentId,
+        group_id: &SizeGroupId,
+        new_name: impl Into<String>,
+    ) -> Result<(), CatalogError> {
+        let new_name = normalize_non_empty_name(&new_name.into())?;
+        let garment = self
+            .garment(garment_id)
+            .ok_or(CatalogError::UnknownGarment)?;
+        if !garment.size_groups.iter().any(|g| &g.id == group_id) {
+            return Err(CatalogError::UnknownSizeGroup);
+        }
+        if has_duplicate_group_name(&garment.size_groups, &new_name, Some(group_id)) {
+            return Err(CatalogError::DuplicateName);
+        }
+        let group = self
+            .size_group_mut(garment_id, group_id)
+            .ok_or(CatalogError::UnknownSizeGroup)?;
+        group.name = new_name;
+        Ok(())
+    }
+
+    /// Moves a size group to another garment preserving sizes, measurements, and reference (TAM-02).
+    ///
+    /// # Errors
+    ///
+    /// Rejects unknown garments/group or duplicate group names in the destination garment.
+    pub fn move_size_group(
+        &mut self,
+        from_garment: &GarmentId,
+        group_id: &SizeGroupId,
+        to_garment: &GarmentId,
+    ) -> Result<(), CatalogError> {
+        let source = self
+            .garment(from_garment)
+            .ok_or(CatalogError::UnknownGarment)?;
+        let group_name = source
+            .size_groups
+            .iter()
+            .find(|g| &g.id == group_id)
+            .ok_or(CatalogError::UnknownSizeGroup)?
+            .name
+            .clone();
+        if from_garment == to_garment {
+            return Ok(());
+        }
+        let target = self
+            .garment(to_garment)
+            .ok_or(CatalogError::UnknownGarment)?;
+        if has_duplicate_group_name(&target.size_groups, &group_name, None) {
+            return Err(CatalogError::DuplicateName);
+        }
+
+        let source_mut = self
+            .find_garment_mut(from_garment)
+            .ok_or(CatalogError::UnknownGarment)?;
+        let pos = source_mut
+            .size_groups
+            .iter()
+            .position(|g| &g.id == group_id)
+            .ok_or(CatalogError::UnknownSizeGroup)?;
+        let moved = source_mut.size_groups.remove(pos);
+
+        let target_mut = self
+            .find_garment_mut(to_garment)
+            .ok_or(CatalogError::UnknownGarment)?;
+        target_mut.size_groups.push(moved);
+        Ok(())
+    }
+
+    /// Requests explicit confirmation before permanently deleting a size group (TAM-02).
+    ///
+    /// # Errors
+    ///
+    /// Rejects unknown garment or size group.
+    pub fn request_delete_size_group(
+        &self,
+        garment_id: &GarmentId,
+        group_id: &SizeGroupId,
+    ) -> Result<SizeGroupDeletionConfirmation, CatalogError> {
+        let garment = self
+            .garment(garment_id)
+            .ok_or(CatalogError::UnknownGarment)?;
+        let group = garment
+            .size_groups
+            .iter()
+            .find(|g| &g.id == group_id)
+            .ok_or(CatalogError::UnknownSizeGroup)?;
+        Ok(SizeGroupDeletionConfirmation {
+            garment_id: garment_id.clone(),
+            group_id: group.id.clone(),
+            group_name: group.name.clone(),
+            size_count: group.sizes().len(),
+            configured_measurement_count: group.configured_measurement_count(),
+        })
+    }
+
+    /// Permanently removes a previously confirmed size group, its sizes, and measurements (TAM-02).
+    ///
+    /// # Errors
+    ///
+    /// Rejects if the garment or size group no longer exists.
+    pub fn confirm_delete_size_group(
+        &mut self,
+        confirmation: SizeGroupDeletionConfirmation,
+    ) -> Result<SizeGroup, CatalogError> {
+        let garment = self
+            .find_garment_mut(&confirmation.garment_id)
+            .ok_or(CatalogError::UnknownGarment)?;
+        let pos = garment
+            .size_groups
+            .iter()
+            .position(|g| g.id == confirmation.group_id)
+            .ok_or(CatalogError::UnknownSizeGroup)?;
+        Ok(garment.size_groups.remove(pos))
+    }
+
+    /// Aggregates contextual production demand by garment, size group, and size label (TAM-04, U07).
+    pub fn infer_demand(&self, lines: &[DemandLine]) -> Vec<DemandEntry> {
+        let mut entries: Vec<DemandEntry> = Vec::new();
+        let mut index_by_key: HashMap<(GarmentId, Option<SizeGroupId>, String), usize> =
+            HashMap::new();
+
+        for line in lines {
+            let trimmed_label = line.size_label.trim();
+            let key = (
+                line.garment_id.clone(),
+                line.group_id.clone(),
+                search_key(trimmed_label),
+            );
+            if let Some(&idx) = index_by_key.get(&key) {
+                entries[idx].line_count += 1;
+                entries[idx].total_quantity = entries[idx]
+                    .total_quantity
+                    .saturating_add(line.quantity.get());
+                continue;
+            }
+
+            let (display_label, status) = match self.garment(&line.garment_id) {
+                None => (
+                    trimmed_label.to_owned(),
+                    DemandStatus::NeedsReview(DemandReviewReason::UnknownGarment),
+                ),
+                Some(garment) => match line
+                    .group_id
+                    .as_ref()
+                    .and_then(|gid| garment.size_groups.iter().find(|g| &g.id == gid))
+                {
+                    None => (
+                        trimmed_label.to_owned(),
+                        DemandStatus::NeedsReview(DemandReviewReason::MissingOrUnknownGroup),
+                    ),
+                    Some(group) => match group.find_size_by_label(trimmed_label) {
+                        None => (
+                            trimmed_label.to_owned(),
+                            DemandStatus::NeedsReview(DemandReviewReason::UnknownSizeInGroup),
+                        ),
+                        Some(size) => (
+                            size.label.clone(),
+                            DemandStatus::Resolved {
+                                size_id: size.id.clone(),
+                            },
+                        ),
+                    },
+                },
+            };
+
+            let idx = entries.len();
+            index_by_key.insert(key, idx);
+            entries.push(DemandEntry {
+                garment_id: line.garment_id.clone(),
+                group_id: line.group_id.clone(),
+                size_label: display_label,
+                line_count: 1,
+                total_quantity: line.quantity.get(),
+                status,
+            });
+        }
+
+        entries
+    }
+
+    /// Consults demanded sizes and resolved measurements for a garment in graduation (MED-04).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CatalogError::UnknownGarment`] if `garment_id` is not in the catalog.
+    pub fn graduation_summary(
+        &self,
+        garment_id: &GarmentId,
+        lines: &[DemandLine],
+    ) -> Result<Vec<GraduationSizeSummary>, CatalogError> {
+        let garment = self
+            .garment(garment_id)
+            .ok_or(CatalogError::UnknownGarment)?;
+        let demand = self.infer_demand(lines);
+        let mut out = Vec::new();
+
+        for entry in demand.into_iter().filter(|d| &d.garment_id == garment_id) {
+            let group = entry
+                .group_id
+                .as_ref()
+                .and_then(|gid| garment.size_groups.iter().find(|g| &g.id == gid));
+            let group_name = group.map(|g| g.name.clone());
+            let display_unit = group.map(SizeGroup::display_unit);
+            let dimensions = match (&entry.status, group) {
+                (DemandStatus::Resolved { size_id }, Some(grp)) => grp
+                    .dimensions()
+                    .iter()
+                    .filter_map(|dim| {
+                        let value = grp.resolve_measurement(size_id, &dim.id).ok()?;
+                        Some(GraduationDimension {
+                            id: dim.id.clone(),
+                            name: dim.name.clone(),
+                            value,
+                            in_display_unit: value.in_unit(grp.display_unit()),
+                        })
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+
+            out.push(GraduationSizeSummary {
+                group_id: entry.group_id,
+                group_name,
+                size_label: entry.size_label,
+                line_count: entry.line_count,
+                total_quantity: entry.total_quantity,
+                display_unit,
+                status: entry.status,
+                dimensions,
+            });
+        }
+
+        Ok(out)
     }
 
     pub(crate) fn contains_garment(&self, id: &GarmentId) -> bool {
@@ -1113,6 +1406,32 @@ impl Catalog {
             }
         }
     }
+
+    fn allocate_size_group_id(&mut self) -> SizeGroupId {
+        loop {
+            let candidate = SizeGroupId::new(format!("group-{}", self.next_group_seq));
+            self.next_group_seq = self.next_group_seq.saturating_add(1);
+            if !self
+                .sections
+                .iter()
+                .any(|s| s.contains_size_group(&candidate))
+            {
+                return candidate;
+            }
+        }
+    }
+}
+
+fn has_duplicate_group_name(
+    groups: &[SizeGroup],
+    candidate_name: &str,
+    ignore_id: Option<&SizeGroupId>,
+) -> bool {
+    let key = search_key(candidate_name);
+    groups
+        .iter()
+        .filter(|g| ignore_id != Some(&g.id))
+        .any(|g| search_key(&g.name) == key)
 }
 
 fn normalize_non_empty_name(raw: &str) -> Result<String, CatalogError> {

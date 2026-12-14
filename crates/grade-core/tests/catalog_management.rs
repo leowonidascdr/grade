@@ -35,15 +35,10 @@ fn u02_and_cat_04_creates_sections_and_garments_with_default_sizes() {
     assert_eq!(ancestors.len(), 3);
     assert_eq!(garment.name, "Camisa de treino");
     assert_eq!(garment.representation, ItemRepresentation::None);
+    assert_eq!(garment.size_groups, vec![SizeGroup::default_standard()]);
     assert_eq!(
-        garment.size_groups,
-        vec![SizeGroup {
-            name: "Padrão".into(),
-            sizes: ["PP", "P", "M", "G", "GG"]
-                .into_iter()
-                .map(str::to_owned)
-                .collect(),
-        }]
+        garment.size_groups[0].size_labels(),
+        ["PP", "P", "M", "G", "GG"]
     );
 
     let results = catalog.search_garments("treino tecnico camisa");
