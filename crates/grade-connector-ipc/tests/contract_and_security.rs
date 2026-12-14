@@ -248,6 +248,11 @@ printf '{{"jsonrpc":"2.0","id":3,"result":{{"session_id":"sess-1","closed":true}
         CapabilityStatus::Verified
     );
 
+    let unrelated = SessionWorkspace::prepare(&master).expect("independent workspace");
+    assert!(matches!(
+        session.inspect_working_copy(&unrelated),
+        Err(ConnectorError::MasterSecurityViolation(_))
+    ));
     let measured = session.inspect_working_copy(&ws).expect("inspect");
     assert_eq!(measured.result.revision_sha256, rev);
     assert!(measured.response_frame_bytes > 0);
@@ -446,6 +451,14 @@ fn phase4_suspend_on_lost_mutation_reply_before_or_after_staging() {
     use grade_connector_ipc::CONTRACT_VERSION;
     for (fault, staged) in [
         (
+            r#"printf '{"jsonrpc":"2.0","id":2,"result":{"session_id":"other"},"error":{"code":-32111,"message":"ambiguous"}}\n'"#,
+            true,
+        ),
+        (
+            r#"printf '{"jsonrpc":"2.0","id":2,"result":{"session_id":"wrong-session","working_copy_path":"%s/pending.tdraw","revision_sha256":"tampered","document":{"title":"copy","format":"tdraw","pages":[]}}}\n' "$2""#,
+            true,
+        ),
+        (
             r#"printf '{"jsonrpc":"2.0","id":2,"result":{"session_id":"sess-1","working_copy_path":"%s/pending.tdraw","revision_sha256":"tampered","document":{"title":"copy","format":"tdraw","pages":[]}}}\n' "$2""#,
             true,
         ),
@@ -503,6 +516,9 @@ read req
         match fault {
             "read next" => assert!(matches!(*source, ConnectorError::RequestTimeout(_))),
             "exit 1" => assert!(matches!(*source, ConnectorError::UnexpectedEof)),
+            f if f.contains("wrong-session") => {
+                assert!(matches!(*source, ConnectorError::InvalidJsonFrame(_)))
+            }
             f if f.contains("tampered") => {
                 assert!(matches!(*source, ConnectorError::RevisionMismatch { .. }))
             }
@@ -514,5 +530,158 @@ read req
         assert_eq!(out.exists(), staged);
         assert_eq!(fs::read_to_string(&master).unwrap(), SAMPLE_SVG);
         assert_eq!(fs::read(&confirmed).unwrap(), b"confirmed");
+    }
+}
+
+#[test]
+fn phase4_staging_never_reuses_existing_temporary_files() {
+    use grade_connector_ipc::write_atomic_confined;
+
+    let dir = TempTestDir::new("occupied");
+    // Reserve several names so this test also works alongside parallel staging tests.
+    let occupied: Vec<_> = (0..16)
+        .map(|seq| {
+            let path = dir
+                .path()
+                .join(format!(".grade-stage-{}-{seq}.tmp", std::process::id()));
+            fs::write(&path, "other owner").unwrap();
+            path
+        })
+        .collect();
+    let target = dir.path().join("export.pdf");
+    write_atomic_confined(dir.path(), &target, b"staged").unwrap();
+    assert_eq!(fs::read(target).unwrap(), b"staged");
+    for path in occupied {
+        assert_eq!(fs::read(path).unwrap(), b"other owner");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn phase4_refuses_aliases_and_never_removes_replaced_session_root() {
+    use std::os::unix::fs::symlink;
+    let dir = TempTestDir::new("replacement");
+    let master = dir.path().join("master.svg");
+    fs::write(&master, SAMPLE_SVG).unwrap();
+    let ws = SessionWorkspace::prepare(&master).unwrap();
+    let alias = dir.path().join("alias");
+    symlink(ws.session_dir(), &alias).unwrap();
+    assert!(
+        ws.validate_staging_output(&alias.join("output.pdf"))
+            .is_err()
+    );
+    assert!(
+        ws.validate_worker_path(&alias.join("working-copy.svg"))
+            .is_err()
+    );
+
+    let root = ws.session_dir().to_owned();
+    fs::rename(&root, dir.path().join("old")).unwrap();
+    fs::create_dir(&root).unwrap();
+    let marker = root.join("marker");
+    fs::write(&marker, "other owner").unwrap();
+    let refused = ws
+        .validate_staging_output(&root.join("output.pdf"))
+        .is_err();
+    drop(ws);
+    let remaining = fs::read(&marker);
+    if remaining.is_ok() {
+        fs::remove_file(marker).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+    assert!(refused);
+    assert_eq!(remaining.unwrap(), b"other owner");
+}
+
+#[cfg(unix)]
+#[test]
+fn phase4_headless_worker_gets_only_session_home_cwd_and_temp_dir() {
+    let dir = TempTestDir::new("headless");
+    let worker = write_mock_worker_script(
+        dir.path(),
+        "env.sh",
+        r#"
+read req
+if [ "$PWD" = "$2" ] && [ "$HOME" = "$2" ] && [ "$TMPDIR" = "$2" ] && [ -z "$CARGO_MANIFEST_DIR" ]; then
+    printf '{"jsonrpc":"2.0","id":1,"error":{"code":-32111,"message":"ok"}}\n'
+else
+    echo invalid
+fi"#,
+    );
+    let cfg = SessionConfig::new(dir.path().canonicalize().unwrap());
+    assert!(matches!(
+        ConnectorSession::connect(&worker, cfg),
+        Err(ConnectorError::RemoteError { code: -32111, .. })
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn phase4_handshake_deadline_includes_blocked_stdin() {
+    use std::time::{Duration, Instant};
+    let dir = TempTestDir::new("blocked");
+    let worker = write_mock_worker_script(dir.path(), "blocked.sh", "exec sleep 2");
+    let mut cfg = SessionConfig::new(dir.path().to_owned());
+    cfg.client_name = "x".repeat(2 * 1024 * 1024);
+    cfg.handshake_timeout = Duration::from_millis(100);
+    let start = Instant::now();
+    assert!(matches!(
+        ConnectorSession::connect(&worker, cfg),
+        Err(ConnectorError::HandshakeTimeout(_))
+    ));
+    assert!(start.elapsed() < Duration::from_millis(1500));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn phase4_linux_network_isolation_is_explicit_and_never_falls_back() {
+    let dir = TempTestDir::new("network");
+    let worker = write_mock_worker_script(
+        dir.path(),
+        "network.sh",
+        r#"
+read req
+/usr/bin/readlink /proc/self/ns/net > "$2/network"
+printf '{"jsonrpc":"2.0","id":1,"error":{"code":-32111,"message":"ok"}}\n'
+"#,
+    );
+    let cfg = SessionConfig::new(dir.path().to_owned()).with_isolated_network();
+    let result = ConnectorSession::connect(&worker, cfg);
+    let observed = dir.path().join("network");
+    match result {
+        Err(ConnectorError::RemoteError { code: -32111, .. }) => {
+            let parent = fs::read_link("/proc/self/ns/net").unwrap();
+            assert_ne!(
+                fs::read_to_string(observed).unwrap().trim(),
+                parent.to_str().unwrap()
+            );
+        }
+        // Some distros disable user namespaces. In that case the worker must not execute.
+        Err(ConnectorError::SpawnFailed(_) | ConnectorError::UnexpectedEof) => {
+            assert!(!observed.exists())
+        }
+        other => panic!("unexpected isolation result: {other:?}"),
+    }
+}
+
+#[test]
+fn phase4_multiblock_copy_preserves_digest_and_permissions() {
+    let dir = TempTestDir::new("large-master");
+    let master = dir.path().join("master.tdraw");
+    let mut bytes = vec![b'x'; 150_000];
+    bytes.extend_from_slice(b"tail");
+    fs::write(&master, &bytes).unwrap();
+    let ws = SessionWorkspace::prepare(&master).unwrap();
+    assert_eq!(ws.master_revision_sha256(), sha256_hex(&bytes));
+    assert_eq!(fs::read(ws.working_copy_path()).unwrap(), bytes);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (path, expected) in [(ws.session_dir(), 0o700), (ws.working_copy_path(), 0o600)] {
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                expected
+            );
+        }
     }
 }
