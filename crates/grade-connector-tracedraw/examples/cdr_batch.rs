@@ -10,10 +10,120 @@ use std::{env, fs, path::PathBuf, time::Instant};
 use tracedraw_core::{Affine, Document, Rect, ShapeKind, document::Shape};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn field(doc: &Document, area: Rect, label: &str) -> Result<Shape> {
-    let mut found = doc.pages[0].layers.iter().filter(|l|l.visible).flat_map(|l|&l.shapes).filter(|s| {
-        s.visible && !s.locked && matches!(&s.kind,ShapeKind::Text{spans,..} if spans.len()==1 && spans[0].text==label) && area.contains(s.bounds().center())
-    });
+fn set_density(jpeg: &mut [u8], dpi: u16) -> Result<()> {
+    // JFIF APP0 immediately after SOI. Reject any other encoder layout.
+    if jpeg.len() < 20 || !jpeg.starts_with(b"\xff\xd8\xff\xe0\x00\x10JFIF\x00") {
+        return Err("unexpected JPEG header".into());
+    }
+    jpeg[13] = 1;
+    jpeg[14..16].copy_from_slice(&dpi.to_be_bytes());
+    jpeg[16..18].copy_from_slice(&dpi.to_be_bytes());
+    Ok(())
+}
+
+fn dimensions(area: Rect, dpi: u32) -> Result<(u32, u32)> {
+    if !matches!(dpi, 96 | 150 | 300) {
+        return Err("expected 96, 150 or 300 DPI".into());
+    }
+    let pixels = |mm: f64| tracedraw_render::whole_pixels(mm * f64::from(dpi) / 25.4) as u32;
+    let (w, h) = (pixels(area.width()), pixels(area.height()));
+    if w == 0 || h == 0 || w > 65500 || h > 65500 {
+        return Err("invalid JPEG dimensions".into());
+    }
+    Ok((w, h))
+}
+
+fn memory_plan(w: u32, h: u32, batch: usize, available_mib: u64) -> Result<usize> {
+    if !(1..=8).contains(&batch) {
+        return Err("invalid batch".into());
+    }
+    let frame = (4 * u64::from(w) * u64::from(h)).div_ceil(1 << 20);
+    // Allow space for reference renders, bands and codec scratch; reserve host headroom.
+    if frame * 10 + 384 > available_mib.saturating_mul(3) / 4 {
+        return Err("insufficient memory for requested DPI".into());
+    }
+    Ok(batch.min((256 / frame).clamp(1, 8) as usize))
+}
+
+fn available() -> Result<u64> {
+    let info = fs::read_to_string("/proc/meminfo")?;
+    let kib = info
+        .lines()
+        .find_map(|s| s.strip_prefix("MemAvailable:"))
+        .and_then(|v| v.split_whitespace().next())
+        .ok_or("no memory telemetry")?
+        .parse::<u64>()?;
+    let actual = kib / 1024;
+    match env::var("GRADE_LAB_AVAILABLE_MIB") {
+        Ok(cap) => Ok(actual.min(cap.parse()?)),
+        Err(env::VarError::NotPresent) => Ok(actual),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn render(doc: &Document, area: Rect, dpi: u32) -> Result<tiny_skia::Pixmap> {
+    let (width, height) = dimensions(area, dpi)?;
+    let zoom = f64::from(dpi) / 25.4;
+    let objects = tracedraw_render::render_page(
+        doc,
+        doc.pages[0].id,
+        &tracedraw_render::RenderOptions {
+            width,
+            height,
+            view: tracedraw_render::ViewTransform {
+                zoom,
+                origin_x: -area.x0 * zoom,
+                origin_y: f64::from(height) + area.y0 * zoom,
+                stretch_y: 1.,
+            },
+            ..Default::default()
+        },
+    )
+    .ok_or("render failed")?;
+    let mut out = tiny_skia::Pixmap::new(width, height).ok_or("canvas failed")?;
+    out.fill(tiny_skia::Color::WHITE);
+    out.draw_pixmap(
+        0,
+        0,
+        objects.as_ref(),
+        &Default::default(),
+        tiny_skia::Transform::identity(),
+        None,
+    );
+    Ok(out)
+}
+
+fn dirty(rect: Rect, origin: f64, zoom: f64, start: u32, end: u32) -> bool {
+    origin - rect.y1 * zoom - 2. < f64::from(end) && origin - rect.y0 * zoom + 2. > f64::from(start)
+}
+
+fn fields(doc: &Document, numeric: bool) -> impl Iterator<Item = &Shape> {
+    doc.pages[0]
+        .layers
+        .iter()
+        .filter(|l| l.visible && !l.locked)
+        .flat_map(|l| &l.shapes)
+        .filter(move |s| {
+            if !s.visible || s.locked {
+                return false;
+            }
+            let ShapeKind::Text { spans, .. } = &s.kind else {
+                return false;
+            };
+            let [span] = spans.as_slice() else {
+                return false;
+            };
+            let text = span.text.trim();
+            if numeric {
+                (1..=3).contains(&text.len()) && text.bytes().all(|c| c.is_ascii_digit())
+            } else {
+                text.eq_ignore_ascii_case("NOME")
+            }
+        })
+}
+
+fn field(doc: &Document, area: Rect, numeric: bool) -> Result<Shape> {
+    let mut found = fields(doc, numeric).filter(|s| area.contains(s.bounds().center()));
     let shape = found.next().ok_or("missing editable text")?;
     if found.next().is_some() {
         return Err("ambiguous text".into());
@@ -84,8 +194,14 @@ fn main() -> Result<()> {
         .iter()
         .filter(|l| l.visible)
         .flat_map(|l| &l.shapes)
-        .filter(|s| s.visible && s.name.as_deref() == Some(&panel))
-        .map(Shape::bounds);
+        .filter(|s| {
+            s.visible && s.name.is_some() && (panel == "auto" || s.name.as_deref() == Some(&panel))
+        })
+        .map(Shape::bounds)
+        .filter(|area| {
+            fields(&doc, false).any(|s| area.contains(s.bounds().center()))
+                && fields(&doc, true).any(|s| area.contains(s.bounds().center()))
+        });
     let area = candidates.next().ok_or("panel missing")?;
     if candidates.any(|b| b != area)
         || !(1.0..=2100.).contains(&area.width())
@@ -93,8 +209,9 @@ fn main() -> Result<()> {
     {
         return Err("review panel".into());
     }
-    let name = field(&doc, area, "NOME")?;
-    let number = field(&doc, area, "10")?;
+    drop(candidates);
+    let name = field(&doc, area, false)?;
+    let number = field(&doc, area, true)?;
     let mode = args
         .next()
         .ok_or("blob or files required")?
@@ -105,9 +222,30 @@ fn main() -> Result<()> {
         .ok_or("batch required")?
         .to_string_lossy()
         .parse()?;
-    // A cached overlay changes compositing order. Only permit it as an
-    // equivalence experiment with a full-render reference for every row.
-    let reference = args.next().map(PathBuf::from);
+    // External references are strict. Sampling is a separate lab experiment.
+    let mut extra = args.next();
+    let stamp = extra.as_deref() == Some(std::ffi::OsStr::new("--dpi"));
+    let dpi = if stamp {
+        let dpi = args
+            .next()
+            .ok_or("missing DPI")?
+            .to_string_lossy()
+            .parse::<u32>()?;
+        extra = args.next();
+        dpi
+    } else {
+        96
+    };
+    let (w, h) = dimensions(area, dpi)?;
+    let batch = memory_plan(w, h, batch, available()?)?;
+    eprintln!("{w}x{h} dpi={dpi} batch={batch}");
+    let sampled = extra.as_deref() == Some(std::ffi::OsStr::new("--sampled"));
+    let reference = if sampled {
+        None
+    } else {
+        extra.map(PathBuf::from)
+    };
+    let cached = sampled || reference.is_some();
     if args.next().is_some() {
         return Err("unexpected argument".into());
     }
@@ -123,7 +261,13 @@ fn main() -> Result<()> {
     codec.set_quality(90)?;
     codec.set_subsamp(turbojpeg::Subsamp::None)?;
     let start = Instant::now();
+    // A single immutable base per document revision, panel and resolution.
+    // No raster survives a change of job, font setup or color profile.
     let mut background = None;
+    let mut frame = None;
+    let mut previous: Option<(&str, &str)> = None;
+    let (mut edits, mut repainted, mut checks) = (0, 0, 0);
+    let mut check_time = std::time::Duration::ZERO;
     let mut render_time = std::time::Duration::ZERO;
     let mut encode_time = std::time::Duration::ZERO;
     let producer = |id: u32| -> Result<Vec<u8>> {
@@ -135,33 +279,43 @@ fn main() -> Result<()> {
         if Economy::critical(Economy::available_pct()) {
             return Err("memory pressure".into());
         }
+        memory_plan(w, h, batch, available()?)?;
         let (n, v) = line.split_once(';').ok_or("bad row")?;
         if n.is_empty() || v.is_empty() || !v.bytes().all(|c| c.is_ascii_digit()) {
             return Err("invalid player".into());
         }
-        replace(&mut doc, &name, n, area)?;
-        replace(&mut doc, &number, v, area)?;
+        let mut damage: Option<Rect> = None;
+        for (source, value, old) in [
+            (&name, n, previous.map(|p| p.0)),
+            (&number, v, previous.map(|p| p.1)),
+        ] {
+            if old == Some(value) {
+                continue;
+            }
+            let before = doc.find_shape(source.id).ok_or("missing source")?.bounds();
+            replace(&mut doc, source, value, area)?;
+            let changed = before.union(doc.find_shape(source.id).ok_or("missing target")?.bounds());
+            damage = Some(damage.map_or(changed, |r| r.union(changed)));
+            edits += 1;
+        }
+        previous = Some((n, v));
         if i == 0 {
             preview(&doc, "after.png")?
         }
         let now = Instant::now();
-        if reference.is_some() && background.is_none() {
+        if cached && background.is_none() {
             let is_text = |s: &Shape| s.id == name.id || s.id == number.id;
             let mut fixed = doc.clone();
             for layer in &mut fixed.pages[0].layers {
                 layer.shapes.retain(|s| !is_text(s));
             }
-            background = Some(
-                tracedraw_render::render_area_image(&fixed, page, area, 96.)
-                    .ok_or("background failed")?,
-            );
-            for layer in &mut doc.pages[0].layers {
-                layer.shapes.retain(is_text);
-            }
+            background = Some(render(&fixed, area, dpi)?);
+            frame = background.clone();
         }
+        let full;
         let pm = if let Some(base) = &background {
-            let mut out = base.clone();
-            let zoom = 96. / 25.4;
+            let out = frame.as_mut().ok_or("missing cached frame")?;
+            let zoom = f64::from(dpi) / 25.4;
             // Match the pinned renderer's 16-row alignment and margins for
             // unblurred parallel bands. Different origins affect edge rounding.
             let (w, h) = (base.width(), base.height());
@@ -170,6 +324,13 @@ fn main() -> Result<()> {
             let stride = w as usize * 4;
             for y in (0..h).step_by(step as usize) {
                 let end = (y + step).min(h);
+                if i > 0
+                    && !damage
+                        .is_some_and(|r| dirty(r, f64::from(h) + area.y0 * zoom, zoom, y, end))
+                {
+                    continue;
+                }
+                repainted += 1;
                 let top = y.saturating_sub(16);
                 let bottom = (end + 16).min(h);
                 let mut strip = base
@@ -184,7 +345,12 @@ fn main() -> Result<()> {
                     origin_y: f64::from(base.height()) + area.y0 * zoom - f64::from(top),
                     stretch_y: 1.,
                 };
-                for shape in doc.pages[0].layers.iter().flat_map(|l| &l.shapes) {
+                for shape in doc.pages[0]
+                    .layers
+                    .iter()
+                    .flat_map(|l| &l.shapes)
+                    .filter(|s| s.id == name.id || s.id == number.id)
+                {
                     let tracedraw_core::Fill::Solid(color) = shape.fill else {
                         return Err("solid text required".into());
                     };
@@ -207,29 +373,49 @@ fn main() -> Result<()> {
                     &strip.data()[(y - top) as usize * stride..(end - top) as usize * stride],
                 );
             }
-            out
+            &*out
         } else {
-            tracedraw_render::render_area_image(&doc, page, area, 96.).ok_or("render failed")?
+            full = render(&doc, area, dpi)?;
+            &full
         };
         render_time += now.elapsed();
+        if sampled && (i == 0 || id.is_multiple_of(100) || i + 1 == rows.len()) {
+            let now = Instant::now();
+            let baseline = render(&doc, area, dpi)?;
+            if pm.data() != baseline.data() {
+                return Err(format!("cached pixels diverged at {id}").into());
+            }
+            checks += 1;
+            check_time += now.elapsed();
+        }
         let now = Instant::now();
         let (width, height) = (pm.width() as usize, pm.height() as usize);
-        let pixels = pm.take();
+        let pixels = pm.data();
         if pixels.as_chunks::<4>().0.iter().any(|p| p[3] != 255) {
             return Err("non-opaque pixels".into());
         }
-        let jpeg = codec.compress_to_vec(turbojpeg::Image {
-            pixels: &pixels,
+        let mut jpeg = codec.compress_to_vec(turbojpeg::Image {
+            pixels,
             width,
             height,
             pitch: width * 4,
             format: turbojpeg::PixelFormat::RGBA,
         })?;
+        if stamp {
+            set_density(&mut jpeg, dpi as u16)?;
+        }
         encode_time += now.elapsed();
         if let Some(root) = &reference
             && fs::read(root.join(format!("{id:04}.jpg")))? != jpeg
         {
             return Err(format!("cached rendering diverged at {id}").into());
+        }
+        #[cfg(target_os = "linux")]
+        if (id == 1 || id.is_multiple_of(50))
+            && let Ok(status) = fs::read_to_string("/proc/self/status")
+            && let Some(rss) = status.lines().find(|line| line.starts_with("VmRSS:"))
+        {
+            eprintln!("id={id} {rss}");
         }
         Ok(jpeg)
     };
@@ -245,10 +431,72 @@ fn main() -> Result<()> {
         start.elapsed().as_millis(),
         render_time.as_millis(),
         encode_time.as_millis(),
-        reference.is_some()
+        cached
+    );
+    eprintln!(
+        "edits={edits} bands={repainted} exact_checks={checks} check_ms={}",
+        check_time.as_millis()
     );
     if revision != sha256_hex(&fs::read(master)?) {
         return Err("source changed".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn print_size_and_budget() {
+        let area = Rect::new(0., 0., 602.18, 815.25);
+        let (w, h) = dimensions(area, 300).unwrap();
+        assert_eq!((w, h), (7113, 9629));
+        assert!(memory_plan(w, h, 8, 200).is_err());
+        assert!(memory_plan(w, h, 8, 3200).is_err());
+        assert_eq!(memory_plan(w, h, 8, 4096).unwrap(), 1);
+        assert_eq!(memory_plan(2276, 3082, 8, 4096).unwrap(), 8);
+    }
+    #[test]
+    fn damage_covers_both_footprints() {
+        let old = Rect::new(1., 5., 8., 12.);
+        let new = Rect::new(2., 40., 9., 51.);
+        let damage = old.union(new);
+        assert!(dirty(damage, 64., 1., 0, 16));
+        assert!(dirty(damage, 64., 1., 48, 64));
+        assert!(!dirty(damage, 64., 1., 80, 96));
+    }
+    #[test]
+    fn ambiguous_numbers_and_locked_layers() {
+        use tracedraw_core::{Engine, Point, Size, document::TextSpan};
+        let mut doc = Document::new("test", Size::new(200., 200.));
+        let mut engine = Engine::new(doc.clone());
+        for text in ["NOME", "07", "11", "G COSTAS"] {
+            let shape = Shape::new(
+                engine.new_shape_id(),
+                ShapeKind::Text {
+                    spans: vec![TextSpan::new(text, "Arial", 10.)],
+                    origin: Point::new(30., 30.),
+                    frame: None,
+                    align: Default::default(),
+                    para: Default::default(),
+                    on_path: None,
+                },
+            );
+            doc.pages[0].layers[0].shapes.push(shape);
+        }
+        assert_eq!(fields(&doc, false).count(), 1);
+        assert_eq!(fields(&doc, true).count(), 2);
+        assert_eq!(
+            field(&doc, Rect::new(0., 0., 200., 200.), true)
+                .unwrap_err()
+                .to_string(),
+            "ambiguous text"
+        );
+        doc.pages[0].layers[0].locked = true;
+        assert_eq!(fields(&doc, true).count(), 0);
+    }
+    #[test]
+    fn reject_unknown_encoder_metadata() {
+        assert!(set_density(&mut [0; 20], 300).is_err());
+    }
 }
