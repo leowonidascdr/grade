@@ -270,6 +270,11 @@ fn bound_ready_mold_requires_fresh_source_and_clip_capability() {
     );
     assert_eq!(ctx.global.scale, 1.2);
     assert!(plan.variables.is_none());
+    assert!(
+        plan.review_text(&[], |_, _, _, _| panic!("unexpected measurement"))
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(plan.coverage.unwrap().scale(), 1.2);
     let path = [
         Point::default(),

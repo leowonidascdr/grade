@@ -1,7 +1,8 @@
 //! Local list and piece checks (VAL-02). No editor or output checks, no production approval.
 use crate::{
-    art::{ArtError, PieceId},
+    art::{ArtError, PieceId, PiecePlan},
     catalog::Catalog,
+    elements::{ElementError, ResolvedText, SceneObject, TextFitStatus},
     project::{PendingRecordIssue, Project, ProjectId, ProjectStage},
     records::RecordId,
 };
@@ -135,5 +136,110 @@ impl Project {
             physical_pieces,
             blockers,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextReviewState {
+    NoReviewNeeded,
+    Warning,
+    PreviewRequired,
+    Blocked,
+    CorrectionRequested,
+    Accepted,
+}
+
+/// A single measured object. Decisions are confined to this local result, never to the project.
+#[derive(Debug)]
+pub struct TextReview<'a> {
+    piece: &'a crate::art::Piece,
+    text: ResolvedText,
+    correction_requested: bool,
+}
+
+impl TextReview<'_> {
+    pub fn piece_id(&self) -> PieceId {
+        self.piece.id()
+    }
+
+    pub fn text(&self) -> &ResolvedText {
+        &self.text
+    }
+
+    pub fn state(&self) -> TextReviewState {
+        if self.text.is_blocked() {
+            return TextReviewState::Blocked;
+        }
+        if self.correction_requested {
+            return TextReviewState::CorrectionRequested;
+        }
+        if self.text.preview_approved {
+            return TextReviewState::Accepted;
+        }
+        match self.text.status {
+            TextFitStatus::AdjustedNeedsPreview => TextReviewState::PreviewRequired,
+            TextFitStatus::OverflowWarning => TextReviewState::Warning,
+            _ => TextReviewState::NoReviewNeeded,
+        }
+    }
+
+    /// Content for the variable object in a working copy (D05).
+    /// An empty string explicitly clears its placeholder. This grants no production rights.
+    pub fn reviewed_content(&self) -> Result<&str, TextReviewState> {
+        match self.state() {
+            TextReviewState::NoReviewNeeded if self.text.status == TextFitStatus::EmptyField => {
+                Ok("")
+            }
+            TextReviewState::NoReviewNeeded | TextReviewState::Accepted => {
+                self.text.text.as_deref().ok_or(TextReviewState::Blocked)
+            }
+            pending => Err(pending),
+        }
+    }
+
+    /// Record the user's explicit decision after inspecting the preview (ELE-04).
+    pub fn accept_preview(&mut self) -> Result<(), ElementError> {
+        if self.state() != TextReviewState::NoReviewNeeded {
+            self.text.approve_preview()?;
+            self.correction_requested = false;
+        }
+        Ok(())
+    }
+
+    pub fn request_correction(&mut self) {
+        if matches!(
+            self.state(),
+            TextReviewState::Warning | TextReviewState::PreviewRequired | TextReviewState::Accepted
+        ) {
+            self.text.preview_approved = false;
+            self.correction_requested = true;
+        }
+    }
+}
+
+impl PiecePlan<'_> {
+    /// Each measurement starts a fresh review. Adaptation-only pieces have no variables.
+    pub fn review_text<F: Fn(&str, &str, f64, f64) -> Option<f64>>(
+        &self,
+        objects: &[SceneObject],
+        measure_width_mm: F,
+    ) -> Result<Option<Vec<TextReview<'_>>>, ElementError> {
+        let Some(record) = self.variables else {
+            return Ok(None);
+        };
+        let measured =
+            self.piece
+                .elements
+                .resolve_personalization(objects, record, measure_width_mm)?;
+        Ok(Some(
+            measured
+                .into_iter()
+                .map(|text| TextReview {
+                    piece: self.piece,
+                    text,
+                    correction_requested: false,
+                })
+                .collect(),
+        ))
     }
 }
