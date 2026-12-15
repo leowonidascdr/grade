@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
-//! VAL-01: render a native, final-size personalization template via an existing session.
+//! VAL-01: render a native piece through an existing TraceDraw session.
 //! The returned pixels are for inspection only. They never authorize production.
+
+mod coverage;
+pub use coverage::Adaptation;
 
 use grade_connector_ipc::{
     CapabilityStatus, ConnectorError, ConnectorSession, DocumentInspection, METHOD_APPLY_PLAN,
@@ -8,7 +11,7 @@ use grade_connector_ipc::{
     PreviewCalibration, SessionWorkspace, TextMeasurement, TextOverflowPolicy, sha256_hex,
 };
 use grade_core::{
-    art::{ArtError, Operation, PieceId, SizeKey},
+    art::{ArtError, PieceId, SizeKey},
     catalog::Catalog,
     elements::{ElementRule, OverflowPolicy, VariableRule},
     geometry::{Align, Size},
@@ -23,6 +26,10 @@ pub enum PreviewError {
     Preparation(ArtError),
     Unavailable(&'static str),
     MasterMismatch,
+    MissingMold,
+    OutsidePage,
+    Element(grade_core::elements::ElementError),
+    ElementAlerts(Vec<grade_core::elements::ElementAlert>),
     UnsupportedTemplate,
     SizeMismatch,
     InvalidResolution,
@@ -46,6 +53,8 @@ pub struct PiecePreview {
     pub record: ProductionRecord,
     pub piece_id: PieceId,
     pub size: SizeKey,
+    pub coverage: Option<grade_core::geometry::Coverage>,
+    pub adaptation: Option<Adaptation>,
     pub master_sha256: String,
     pub composition_sha256: String,
     pub png_sha256: String,
@@ -119,11 +128,45 @@ pub fn render_piece(
     id: PieceId,
     dpi: f64,
 ) -> Result<PiecePreview, PreviewError> {
+    render_piece_with_options(
+        session,
+        workspace,
+        project,
+        catalog,
+        row,
+        id,
+        PreviewOptions {
+            dpi,
+            adaptation: None,
+        },
+    )
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PreviewOptions {
+    pub dpi: f64,
+    pub adaptation: Option<Adaptation>,
+}
+
+/// Adaptation requires an explicit choice of integral artwork or a bound clip.
+pub fn render_piece_with_options(
+    session: &mut ConnectorSession,
+    workspace: &SessionWorkspace,
+    project: &Project,
+    catalog: &Catalog,
+    row: &RecordId,
+    id: PieceId,
+    options: PreviewOptions,
+) -> Result<PiecePreview, PreviewError> {
+    let PreviewOptions { dpi, adaptation } = options;
     for method in [
         METHOD_INSPECT_WORKING_COPY,
         METHOD_APPLY_PLAN,
         METHOD_RENDER_PREVIEW,
-    ] {
+    ]
+    .into_iter()
+    .chain((adaptation == Some(Adaptation::ClipToMold)).then_some("clip_to_mold"))
+    {
         if !session
             .diagnosis()
             .capabilities
@@ -136,19 +179,14 @@ pub fn render_piece(
     let plan = project
         .prepare_piece(catalog, row, id)
         .map_err(PreviewError::Preparation)?;
-    if plan.piece.operation != Operation::Personalize {
+    if plan.coverage.is_some() != adaptation.is_some()
+        || (adaptation.is_some() && plan.graded.is_some())
+    {
         return Err(PreviewError::UnsupportedTemplate);
     }
-    // Bound a single preview surface to 64 MiB of RGBA. Never silently reduce the DPI.
-    let pixels = |mm: f64| (mm * dpi / 25.4).ceil().max(1.);
-    if !dpi.is_finite()
-        || dpi <= 0.
-        || dpi > 1200.
-        || pixels(plan.target.width) * pixels(plan.target.height) > 16_777_216.
-    {
-        return Err(PreviewError::InvalidResolution);
-    }
-    let record = plan.variables.ok_or(PreviewError::UnsupportedTemplate)?;
+    let record = project
+        .record(row)
+        .ok_or(PreviewError::Preparation(ArtError::UnknownRecord))?;
     let hash = workspace.master_revision_sha256();
     if plan
         .piece
@@ -159,13 +197,41 @@ pub fn render_piece(
         return Err(PreviewError::MasterMismatch);
     }
     let document = session.inspect_working_copy(workspace)?.result.document;
-    check_page(&document, plan.target)?;
-    let mut operations = Vec::new();
+    let [page] = document.pages.as_slice() else {
+        return Err(PreviewError::UnsupportedTemplate);
+    };
+    let page_size = Size::new(page.width_mm, page.height_mm);
+    check_page(
+        &document,
+        if adaptation.is_some() {
+            page_size
+        } else {
+            plan.target
+        },
+    )?;
+    // Bound a single preview surface to 64 MiB of RGBA. Never silently reduce the DPI.
+    let pixels = |mm: f64| (mm * dpi / 25.4).ceil().max(1.);
+    if !dpi.is_finite()
+        || dpi <= 0.
+        || dpi > 1200.
+        || pixels(page_size.width) * pixels(page_size.height) > 16_777_216.
+    {
+        return Err(PreviewError::InvalidResolution);
+    }
+    let (mut operations, clip) = match adaptation {
+        Some(mode) => coverage::adaptation_ops(page, &plan, mode)?,
+        None => (Vec::new(), None),
+    };
     let mut expected = Vec::new();
     for (uid, rule) in plan.piece.elements.rules() {
         let variable = match rule {
             ElementRule::BaseArt => continue,
-            ElementRule::Variable(v) => v,
+            ElementRule::Variable(v) if plan.variables.is_some() => v,
+            ElementRule::Protected { .. } | ElementRule::Adaptive { .. }
+                if adaptation.is_some() =>
+            {
+                continue;
+            }
             _ => return Err(PreviewError::UnsupportedTemplate),
         };
         let local_id = validate_target(&document.pages[0], uid, variable)?;
@@ -187,6 +253,7 @@ pub fn render_piece(
             overflow_policy: policy,
         });
     }
+    operations.extend(clip);
     let mut warnings = document.warnings;
     let mut measurements = Vec::new();
     let mut source = workspace.working_copy_path().to_path_buf();
@@ -197,7 +264,7 @@ pub fn render_piece(
         let applied = session
             .apply_plan(workspace, &source, hash, operations, Some(&preview_copy))?
             .result;
-        check_page(&applied.document, plan.target)?;
+        check_page(&applied.document, page_size)?;
         if applied.text_measurements.len() != expected.len() {
             return Err(PreviewError::InvalidArtifact);
         }
@@ -224,12 +291,14 @@ pub fn render_piece(
     if let Some(font) = result.missing_fonts.first() {
         return Err(PreviewError::MissingFont(font.requested_family.clone()));
     }
-    let png = verified_pixels(workspace, &result, &revision, plan.target, dpi)?;
+    let png = verified_pixels(workspace, &result, &revision, page_size, dpi)?;
     Ok(PiecePreview {
         project_id: project.id().clone(),
         record: record.clone(),
         piece_id: id,
         size: plan.key,
+        coverage: plan.coverage,
+        adaptation,
         master_sha256: hash.into(),
         composition_sha256: revision,
         png_sha256: result.output_sha256,

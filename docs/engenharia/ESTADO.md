@@ -32,9 +32,13 @@ O [PR #17](https://github.com/leowonidascdr/grade/pull/17) integrou o cálculo d
 
 Integrada pelo [PR #18](https://github.com/leowonidascdr/grade/pull/18) em `ebc7ec4`, com [CI de main aprovada](https://github.com/leowonidascdr/grade/actions/runs/49628750600). O plano de peça permite conferir separadamente os resultados de personalização com objetos e métricas fornecidos pelo chamador. A decisão vale apenas para aquela medição. O resumo geral da lista não dispõe dessas entradas e continua sem verificar textos. A revisão funcional 1.2 registra a aprovação de D05 em 15/12/2026. A prévia renderizada vinculada à decisão, a verificação de fidelidade gráfica e a autorização de produção permanecem pendentes. [Evidências](VERIFICACAO.md#eng-004--revisão-local-de-texto).
 
+## ENG-004 — Prévia de cobertura e recorte
+
+Ensaio local em `feat/eng-004-coverage-preview`. O responsável aprovou a origem, o alinhamento pela sangria inferior e a conversão para pixels demonstrados com 40 contornos reais (D03, revisão funcional 1.3). Rotação e tolerâncias seguem abertas. [Evidências](VERIFICACAO.md#eng-004--prévia-de-cobertura-e-recorte).
+
 ## ENG-004 — Prévia de personalização no TraceDraw
 
-Em revisão em `feat/eng-004-render-preview`, base `ebc7ec4`. O conector renderiza em laboratório uma página nativa com as dimensões da peça e os dados da linha. A imagem inclui metadados de calibração e identificação da composição no resultado. Ainda faltam a ligação com a aprovação, a interface, as operações de adaptação e recorte e a homologação de fidelidade. [Evidências](VERIFICACAO.md#eng-004--prévia-de-personalização-no-tracedraw).
+Integrada pelo [PR #19](https://github.com/leowonidascdr/grade/pull/19) em `1732296`. O conector renderiza em laboratório uma página nativa com as dimensões da peça e os dados da linha. A imagem inclui metadados de calibração e identificação da composição no resultado. Ainda faltam a ligação com a aprovação, a interface e a homologação de fidelidade. [Evidências](VERIFICACAO.md#eng-004--prévia-de-personalização-no-tracedraw).
 
 ## Retomada
 

@@ -81,9 +81,15 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Limites — Núcleo em memória. Persistência entre sessões (D01), política definitiva de reconciliação e campos extras (D06), interface e aprovação de produção permanecem em aberto.
 - Reversão — Retomar a branch de lista e importação. O recorte não migra arquivos existentes.
 
+## ENG-004 — Prévia de cobertura e recorte
+
+- Ensaio local em `feat/eng-004-coverage-preview` sobre `1732296`. D03 aprovada no escopo demonstrado, com rotação e tolerâncias pendentes. VAL-01, COB-01–04, ELE-01–02 e aceites C, D e E. Uma página nativa com fundo e molde identificados. Reutilizar cálculos físicos do núcleo e operações verificadas do conector.
+- Aceite — Conferir 500 × 700 para 580 × 840 mm, sangrias distintas, alinhamento inferior, proteção individual e amostras internas e externas ao recorte. Recusar saída cortada inadvertidamente, ausência de molde e vínculo incompatível. Preservar mestre e estado editável.
+- Limites — Ensaio da ADR-0002 v2, sem exportação, aprovação ou novo protocolo. Reverter adaptador e testes sem migração.
+
 ## ENG-004 — Prévia de personalização no TraceDraw
 
-- Em revisão em `feat/eng-004-render-preview` sobre `ebc7ec4`, VAL-01, ELE-03–04, PLG-02 e D05. Ensaio da ADR-0002 v2 com uma peça em documento nativo de página única no tamanho final, campos identificados por UID e tipografia do mestre.
+- Integrada pelo PR #19 em `1732296`, com revisão humana e CI aprovadas. VAL-01, ELE-03–04, PLG-02 e D05. Ensaio da ADR-0002 v2 com uma peça em documento nativo de página única no tamanho final, campos identificados por UID e tipografia do mestre.
 - Aceite — Renderizar em PNG calibrado dois registros e repetir o primeiro sem contaminação. Conferir contexto de vestimenta, peça, grupo, tamanho, registro e variação. Recusar mestre divergente, tamanho incompatível, alvo inválido ou capacidade indisponível. Preservar mestre e cópia inicial.
 - Limites — Não interpretar variação de cadastro como alteração automática da arte. Sem aprovação, exportação, GUI ou mudanças no contrato IPC. Reverter o adaptador e testes, sem migração.
 
