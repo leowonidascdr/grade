@@ -165,6 +165,12 @@ pub fn apply_plan(
                     .ok_or_else(|| {
                         WorkerError::new(RPC_ERR_TARGET_NOT_FOUND, "mold shape not found")
                     })?;
+                if mold_shape.kind.is_open_curve() {
+                    return Err(WorkerError::new(
+                        RPC_ERR_CLIP_FAILED,
+                        "mold contour must be closed",
+                    ));
+                }
                 match &mold_shape.kind {
                     ShapeKind::Bitmap { .. } => {
                         return Err(WorkerError::new(

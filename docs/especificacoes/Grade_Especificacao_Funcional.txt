@@ -1,6 +1,6 @@
 Grade — Especificação funcional de interação
 
-Versão de revisão 1.2   /   15 de dezembro de 2026
+Versão de revisão 1.3   /   15 de dezembro de 2026
 
 O designer transforma uma lista de produção em peças personalizadas por vestimenta, tamanho e registro. O automatizador administra os dados e as regras. Um editor vetorial, comandado por um plugin, executa a geometria e devolve resultados verificáveis.
 
@@ -406,7 +406,7 @@ Entrada e ação.  Escolher centralização horizontal e alinhamento inferior pa
 
 Efeito.  No exemplo COB-01, sobram 2 cm de largura, 1 cm de cada lado, e a base coincide com a do alvo. O protótipo calcula excedentes para essa referência. A arte real precisa ser posicionada e conferida pelo plugin.
 
-Condições e desvios.  Permitir opções de alinhamento ou deslocamento explícito. Revalidar após deslocar. Sangria assimétrica, contornos girados e sistemas de origem exigem referência física definida antes de autorizar o recorte.
+Condições e desvios.  Permitir opções de alinhamento ou deslocamento explícito. Revalidar após deslocar. Para alvos sem rotação, usar o canto inferior esquerdo do alvo na página como origem local, com X para a direita e Y para cima. Com sangria assimétrica, centralizar na largura expandida e alinhar a base à borda externa da sangria inferior. Converter milímetros em pixels pela calibração da página. Contornos girados aguardam definição em D03.
 
 COB-03   Aplicar transformação global ou individual   [Previsto]
 
@@ -680,9 +680,9 @@ A   Moldes prontos.  Dadas frente e costas P/M/G/GG e uma lista com quantidades,
 
 B   Molde base.  Partir de uma única base com medidas por região. Produzir dois destinos cujos incrementos não sejam uniformes. Conferir cada dimensão e bloquear método sem validação. GEO-03, MED-04.
 
-C   Retângulo integral.  Usar o exemplo 50 × 70 → 58 × 84 cm. Sem sangria, obter 60 × 84 cm, base alinhada e 1 cm de sobra em cada lateral. Com sangria, recalcular usando os quatro lados. Exportar o retângulo completo. GEO-04, COB-01–02.
+C   Retângulo integral.  Usar o exemplo 50 × 70 → 58 × 84 cm. Sem sangria, obter 60 × 84 cm, base alinhada e 1 cm de sobra em cada lateral. Com sangria, recalcular usando os quatro lados e conferir a centralização na largura expandida e a coincidência das bases externas. Exportar o retângulo completo. GEO-04, COB-01–02.
 
-D   Retângulo com recorte.  Com a mesma cobertura e um contorno válido, solicitar recorte. Conferir a retirada das sobras no resultado e a integridade da arte dentro do contorno. COB-04.
+D   Retângulo com recorte.  Com a mesma cobertura e um contorno válido, solicitar recorte. Conferir a retirada das sobras no resultado e a integridade da arte dentro do contorno. A máscara pode ocultar total ou parcialmente um elemento protegido fora do contorno. Esse efeito por si só não exige correção de posição. COB-04.
 
 E   Elemento protegido.  Ampliar fundo em 20% com brasão fixo de 8 cm. Conferir a largura final do brasão, a nova posição pela âncora e as dimensões próprias de número e patrocínio. ELE-01–02.
 
@@ -716,7 +716,7 @@ D01   Identidade e persistência  Definir formato e migração de projetos, rete
 
 D02   Documento e seleção  Definir identidade estável de objetos editados, suporte a múltiplos documentos e páginas, detecção de troca do original e tratamento de grupos transformados. MOD-03–04.
 
-D03   Coordenadas e sangria  Definir origem por página, rotação, calibragem da prévia, tolerâncias e referência da base com sangria assimétrica. A zona inicial é retangular. Outras formas aguardam decisão. COB-02, ARE-01–02.
+D03   Coordenadas e sangria  O responsável aprovou em 15/12/2026 a referência de COB-02 para alvos sem rotação, a calibração da prévia e o alinhamento com sangria assimétrica. Rotação e tolerâncias finais permanecem pendentes. A zona inicial é retangular. Outras formas aguardam decisão. COB-02, ARE-01–02.
 
 D04   Graduação construtiva  Homologar tabelas por cliente, regiões anatômicas, transformação da base e tolerância de medidas por peça antes de disponibilizar geração avançada. GEO-03.
 

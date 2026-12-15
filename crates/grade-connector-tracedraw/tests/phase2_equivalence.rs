@@ -413,6 +413,19 @@ fn phase2_clip_to_mold_powerclip_and_bitmap_mold_refusal() {
     );
     stripe.name = Some("stripe_bg".to_string());
 
+    let mut open = tracedraw_core::BezPath::new();
+    open.move_to((10., 10.));
+    open.line_to((60., 10.));
+    open.line_to((60., 70.));
+    let mut invalid = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Path {
+            path: open,
+            closed: false,
+        },
+    );
+    invalid.name = Some("open_frame".into());
+
     let mut raster = Shape::new(
         engine.new_shape_id(),
         ShapeKind::Bitmap {
@@ -429,6 +442,10 @@ fn phase2_clip_to_mold_powerclip_and_bitmap_mold_refusal() {
         .run_batch(
             "build",
             &[
+                TdCommand::AddShape {
+                    layer,
+                    shape: invalid,
+                },
                 TdCommand::AddShape { layer, shape: mold },
                 TdCommand::AddShape {
                     layer,
@@ -473,6 +490,29 @@ fn phase2_clip_to_mold_powerclip_and_bitmap_mold_refusal() {
             code: RPC_ERR_FLATTENED_TARGET,
             ..
         }
+    ));
+
+    let open_result = session.apply_plan(
+        &ws,
+        ws.working_copy_path(),
+        ws.master_revision_sha256(),
+        vec![PlanOperation::ClipToMold {
+            mold: ObjectTarget::Name {
+                name: "open_frame".into(),
+            },
+            contents: vec![ObjectTarget::Name {
+                name: "stripe_bg".into(),
+            }],
+        }],
+        None,
+    );
+    assert!(open_result.is_err(), "open contour was accepted");
+    assert!(matches!(
+        open_result,
+        Err(ConnectorError::RemoteError {
+            code: grade_connector_ipc::RPC_ERR_CLIP_FAILED,
+            ..
+        })
     ));
 
     // 2. Valid PowerClip into vector mold preserves mold bounds and child page position (COB-04 / D / L).
@@ -1496,5 +1536,285 @@ fn val01_native_preview_follows_the_selected_record_without_reusing_pixels() {
         render_piece(&mut session, &ws, &project, &catalog, &rows[0], id, 96.),
         Err(PreviewError::MasterMismatch)
     ));
+    session.close().unwrap();
+}
+
+#[test]
+fn val01_cover_and_clip_preserve_the_same_physical_composition() {
+    use grade_connector_tracedraw::{
+        Adaptation, PreviewError, PreviewOptions, render_piece_with_options,
+    };
+    use grade_core::{
+        art::{Layout, Operation, Origin, SizeKey},
+        bindings::{BindingRole, EditorObject, EditorSession, MasterSource, SessionState},
+        catalog::Catalog,
+        elements::{ElementRule, FixedSize},
+        geometry::{Align, Insets, Point as Offset, Size as PhysicalSize},
+        import::SpreadsheetWorkbook,
+        project::ProjectDraft,
+    };
+    let dir = TempTestDir::new("cover");
+    let master = dir.path().join("cover.tdraw");
+    let mut engine = Engine::new(Document::new("Coverage", Size::new(700., 940.)));
+    let layer = engine.document().pages[0].layers[0].id;
+    // Concave jersey outline, including a neck opening and side cutouts.
+    let mut outline = tracedraw_core::BezPath::new();
+    outline.move_to((150., 50.));
+    for point in [
+        (550., 50.),
+        (550., 635.),
+        (640., 600.),
+        (640., 785.),
+        (455., 890.),
+        (410., 890.),
+        (350., 830.),
+        (290., 890.),
+        (245., 890.),
+        (60., 785.),
+        (60., 600.),
+        (150., 635.),
+    ] {
+        outline.line_to(point);
+    }
+    outline.close_path();
+    let mut mold = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Path {
+            path: outline,
+            closed: true,
+        },
+    );
+    mold.stroke = None;
+    let mut art = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(20., 30., 520., 730.),
+            radius: 0.,
+            corners: None,
+        },
+    );
+    art.fill = Fill::Solid(Color::rgb8(16, 43, 76));
+    art.stroke = None;
+    // A group with asymmetric stripes must receive exactly one global transform.
+    let mut children = vec![art];
+    for (y, h, color) in [
+        (540., 50., Color::rgb8(21, 135, 156)),
+        (523., 8., Color::WHITE),
+        (105., 18., Color::rgb8(21, 135, 156)),
+    ] {
+        let mut stripe = Shape::new(
+            engine.new_shape_id(),
+            ShapeKind::Rect {
+                rect: Rect::new(20., y, 520., y + h),
+                radius: 0.,
+                corners: None,
+            },
+        );
+        stripe.fill = Fill::Solid(color);
+        stripe.stroke = None;
+        children.push(stripe);
+    }
+    let mut art = Shape::new(engine.new_shape_id(), ShapeKind::Group { children });
+    art.stroke = None;
+    let mut badge = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(230., 340., 310., 420.),
+            radius: 0.,
+            corners: None,
+        },
+    );
+    badge.fill = Fill::Solid(Color::rgb8(255, 199, 62));
+    badge.stroke = None;
+    engine
+        .run_batch(
+            "fixture",
+            &[mold, art, badge]
+                .into_iter()
+                .map(|shape| TdCommand::AddShape { layer, shape })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+    let mut doc = engine.document().clone();
+    doc.assign_uids(&mut 76);
+    tracedraw_io::save_native(&doc, &master).unwrap();
+    let ws = SessionWorkspace::prepare(&master).unwrap();
+    let mut session =
+        ConnectorSession::connect(lab_worker(), SessionConfig::new(ws.session_dir().into()))
+            .unwrap();
+    let mut catalog = Catalog::empty();
+    let section = catalog.create_section(None, "Clube").unwrap();
+    let shirt = catalog.create_garment(&section, "Camisa").unwrap();
+    let mut project = ProjectDraft::new("Equipe").confirm().unwrap();
+    let csv = SpreadsheetWorkbook::from_csv("players.csv", "Peça;Grupo;Tam;Qtd\nCamisa;Padrão;M;1")
+        .unwrap();
+    let rows = project
+        .apply_import(&catalog, &csv, None)
+        .unwrap()
+        .imported_records;
+    let key = SizeKey::from_demand(&project.piece_demand(&catalog, &shirt).unwrap()[0]).unwrap();
+    let art = project.artwork_mut(&shirt).unwrap();
+    let id = art
+        .add_piece("Frente", Origin::Rectangle, Operation::Adapt)
+        .unwrap();
+    let piece = art.piece_mut(id).unwrap();
+    let connected = EditorSession {
+        state: SessionState::Connected,
+        inspect: true,
+        select: true,
+        bounds: true,
+        clip_to_mold: true,
+    };
+    piece
+        .bindings
+        .set_master(
+            &connected,
+            MasterSource {
+                reference: "cover.tdraw".into(),
+                fingerprint: ws.master_revision_sha256().into(),
+            },
+        )
+        .unwrap();
+    piece
+        .set_rectangle(key.clone(), PhysicalSize::new(580., 840.))
+        .unwrap();
+    let obj = |index: usize, w, h| EditorObject {
+        page_id: doc.pages[0].id.raw().to_string(),
+        layer_id: layer.raw().to_string(),
+        object_id: doc.pages[0].layers[0].shapes[index]
+            .uid
+            .unwrap()
+            .to_string(),
+        dimensions: PhysicalSize::new(w, h),
+    };
+    let badge = obj(2, 80., 80.);
+    for (role, object) in [
+        (BindingRole::Background, obj(1, 500., 700.)),
+        (BindingRole::Element, badge.clone()),
+    ] {
+        piece
+            .bindings
+            .bind(&connected, key.clone(), role, object)
+            .unwrap();
+    }
+    piece.layouts.insert(
+        key.clone(),
+        Layout {
+            bleed: Insets::default(),
+            horizontal: Align::Center,
+            vertical: Align::Start,
+            offset: Offset::default(),
+        },
+    );
+    let full = Adaptation::Full {
+        origin: Offset { x: 60., y: 50. },
+    };
+    let clip = Adaptation::ClipToMold;
+    let mut render = |p: &grade_core::project::Project, mode| {
+        render_piece_with_options(
+            &mut session,
+            &ws,
+            p,
+            &catalog,
+            &rows[0],
+            id,
+            PreviewOptions {
+                adaptation: Some(mode),
+                dpi: 25.4,
+            },
+        )
+    };
+    assert!(matches!(
+        render(&project, clip),
+        Err(PreviewError::MissingMold)
+    ));
+    // The full page also contains a frame that has not been associated yet.
+    assert!(matches!(
+        render(&project, full),
+        Err(PreviewError::UnsupportedTemplate)
+    ));
+    let piece = project.artwork_mut(&shirt).unwrap().piece_mut(id).unwrap();
+    piece
+        .bindings
+        .bind(
+            &connected,
+            key.clone(),
+            BindingRole::Mold,
+            obj(0, 580., 840.),
+        )
+        .unwrap();
+    let decode = |bytes: &[u8]| tiny_skia::Pixmap::decode_png(bytes).unwrap();
+    let navy = [16, 43, 76];
+    let gold = [255, 199, 62];
+    let white = [255, 255, 255];
+    let pixel = |image: &tiny_skia::Pixmap, x, y| {
+        let px = image.pixel(x, y).unwrap();
+        [px.red(), px.green(), px.blue()]
+    };
+    let integral = render(&project, full).unwrap();
+    let image = decode(&integral.png);
+    assert_eq!(integral.coverage.unwrap().scale(), 1.2);
+    for (x, y) in [(51, 51), (648, 888), (70, 75)] {
+        assert_eq!(pixel(&image, x, y), navy);
+    }
+    for (x, y) in [(48, 470), (652, 470), (350, 48), (350, 892)] {
+        assert_eq!(pixel(&image, x, y), white);
+    }
+    assert_eq!(pixel(&image, 305, 470), gold);
+    assert_eq!(pixel(&image, 350, 240), [21, 135, 156]);
+    assert_eq!(pixel(&image, 350, 295), white);
+    assert_eq!(pixel(&image, 350, 790), [21, 135, 156]);
+    let clipped = render(&project, clip).unwrap();
+    let mask = decode(&clipped.png);
+    for (x, y) in [(70, 75), (350, 75), (100, 470)] {
+        assert_eq!(pixel(&mask, x, y), white);
+        assert_eq!(pixel(&image, x, y), navy);
+    }
+    for (x, y) in [(350, 470), (350, 125), (350, 840), (305, 470)] {
+        assert_eq!(pixel(&mask, x, y), pixel(&image, x, y));
+    }
+    let piece = project.artwork_mut(&shirt).unwrap().piece_mut(id).unwrap();
+    piece
+        .elements
+        .set_rule(
+            badge.object_id,
+            ElementRule::Protected {
+                size: FixedSize::Original,
+                placement: None,
+            },
+        )
+        .unwrap();
+    let protected = decode(&render(&project, clip).unwrap().png);
+    assert_eq!(pixel(&protected, 305, 470), navy);
+    assert_eq!(pixel(&protected, 312, 470), gold);
+    assert_eq!(pixel(&protected, 350, 240), [21, 135, 156]);
+    let piece = project.artwork_mut(&shirt).unwrap().piece_mut(id).unwrap();
+    piece.layouts.get_mut(&key).unwrap().bleed = Insets {
+        left: 6.,
+        right: 14.,
+        top: 18.,
+        bottom: 10.,
+    };
+    let bleed = decode(&render(&project, full).unwrap().png);
+    // 620 x 868, with 10 mm of excess per side. Origin (44,40) in page coordinates.
+    for (x, y) in [(45, 33), (662, 898)] {
+        assert_eq!(pixel(&bleed, x, y), navy);
+    }
+    for (x, y) in [(42, 470), (666, 470), (350, 30), (350, 902)] {
+        assert_eq!(pixel(&bleed, x, y), white);
+    }
+    assert!(matches!(
+        render(
+            &project,
+            Adaptation::Full {
+                origin: Offset::default()
+            }
+        ),
+        Err(PreviewError::OutsidePage)
+    ));
+    assert_eq!(
+        sha256_hex(&fs::read(&master).unwrap()),
+        ws.master_revision_sha256()
+    );
     session.close().unwrap();
 }
