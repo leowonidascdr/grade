@@ -81,6 +81,12 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Limites — Núcleo em memória. Persistência entre sessões (D01), política definitiva de reconciliação e campos extras (D06), interface e aprovação de produção permanecem em aberto.
 - Reversão — Retomar a branch de lista e importação. O recorte não migra arquivos existentes.
 
+## ENG-004 — Pré-voo local da lista e das peças
+
+- Em revisão local na branch `feat/eng-004-preflight`, base `195fc29`. VAL-02, recálculo de VAL-03, LIS-02 e GEO-01–02.
+- Aceite — Em projeto sintético, separar linhas, unidades e peças físicas. Localizar quantidade inválida, tamanho pendente, falta de peça ou molde e falhas de preparação. Recalcular após correção. Bloquear lista vazia e estouro sem divulgar totais parciais como completos.
+- Limites — Sem aprovação, editor, perfil de saída ou produção. A ausência de bloqueios locais não verifica esses itens. Reverter o recorte no núcleo e seus testes sem alterar dados.
+
 ## ENG-004 — Identificação por grupo
 
 - Em revisão local em `feat/eng-004-identificacao-grupos`, sobre o recorte de graduação proporcional ainda sem commit.

@@ -179,6 +179,15 @@ pub struct PendingRecordIssue {
     pub destination: ProjectStage,
 }
 
+impl PendingRecordIssue {
+    pub(crate) fn new(catalog: &Catalog, record: &ProductionRecord, issue: RecordIssue) -> Self {
+        Self {
+            destination: review_destination_for_issue(catalog, record, &issue),
+            issue,
+        }
+    }
+}
+
 /// Per-record pending entry linking a record to the origin of each of its issues (PRJ-04).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RecordPendingReview {
@@ -724,10 +733,7 @@ impl Project {
                 pending_units = pending_units.saturating_add(qty);
                 let pending_issues = issues
                     .into_iter()
-                    .map(|issue| PendingRecordIssue {
-                        destination: review_destination_for_issue(catalog, record, &issue),
-                        issue,
-                    })
+                    .map(|issue| PendingRecordIssue::new(catalog, record, issue))
                     .collect();
                 pending_records.push(RecordPendingReview {
                     record_id: record.id.clone(),
@@ -1595,7 +1601,7 @@ impl Project {
         catalog.infer_demand(&self.demand_lines())
     }
 
-    fn compute_record_issues(
+    pub(crate) fn compute_record_issues(
         &self,
         catalog: &Catalog,
         record: &ProductionRecord,

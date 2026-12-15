@@ -948,3 +948,11 @@ No Linux, sobre a árvore combinada de #14 antes do registro destas evidências,
 - `cargo build --locked --release --example persistence` e `sh scripts/test_persistence.sh` — saída 0, incluindo recusas esperadas para conflitos e arquivos órfãos.
 
 As execuções locais não cobrem homologação nativa, RIP real, revisão comercial ou liberação. Conferir revisão humana e CI dos PRs e dos respectivos merges no GitHub.
+
+## ENG-004 — Pré-voo local
+
+15/12/2026, Linux, branch `feat/eng-004-preflight`, diff local sobre `195fc29`. VAL-02, recálculo de VAL-03, LIS-02 e GEO-01–02. O relatório separa a demanda física da capacidade de executar a peça. Em duas linhas de quantidades 2 e 1 com frente e costas, são três unidades e seis peças mesmo quando falta a dimensão das costas GG. O erro identifica registro e peça até a correção. Sem configuração de peças o total físico fica incompleto. O cálculo reaproveita a validação da lista e a preparação de peça sem percorrer a lista novamente a cada peça.
+
+- `cargo test --locked -p grade-core --test preflight` — falha inicial por API ausente. Dois defeitos reproduzidos durante o desenvolvimento foram corrigidos. Uma linha incompleta ocultava o estouro de valores conhecidos e uma quantidade inválida ocultava a falta de peças. Após as correções, sete testes passaram, incluindo a ordem das linhas, correção, localização e destinos de revisão.
+- `sh scripts/verify.sh` — saída 0 nos cinco gates com 148 testes aprovados, nenhum ignorado e avisos de versões duplicadas preservados. Sem novas dependências. Registros documentais finalizados após a execução.
+- A preparação detalhada aguarda a resolução das pendências da linha. Cada peça informa a primeira falha de preparação. O relatório é uma consulta local e não constitui aprovação. Avisos de texto, editor, perfil de saída e invalidação de aprovações persistentes ficam fora deste recorte. Revisão humana e CI remota pendentes.

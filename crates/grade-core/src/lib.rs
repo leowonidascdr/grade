@@ -10,6 +10,7 @@ pub mod elements;
 pub mod geometry;
 pub mod grading;
 pub mod import;
+pub mod preflight;
 pub mod project;
 pub mod records;
 pub mod roster;
