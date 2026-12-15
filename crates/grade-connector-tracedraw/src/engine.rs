@@ -167,6 +167,16 @@ pub fn load_verified_document(
 
 /// Runs post-load TraceDraw engine setup (ID reservation, embedded fonts, text flow, CMYK ICC, bitmap FX).
 pub fn prepare_loaded_document(doc: &mut Document, warnings: &mut Vec<String>) {
+    prepare_with_black_point_compensation(doc, warnings, false);
+}
+
+/// Keep the worker's existing policy while the RGB export lab compares the
+/// pinned desktop defaults. Set the ICC engine before preparing bitmap effects.
+pub(crate) fn prepare_with_black_point_compensation(
+    doc: &mut Document,
+    warnings: &mut Vec<String>,
+    bpc: bool,
+) {
     reserve_existing_ids(doc);
 
     if !doc.fonts.is_empty() {
@@ -181,7 +191,7 @@ pub fn prepare_loaded_document(doc: &mut Document, warnings: &mut Vec<String>) {
                     None,
                     Some(profile),
                     tracedraw_core::icc::Intent::default(),
-                    false,
+                    bpc,
                 ));
             }
             _ => {

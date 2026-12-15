@@ -1,9 +1,9 @@
 use std::fs;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
@@ -18,7 +18,8 @@ use crate::protocol::{
     PlanOperation, RenderPreviewParams, RenderPreviewResult, SessionState, read_bounded_line,
 };
 use crate::telemetry::{MemoryTelemetrySnapshot, sample_process_memory};
-use crate::{ConnectorError, SessionWorkspace, sha256_hex};
+use crate::workspace::file_sha256;
+use crate::{ConnectorError, SessionWorkspace};
 
 /// Default handshake timeout aligned with ENG-002 and ADR-0002 v2.
 pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -40,6 +41,8 @@ pub struct SessionConfig {
     pub handshake_timeout: Duration,
     pub request_timeout: Duration,
     pub max_frame_bytes: usize,
+    #[cfg(target_os = "linux")]
+    pub isolate_network: bool,
 }
 
 impl SessionConfig {
@@ -50,7 +53,18 @@ impl SessionConfig {
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
+            #[cfg(target_os = "linux")]
+            isolate_network: false,
         }
+    }
+
+    /// Require a fresh Linux network namespace. The supervisor never retries without isolation.
+    /// Requires util-linux unshare and permission to create unprivileged user namespaces.
+    #[cfg(target_os = "linux")]
+    #[must_use]
+    pub fn with_isolated_network(mut self) -> Self {
+        self.isolate_network = true;
+        self
     }
 }
 
@@ -95,6 +109,11 @@ pub struct ExportRequest {
     pub text_as_curves: bool,
 }
 
+struct OutgoingFrame {
+    encoded: String,
+    written: mpsc::Sender<std::io::Result<()>>,
+}
+
 enum ReaderEvent {
     Line { text: String, bytes: usize },
     Eof,
@@ -104,15 +123,15 @@ enum ReaderEvent {
 /// Supervised out-of-process connector session communicating over local stdin/stdout JSON-RPC 2.0.
 pub struct ConnectorSession {
     child: Child,
-    stdin: Option<ChildStdin>,
+    session_dir: PathBuf,
+    stdin: Option<mpsc::Sender<OutgoingFrame>>,
     rx: mpsc::Receiver<ReaderEvent>,
-    stdout_thread: Option<JoinHandle<()>>,
-    stderr_thread: Option<JoinHandle<()>>,
     stderr_log: Arc<Mutex<String>>,
     next_id: u64,
     request_timeout: Duration,
     diagnosis: DiagnoseSessionResult,
     closed: bool,
+    economic: bool,
 }
 
 impl ConnectorSession {
@@ -124,32 +143,66 @@ impl ConnectorSession {
     /// Returns explicit [`ConnectorError`] variants for missing binary, spawn failure, timeout,
     /// malformed/oversized frames, mismatched IDs, EOF, or contract incompatibility.
     pub fn connect(binary_path: &Path, config: SessionConfig) -> Result<Self, ConnectorError> {
+        Self::spawn_session(binary_path, config, false)
+    }
+
+    /// Opt in only for headless connectors that support the economic startup flag.
+    pub fn connect_economic(
+        binary_path: &Path,
+        config: SessionConfig,
+    ) -> Result<Self, ConnectorError> {
+        Self::spawn_session(binary_path, config, true)
+    }
+
+    fn spawn_session(
+        binary_path: &Path,
+        config: SessionConfig,
+        economic: bool,
+    ) -> Result<Self, ConnectorError> {
         if !binary_path.is_file() {
             return Err(ConnectorError::BinaryNotFound(binary_path.to_path_buf()));
         }
 
-        let mut cmd = Command::new(binary_path);
+        let binary_path = fs::canonicalize(binary_path)?;
+        let session_dir = fs::canonicalize(&config.session_dir)?;
+        #[cfg(target_os = "linux")]
+        let mut cmd = if config.isolate_network {
+            // unshare execs the binary in place, preserving the worker PID used by telemetry.
+            let mut launcher = Command::new("/usr/bin/unshare");
+            launcher
+                .args(["--user", "--map-current-user", "--net", "--"])
+                .arg(&binary_path);
+            launcher
+        } else {
+            Command::new(&binary_path)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let mut cmd = Command::new(&binary_path);
+        if economic {
+            cmd.arg("--economic");
+        }
         cmd.arg("--session-dir")
-            .arg(&config.session_dir)
+            .arg(&session_dir)
+            .current_dir(&session_dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .env_remove("DISPLAY")
-            .env_remove("WAYLAND_DISPLAY")
-            .env_remove("WAYLAND_SOCKET")
-            .env_remove("HTTP_PROXY")
-            .env_remove("HTTPS_PROXY")
-            .env_remove("ALL_PROXY")
-            .env_remove("http_proxy")
-            .env_remove("https_proxy")
-            .env_remove("all_proxy")
+            .env_clear()
+            .env("HOME", &session_dir)
+            .env("TMPDIR", &session_dir)
+            .env("TEMP", &session_dir)
+            .env("TMP", &session_dir)
             .env("NO_COLOR", "1");
+        #[cfg(windows)]
+        if let Some(root) = std::env::var_os("SystemRoot") {
+            cmd.env("SystemRoot", root);
+        }
 
         let mut child = cmd
             .spawn()
             .map_err(|e| ConnectorError::SpawnFailed(e.to_string()))?;
 
-        let stdin = child
+        let mut stdin = child
             .stdin
             .take()
             .ok_or_else(|| ConnectorError::SpawnFailed("child stdin unavailable".to_string()))?;
@@ -162,9 +215,22 @@ impl ConnectorSession {
             .take()
             .ok_or_else(|| ConnectorError::SpawnFailed("child stderr unavailable".to_string()))?;
 
-        let (tx, rx) = mpsc::channel();
+        // One request at a time. Never block the supervisor on a full pipe or join a
+        // reader whose descriptor is held open by a descendant of the worker.
+        let (writer, frames) = mpsc::channel::<OutgoingFrame>();
+        thread::spawn(move || {
+            for frame in frames {
+                let sent = stdin
+                    .write_all(frame.encoded.as_bytes())
+                    .and_then(|_| stdin.flush());
+                if frame.written.send(sent).is_err() {
+                    break;
+                }
+            }
+        });
+        let (tx, rx) = mpsc::sync_channel(1);
         let max_frame_bytes = config.max_frame_bytes;
-        let stdout_thread = thread::spawn(move || {
+        thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
                 match read_bounded_line(&mut reader, max_frame_bytes) {
@@ -188,7 +254,7 @@ impl ConnectorSession {
 
         let stderr_log = Arc::new(Mutex::new(String::new()));
         let stderr_sink = Arc::clone(&stderr_log);
-        let stderr_thread = thread::spawn(move || {
+        thread::spawn(move || {
             let mut limited = stderr.take(MAX_STDERR_BYTES as u64);
             let mut raw = Vec::new();
             let _ = limited.read_to_end(&mut raw);
@@ -212,15 +278,15 @@ impl ConnectorSession {
 
         let mut session = Self {
             child,
-            stdin: Some(stdin),
+            session_dir,
+            stdin: Some(writer),
             rx,
-            stdout_thread: Some(stdout_thread),
-            stderr_thread: Some(stderr_thread),
             stderr_log,
             next_id: 1,
             request_timeout: config.request_timeout,
             diagnosis: placeholder_diagnosis,
             closed: false,
+            economic,
         };
 
         let params = DiagnoseSessionParams {
@@ -342,7 +408,7 @@ impl ConnectorSession {
         if self.closed {
             return Err(ConnectorError::SessionClosed);
         }
-        let verified_path = workspace.validate_worker_path(working_copy_path)?;
+        let verified_path = self.validate_input(workspace, working_copy_path)?;
         let params = InspectWorkingCopyParams {
             session_id: self.diagnosis.session_id.clone(),
             working_copy_path: verified_path.to_string_lossy().into_owned(),
@@ -388,7 +454,7 @@ impl ConnectorSession {
         if self.closed {
             return Err(ConnectorError::SessionClosed);
         }
-        let verified_input = workspace.validate_worker_path(working_copy_path)?;
+        let verified_input = self.validate_input(workspace, working_copy_path)?;
         let verified_output = match output_path {
             Some(path) => Some(
                 workspace
@@ -407,21 +473,20 @@ impl ConnectorSession {
         };
         let (result, response_frame_bytes): (ApplyPlanResult, usize) = self.call_with_timeout(
             METHOD_APPLY_PLAN,
-            serde_json::to_value(params).map_err(|e| {
+            serde_json::to_value(&params).map_err(|e| {
                 ConnectorError::InvalidJsonFrame(format!("serialize apply_plan params: {e}"))
             })?,
             self.request_timeout,
             false,
         )?;
-
-        let saved_path = workspace.validate_worker_path(Path::new(&result.working_copy_path))?;
-        let disk_hash = sha256_hex(&fs::read(&saved_path)?);
-        if disk_hash != result.revision_sha256 {
-            return Err(ConnectorError::RevisionMismatch {
-                expected: result.revision_sha256,
-                actual: disk_hash,
-            });
-        }
+        self.verify_artifact(
+            workspace,
+            METHOD_APPLY_PLAN,
+            &result.session_id,
+            &result.working_copy_path,
+            params.output_path.as_deref(),
+            &result.revision_sha256,
+        )?;
 
         Ok(MeasuredPlan {
             result,
@@ -447,7 +512,7 @@ impl ConnectorSession {
         if self.closed {
             return Err(ConnectorError::SessionClosed);
         }
-        let verified_input = workspace.validate_worker_path(working_copy_path)?;
+        let verified_input = self.validate_input(workspace, working_copy_path)?;
         let verified_output = workspace.validate_staging_output(output_path)?;
         let params = RenderPreviewParams {
             session_id: self.diagnosis.session_id.clone(),
@@ -459,21 +524,20 @@ impl ConnectorSession {
         };
         let (result, response_frame_bytes): (RenderPreviewResult, usize) = self.call_with_timeout(
             METHOD_RENDER_PREVIEW,
-            serde_json::to_value(params).map_err(|e| {
+            serde_json::to_value(&params).map_err(|e| {
                 ConnectorError::InvalidJsonFrame(format!("serialize render_preview params: {e}"))
             })?,
             self.request_timeout,
             false,
         )?;
-
-        let out_path = workspace.validate_worker_path(Path::new(&result.output_path))?;
-        let disk_hash = sha256_hex(&fs::read(&out_path)?);
-        if disk_hash != result.output_sha256 {
-            return Err(ConnectorError::RevisionMismatch {
-                expected: result.output_sha256,
-                actual: disk_hash,
-            });
-        }
+        self.verify_artifact(
+            workspace,
+            METHOD_RENDER_PREVIEW,
+            &result.session_id,
+            &result.output_path,
+            Some(params.output_path.as_str()),
+            &result.output_sha256,
+        )?;
 
         Ok(MeasuredPreview {
             result,
@@ -494,7 +558,7 @@ impl ConnectorSession {
         if self.closed {
             return Err(ConnectorError::SessionClosed);
         }
-        let verified_input = workspace.validate_worker_path(&request.working_copy_path)?;
+        let verified_input = self.validate_input(workspace, &request.working_copy_path)?;
         let verified_output = workspace.validate_staging_output(&request.output_path)?;
         let params = ExportUnitParams {
             session_id: self.diagnosis.session_id.clone(),
@@ -509,21 +573,20 @@ impl ConnectorSession {
         };
         let (result, response_frame_bytes): (ExportUnitResult, usize) = self.call_with_timeout(
             METHOD_EXPORT_UNIT,
-            serde_json::to_value(params).map_err(|e| {
+            serde_json::to_value(&params).map_err(|e| {
                 ConnectorError::InvalidJsonFrame(format!("serialize export_unit params: {e}"))
             })?,
             self.request_timeout,
             false,
         )?;
-
-        let out_path = workspace.validate_worker_path(Path::new(&result.output_path))?;
-        let disk_hash = sha256_hex(&fs::read(&out_path)?);
-        if disk_hash != result.output_sha256 {
-            return Err(ConnectorError::RevisionMismatch {
-                expected: result.output_sha256,
-                actual: disk_hash,
-            });
-        }
+        self.verify_artifact(
+            workspace,
+            METHOD_EXPORT_UNIT,
+            &result.session_id,
+            &result.output_path,
+            Some(params.output_path.as_str()),
+            &result.output_sha256,
+        )?;
 
         Ok(MeasuredExport {
             result,
@@ -556,6 +619,56 @@ impl ConnectorSession {
         Ok(result)
     }
 
+    fn validate_input(
+        &self,
+        workspace: &SessionWorkspace,
+        path: &Path,
+    ) -> Result<PathBuf, ConnectorError> {
+        if self.session_dir != workspace.session_dir() {
+            return Err(ConnectorError::MasterSecurityViolation(
+                "workspace does not belong to this session".into(),
+            ));
+        }
+        workspace.validate_worker_path(path)
+    }
+
+    fn verify_artifact(
+        &mut self,
+        workspace: &SessionWorkspace,
+        method: &str,
+        session_id: &str,
+        path: &str,
+        expected_path: Option<&str>,
+        hash: &str,
+    ) -> Result<(), ConnectorError> {
+        let verify = || {
+            let saved = workspace.validate_worker_path(Path::new(path))?;
+            if self.diagnosis.session_id != session_id
+                || expected_path.is_some_and(|p| Path::new(p) != saved)
+            {
+                return Err(ConnectorError::InvalidJsonFrame(
+                    "unexpected session or artifact path".into(),
+                ));
+            }
+            let actual = file_sha256(&saved)?;
+            if actual != hash {
+                return Err(ConnectorError::RevisionMismatch {
+                    expected: hash.into(),
+                    actual,
+                });
+            }
+            Ok(())
+        };
+        verify().map_err(|source| {
+            self.closed = true;
+            self.wait_or_terminate();
+            ConnectorError::Indeterminate {
+                method: method.into(),
+                source: Box::new(source),
+            }
+        })
+    }
+
     fn call_with_timeout<T: DeserializeOwned>(
         &mut self,
         method: &str,
@@ -563,6 +676,16 @@ impl ConnectorSession {
         timeout: Duration,
         is_handshake: bool,
     ) -> Result<(T, usize), ConnectorError> {
+        if self.economic
+            && matches!(
+                method,
+                METHOD_APPLY_PLAN | METHOD_RENDER_PREVIEW | METHOD_EXPORT_UNIT
+            )
+            && crate::economy::Economy::critical(crate::economy::Economy::available_pct())
+        {
+            // No frame was sent. Read-only diagnostics and graceful close remain available.
+            return Err(ConnectorError::MemoryPressure);
+        }
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
 
@@ -571,28 +694,72 @@ impl ConnectorSession {
             .map_err(|e| ConnectorError::InvalidJsonFrame(format!("encode request: {e}")))?;
         encoded.push('\n');
 
-        let stdin = self.stdin.as_mut().ok_or(ConnectorError::SessionClosed)?;
-        stdin.write_all(encoded.as_bytes())?;
-        stdin.flush()?;
-
-        let (line, bytes) = match self.rx.recv_timeout(timeout) {
-            Ok(ReaderEvent::Line { text, bytes }) => (text, bytes),
-            Ok(ReaderEvent::Eof) => return Err(ConnectorError::UnexpectedEof),
-            Ok(ReaderEvent::Error(err)) => return Err(err),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
+        let result = self.exchange(id, encoded, timeout, is_handshake);
+        match result {
+            Ok(_) | Err(ConnectorError::RemoteError { .. }) => result,
+            Err(err) if is_handshake => Err(err),
+            Err(err) => {
+                // A late reply must never be consumed by the next operation.
                 self.closed = true;
-                return Err(if is_handshake {
-                    ConnectorError::HandshakeTimeout(timeout)
+                self.wait_or_terminate();
+                if matches!(
+                    method,
+                    METHOD_APPLY_PLAN | METHOD_RENDER_PREVIEW | METHOD_EXPORT_UNIT
+                ) {
+                    Err(ConnectorError::Indeterminate {
+                        method: method.to_owned(),
+                        source: Box::new(err),
+                    })
                 } else {
-                    ConnectorError::RequestTimeout(timeout)
-                });
+                    Err(err)
+                }
             }
-            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(ConnectorError::UnexpectedEof),
+        }
+    }
+
+    fn exchange<T: DeserializeOwned>(
+        &mut self,
+        id: u64,
+        encoded: String,
+        timeout: Duration,
+        is_handshake: bool,
+    ) -> Result<(T, usize), ConnectorError> {
+        let started = Instant::now();
+        let receive_error = |err| match err {
+            mpsc::RecvTimeoutError::Disconnected => ConnectorError::UnexpectedEof,
+            mpsc::RecvTimeoutError::Timeout if is_handshake => {
+                ConnectorError::HandshakeTimeout(timeout)
+            }
+            mpsc::RecvTimeoutError::Timeout => ConnectorError::RequestTimeout(timeout),
+        };
+        let stdin = self.stdin.as_ref().ok_or(ConnectorError::SessionClosed)?;
+        let (written, ack) = mpsc::channel();
+        stdin
+            .send(OutgoingFrame { encoded, written })
+            .map_err(|_| ConnectorError::UnexpectedEof)?;
+        let send_result = ack.recv_timeout(timeout).map_err(receive_error)?;
+        // A child can emit malformed diagnostics on stdout and exit before reading the
+        // request. Preserve the framing error independently of pipe scheduling, but
+        // never accept a result if the request was not delivered.
+        let broken_pipe = match send_result {
+            Ok(()) => false,
+            Err(err) if err.kind() == std::io::ErrorKind::BrokenPipe => true,
+            Err(err) => return Err(ConnectorError::Io(err)),
+        };
+
+        let remaining = timeout.saturating_sub(started.elapsed());
+        let (line, bytes) = match self.rx.recv_timeout(remaining).map_err(receive_error)? {
+            ReaderEvent::Line { text, bytes } => (text, bytes),
+            ReaderEvent::Eof => return Err(ConnectorError::UnexpectedEof),
+            ReaderEvent::Error(err) => return Err(err),
         };
 
         let response: JsonRpcResponse = serde_json::from_str(&line)
             .map_err(|e| ConnectorError::InvalidJsonFrame(e.to_string()))?;
 
+        if broken_pipe {
+            return Err(ConnectorError::UnexpectedEof);
+        }
         if response.jsonrpc != "2.0" {
             return Err(ConnectorError::InvalidJsonFrame(format!(
                 "unexpected jsonrpc version: {}",
@@ -605,6 +772,11 @@ impl ConnectorSession {
                 actual: response.id,
             });
         }
+        if response.error.is_some() && response.result.is_some() {
+            return Err(ConnectorError::InvalidJsonFrame(
+                "ambiguous response with result and error".into(),
+            ));
+        }
         if let Some(err) = response.error {
             return Err(ConnectorError::RemoteError {
                 code: err.code,
@@ -614,6 +786,12 @@ impl ConnectorSession {
         let result_value = response.result.ok_or_else(|| {
             ConnectorError::InvalidJsonFrame("missing result field in response".to_string())
         })?;
+        if !is_handshake && result_value["session_id"].as_str() != Some(&self.diagnosis.session_id)
+        {
+            return Err(ConnectorError::InvalidJsonFrame(
+                "unexpected session id".into(),
+            ));
+        }
         let parsed: T = serde_json::from_value(result_value)
             .map_err(|e| ConnectorError::InvalidJsonFrame(format!("invalid result schema: {e}")))?;
         Ok((parsed, bytes))
@@ -636,12 +814,6 @@ impl ConnectorSession {
                 }
             }
         }
-        if let Some(handle) = self.stdout_thread.take() {
-            let _ = handle.join();
-        }
-        if let Some(handle) = self.stderr_thread.take() {
-            let _ = handle.join();
-        }
     }
 
     fn terminate_child_best_effort(&mut self) {
@@ -649,9 +821,6 @@ impl ConnectorSession {
         let _ = self.stdin.take();
         let _ = self.child.kill();
         let _ = self.child.wait();
-        // Detach reader threads on forced abort so a leaked grandchild pipe cannot block shutdown.
-        let _ = self.stdout_thread.take();
-        let _ = self.stderr_thread.take();
     }
 }
 

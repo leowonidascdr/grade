@@ -8,7 +8,12 @@ publish = false
 name = "grade-connector-tracedraw"
 path = "src/main.rs"
 
+[features]
+lab-turbo = ["dep:turbojpeg"]
+
 [dependencies]
+turbojpeg = { version = "1.6", optional = true, default-features = false, features = ["cmake", "require-simd"] }
+grade-core = { path = "../grade-core" }
 flate2 = "1"
 grade-connector-ipc = { path = "../grade-connector-ipc" }
 serde = "1"
@@ -20,4 +25,18 @@ tracedraw-render = { git = "https://github.com/tracedraw/tracedraw.git", rev = "
 tracedraw-text = { git = "https://github.com/tracedraw/tracedraw.git", rev = "03e60a940df1db0c940774d67c9dc8d1ef0cb3ef" }
 
 [dev-dependencies]
+ed25519-dalek = { version = "3.0", default-features = false }
 tiny-skia = "0.12"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+
+[[example]]
+name = "economic_batch"
+test = true
+
+[[example]]
+name = "cdr_batch"
+required-features = ["lab-turbo"]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["fs"] }

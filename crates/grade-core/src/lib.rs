@@ -2,6 +2,7 @@
 
 pub mod areas;
 pub mod art;
+pub mod authorization;
 pub mod bindings;
 pub mod catalog;
 pub mod dimension_expr;
@@ -11,6 +12,7 @@ pub mod grading;
 pub mod import;
 pub mod project;
 pub mod records;
+pub mod roster;
 pub mod sizing;
 
 use std::num::{NonZeroU64, ParseIntError};

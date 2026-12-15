@@ -589,3 +589,69 @@ fn phase1_inspects_clip_frame_svgz_and_rejects_unsupported_format() {
     ));
     assert!(sess.close().expect("close bin").closed);
 }
+
+#[test]
+fn phase4_production_worker_requires_authorization_before_any_output() {
+    use grade_connector_ipc::{ExportFormat, ExportRequest, RPC_ERR_SECURITY_VIOLATION};
+    let dir = TempTestDir::new("production-locked");
+    let master = dir.path().join("master.svg");
+    fs::write(&master, SAMPLE_SVG_30MM).unwrap();
+    let ws = SessionWorkspace::prepare(&master).unwrap();
+    let mut session = ConnectorSession::connect(
+        Path::new(WORKER_BIN),
+        SessionConfig::new(ws.session_dir().to_owned()),
+    )
+    .unwrap();
+    session.inspect_working_copy(&ws).unwrap();
+    let output = ws.staging_path("protected.png").unwrap();
+    let src = ws.working_copy_path();
+    let hash = ws.master_revision_sha256();
+    let errors = [
+        session
+            .render_preview(&ws, src, hash, 0, 96., &output)
+            .unwrap_err(),
+        session
+            .apply_plan(&ws, src, hash, vec![], Some(&output))
+            .unwrap_err(),
+        session
+            .export_unit(
+                &ws,
+                ExportRequest {
+                    working_copy_path: src.into(),
+                    expected_revision_sha256: hash.into(),
+                    output_path: output.clone(),
+                    format: ExportFormat::Pdf,
+                    page_index: 0,
+                    dpi: None,
+                    cdr_version: None,
+                    text_as_curves: false,
+                },
+            )
+            .unwrap_err(),
+    ];
+    for err in errors {
+        assert!(
+            matches!(
+                err,
+                ConnectorError::RemoteError {
+                    code: RPC_ERR_SECURITY_VIOLATION,
+                    ..
+                }
+            ),
+            "{err}"
+        );
+    }
+    assert!(
+        session
+            .diagnosis()
+            .capabilities
+            .iter()
+            .filter(|c| matches!(
+                c.name.as_str(),
+                "render_preview" | "apply_plan" | "export_unit" | "clip_to_mold"
+            ))
+            .all(|c| c.status == CapabilityStatus::Unavailable)
+    );
+    assert!(!output.exists());
+    session.close().unwrap();
+}
