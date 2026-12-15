@@ -164,7 +164,8 @@ fn plg_04_handles_timeout_invalid_json_id_mismatch_oversized_frame_and_incompati
     ));
 
     // 2. Invalid JSON on stdout
-    let garbage = write_mock_worker_script(dir.path(), "garbage.sh", "printf 'not-json\\n'");
+    let garbage =
+        write_mock_worker_script(dir.path(), "garbage.sh", "read line; printf 'not-json\\n'");
     let cfg = SessionConfig::new(dir.path().to_path_buf());
     assert!(matches!(
         ConnectorSession::connect(&garbage, cfg),
@@ -208,7 +209,7 @@ fn plg_04_handles_timeout_invalid_json_id_mismatch_oversized_frame_and_incompati
     ));
 
     // 6. Unexpected EOF (worker exits cleanly without answering)
-    let eof = write_mock_worker_script(dir.path(), "eof.sh", "exit 0");
+    let eof = write_mock_worker_script(dir.path(), "eof.sh", "read line; exit 0");
     let cfg = SessionConfig::new(dir.path().to_path_buf());
     assert!(matches!(
         ConnectorSession::connect(&eof, cfg),
