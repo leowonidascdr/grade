@@ -228,7 +228,7 @@ fn create_private_file(path: &Path) -> std::io::Result<File> {
 
 fn create_session_directory() -> std::io::Result<PathBuf> {
     let base = fs::canonicalize(std::env::temp_dir())?;
-    let mut builder = fs::DirBuilder::new();
+    let builder = &mut fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
