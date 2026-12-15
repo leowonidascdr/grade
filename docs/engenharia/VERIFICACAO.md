@@ -254,3 +254,24 @@ Em 15/12/2026, por solicitação expressa do responsável pelo produto, a implem
 - D06 provisória. O cliente é localizado por texto sem distinção de caixa, acentos ou espaços repetidos. O usuário pode revisar e ajustar a proposta. Duplicados com nome ou número comparam ambos os campos, vestimenta, grupo, tamanho e variação. Quantidade não distingue linhas. A prévia compara com a lista anterior só ao acrescentar. Nunca mescla ou exclui. Homônimos sem vínculo único permanecem para revisão. Campos extras continuam pendentes.
 - O leitor trata XML em UTF-8 e formatos simples de zeros. Não calcula fórmulas. Limites iniciais de 32 MiB de arquivo, 64 abas, 100 mil linhas por aba, 256 colunas e um milhão de células no total. Rever limites com amostras representativas.
 - Aguardam revisão humana, CI multiplataforma e integração autorizada das branches anteriores.
+
+## ENG-004 — Moldes, geometria e personalização
+
+Em 15/12/2026, a branch `feat/eng-004-moldes-arte` foi aberta sobre a árvore local de projetos e planilhas, ainda com alterações sem commit. O ponto de partida tem 74 testes após a dispensa de CAT-08.
+
+### Implementação e decisões provisórias
+
+- MOD-01–04 e GEO-01–04. Cada vestimenta do projeto reúne peças independentes. A biblioteca conserva cópias por revisão na sessão. Aplicar uma revisão substitui a configuração da vestimenta escolhida e exige nova conferência das fontes vinculadas. A demanda identifica grupo e tamanho. A preparação distingue personalização, adaptação e ambas. GEO-03 permanece bloqueada.
+- O adaptador `grade-art-source` usa a versão 0.10.9 de `sha2`, já presente no arquivo de versões, para comparar o conteúdo em disco sem alterar o mestre. Na atualização, o chamador fornece o mesmo caminho e os objetos observados. O núcleo compara página, camada, identificador e dimensões. Variações até 0,000001 mm são tratadas como ruído numérico. A identidade após edição depende de D02.
+- COB-01–04. Origem física inferior esquerda, eixos para a direita e para cima, em mm. A sangria é aplicada antes do alinhamento. O recorte usa máscara de um polígono simples de até 4.096 vértices e calcula os trechos de segmentos que ficam dentro do molde. Exige vínculo e capacidade para o plano da peça. Curvas devem ser convertidas pelo adaptador. Furos e contornos compostos ficam fora deste recorte.
+- ARE-01–04. A tela usa eixo vertical para baixo. Origem, escala, rotação e zoom vêm da calibração. Uma referência relativa é recalculada por tamanho e admite exceção manual da área. A resolução sinaliza dependências para revisão. D03 exige validação física no editor.
+- ELE-01–04. As transformações evitam reaplicar escala aos filhos de um grupo. Objetos fundidos à imagem e conflitos de espaço geram avisos. A medição do nome é fornecida pelo chamador com a fonte efetiva. Ajustes limitados exigem prévia. D05 permanece aberta.
+
+### Verificação local e retomada
+
+As primeiras execuções dos testes específicos demonstraram a ausência das APIs de arte, geometria, áreas, elementos, vínculos e leitura do mestre. Durante a integração foram corrigidos o arredondamento da cobertura, o deslocamento de áreas ancoradas e o aviso de objeto protegido ausente ou fora dos limites.
+
+- `cargo test -p grade-core --test geometry --test art --test areas --test bindings --test elements` e `cargo test -p grade-art-source --locked` exercitam 22 testes novos. O ensaio de disco altera o conteúdo sem alterar o comprimento, confirma a nova origem e detecta a remoção.
+- `sh scripts/verify.sh` aprovado em Linux, **96 testes**. Formatação, compilação, análise estática e controle de dependências aprovados. Permanecem 16 avisos de versões múltiplas.
+- Cenários de domínio A e C–H. A arte de 500 × 700 mm cobre 580 × 840 mm com escala 1,20 e sobra de 10 mm por lateral. O brasão fica com 80 mm de largura na área ligada à gola. Os testes de texto usam métricas sintéticas.
+- Pendente revisão humana, CI multiplataforma e homologação gráfica. Não houve gravação em editor, aprovação de produção, publicação nem implementação de persistência.

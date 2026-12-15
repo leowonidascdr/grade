@@ -76,6 +76,14 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Limites — Núcleo em memória. Persistência entre sessões (D01), política definitiva de reconciliação e campos extras (D06), interface e aprovação de produção permanecem em aberto.
 - Reversão — Retomar a branch de lista e importação. O recorte não migra arquivos existentes.
 
+## ENG-004 — Moldes, geometria e personalização
+
+- Estado — Em revisão local em `feat/eng-004-moldes-arte`, com as alterações ainda não integradas de projetos e planilhas. [Evidências](VERIFICACAO.md#eng-004--moldes-geometria-e-personalização).
+- Escopo — MOD-01–04, GEO-01, GEO-02 e GEO-04, COB-01–04, ARE-01–04 e ELE-01–04 no núcleo. Biblioteca em memória, peças por vestimenta, demanda por grupo e tamanho, conferência de origem, cálculos e regras de composição.
+- Aceite — Exercitar A e C–F com entradas sintéticas. Verificar versões isoladas, original alterado ou indisponível, excesso por lado, alinhamento, recorte côncavo, calibração, tamanho físico protegido e nome que excede o espaço disponível.
+- Limites — GEO-03 permanece indisponível. Execução e conferência no editor, persistência e homologação das decisões D01–05 seguem abertas.
+- Reversão — Retirar as alterações deste recorte, preservando o bloco de projetos e planilhas e a dispensa de CAT-08.
+
 ## ENG-004 — Desenho da integração de produção com TraceDraw
 
 - Tipo — arquitetura / investigação. Prioridade — marco 3.

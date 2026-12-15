@@ -345,6 +345,7 @@ impl ProjectDraft {
     pub fn confirm(&self) -> Result<Project, MissingProjectName> {
         let name = normalize_project_name(&self.name)?;
         Ok(Project {
+            artwork: HashMap::new(),
             id: next_project_id(),
             name,
             metadata: self.metadata.clone(),
@@ -578,6 +579,7 @@ impl ProjectSpace {
 
 #[derive(Clone, Debug)]
 pub struct Project {
+    pub(crate) artwork: HashMap<GarmentId, crate::art::Artwork>,
     id: ProjectId,
     name: String,
     metadata: ProjectMetadata,

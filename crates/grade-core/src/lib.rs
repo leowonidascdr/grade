@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 
+pub mod areas;
+pub mod art;
+pub mod bindings;
 pub mod catalog;
+pub mod elements;
+pub mod geometry;
 pub mod import;
 pub mod project;
 pub mod records;
