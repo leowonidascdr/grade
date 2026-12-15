@@ -1,6 +1,11 @@
 # Backlog oficial local
 
 A fila segue a redução de risco das [Diretrizes de engenharia §13](../especificacoes/MANIFESTO.md). Os cartões de marco serão detalhados em incrementos pequenos quando cumprirem a [Definition of Ready](FLUXO.md).
+## ENG-001 — Manutenção da matriz de CI (2026-12-15)
+
+- Em revisão local, conforme decisão do responsável e diretrizes §9. Em PR para `main` e push em `main`, exigir os cinco gates em Ubuntu e Windows, sem agendar macOS.
+- Risco de regressões específicas em Mac até a homologação nativa. Para reverter, restaurar a matriz anterior sob revisão. [Evidências](VERIFICACAO.md#eng-001--matriz-de-ci).
+
 
 ## ENG-001 — Fundação
 

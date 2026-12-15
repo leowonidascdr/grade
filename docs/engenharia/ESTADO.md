@@ -14,11 +14,11 @@ Os [originais preservados 1.0, revisões textuais vigentes 1.1 e hashes](../espe
 
 ## Retomada
 
-1. Revisar e autorizar push/PR da Fase 3 (`spike/eng-004-fase3-benchmarks`) para validação na matriz de CI (Ubuntu 24.04, Windows 2022 e macOS 15 Intel) e confirmar a CI pós-merge do PR #11 em `main` (`a1ac819`).
+1. A Fase 3 foi integrada pelo PR #12 em `cc6658a`. Revisar a mudança de CI e consolidar os PRs #15, #13 e #14 antes do próximo bloco de funcionalidades.
 2. Após revisão e integração da Fase 3, avançar para a **Fase 4** da [ADR-0002 v2](../adr/0002-integracao-producao-tracedraw.md): injeção de falhas (pré/pós-mutação e staging), autorização comercial em duas camadas (núcleo e worker, verificação criptográfica, relógio monotônico e anti-replay), cancelamento cooperativo e reconciliação pós-queda, seguidos da Fase 5 (homologação multiplataforma/hardware 8 GB, CorelDRAW real, SBOM e revisão jurídica).
 3. No marco 2, manter separados o registro da revisão de U02 (PR #7), a resolução dos advisories do piloto Slint (`feat/eng-003-gui-piloto`), o cadastro contextual de CAT-04 e a persistência.
 
-A fundação segue com três runners, conforme autorizado pelo responsável. A verificação em Apple Silicon fica pendente de ambiente macOS ARM nativo antes de liberar para essa plataforma.
+Em 15 de dezembro de 2026, o responsável decidiu manter apenas Ubuntu e Windows na CI. A alteração aguarda integração. A homologação nativa em macOS Intel e Apple Silicon segue necessária antes da liberação para esses alvos.
 
 ## Decisões em aberto
 
