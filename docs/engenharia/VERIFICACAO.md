@@ -1,5 +1,28 @@
 # Evidências de verificação
 
+## ENG-004 — Fase 3 em Linux Mint com 8 GB de RAM
+
+Em 14/12/2026, o responsável autorizou a integração do [PR #12](https://github.com/leowonidascdr/grade/pull/12) após aprovação dos três jobs do PR. A árvore de `5882c0d` é idêntica à de `cc6658a` em `main`. Nessa árvore, `sh scripts/verify.sh` passou com 37 testes, sem falhas ou testes ignorados, e os quatro controles do cargo-deny passaram com avisos de versões duplicadas.
+
+Linux Mint 22.3 x86_64, Intel Core i7-7500U (4 processadores lógicos), Intel HD Graphics 620, 7,6 GiB de RAM visível e Rust 1.100.1. Comandos na raiz do projeto
+
+```sh
+cargo build --offline --locked --release -p grade-connector-tracedraw --bin grade-connector-tracedraw --example phase3_benchmark
+target/release/examples/phase3_benchmark --reps 10 --batch 320
+target/release/examples/phase3_benchmark --reps 10 --batch 3200
+```
+
+Na primeira execução, as medianas até a primeira prévia foram 129,35 ms, 133,55 ms e 188,51 ms para os modelos pequeno, médio e grande. Com a sessão aberta, as medianas a 96 DPI foram 12,46 ms, 43,20 ms e 167,90 ms. O maior pico consolidado entre os três modelos foi 137,05 MiB.
+
+| Unidades | Tempo | Unid/s | p50 | p95 | Máximo | Maior RSS consolidado amostrado |
+|---|---|---|---|---|---|---|
+| 320 | 3,60 s | 89,00 | 9,90 ms | 13,11 ms | 118,00 ms | 51,64 MiB |
+| 3.200 | 43,25 s | 73,99 | 9,93 ms | 13,47 ms | 867,93 ms | 194,87 MiB |
+
+Cada lote foi executado uma vez. Ambos preservaram o SHA-256 do mestre, removeram a pasta de sessão e terminaram sem alertas de memória. No ensaio ampliado, o RSS do worker passou de 26,51 MiB para 188,00 MiB, com pico de 194,57 MiB. Investigar o crescimento da memória e as latências extremas antes de definir uma política de reciclagem do worker. O ensaio com modelos sintéticos em Linux não encerra a homologação multiplataforma.
+
+[CI pós-merge](https://github.com/leowonidascdr/grade/actions/runs/49291615679) aprovada em Ubuntu 24.04, Windows 2022 e macOS 15 Intel.
+
 ## ENG-004 — Fase 3 (benchmarks controlados em release e telemetria separada de RAM)
 
 Sessão de 12 de dezembro de 2026 na branch `spike/eng-004-fase3-benchmarks`, base `main` `a1ac819` (merge do [PR #11](https://github.com/leowonidascdr/grade/pull/11) da Fase 2 após aprovação 3/3 na CI [48903615960](https://github.com/leowonidascdr/grade/actions/runs/48903615960)). Ambiente de medição: Linux `7.0.0-44-generic` (Ubuntu 24.04 x86_64), `AMD Ryzen 5 3500X 6-Core Processor` (6 núcleos lógicos), `15 935 MiB` RAM (observação: acima da máquina de referência oficial de `8 GB RAM`, que segue pendente para a Fase 5), `rustc 1.100.1`, `cargo 1.100.1`, `cargo-deny 0.19.0`, binário `target/release/grade-connector-tracedraw` (`28,0 MiB`, vs `160 MB` do binário GUI/MCP oficial). Zero novas dependências externas e zero alterações em `crates/grade-core`, `Cargo.lock`, `deny.toml` ou `docs/referencias/`. [Cartão](BACKLOG.md#eng-004--desenho-da-integração-de-produção-com-tracedraw) · [ADR-0002 v2](../adr/0002-integracao-producao-tracedraw.md).
