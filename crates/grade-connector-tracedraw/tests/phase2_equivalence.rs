@@ -1239,3 +1239,262 @@ fn phase3_ping_and_live_separated_telemetry_measure_worker_and_orchestrator() {
 
     assert!(session.close().expect("close").closed);
 }
+
+#[test]
+fn val01_native_preview_follows_the_selected_record_without_reusing_pixels() {
+    use grade_connector_tracedraw::{PreviewError, render_piece};
+    use grade_core::{
+        art::{Operation, Origin, SizeKey},
+        bindings::{EditorSession, MasterSource, SessionState},
+        catalog::Catalog,
+        elements::{ElementRule, OverflowPolicy, VariableField, VariableRule},
+        geometry::{Align, Size as PhysicalSize},
+        import::SpreadsheetWorkbook,
+        project::ProjectDraft,
+    };
+    let dir = TempTestDir::new("val01");
+    let master = dir.path().join("jersey.tdraw");
+    let font = ["DejaVu Sans", "Arial", "Liberation Sans"]
+        .into_iter()
+        .find(|f| tracedraw_text::fonts().has_family(f))
+        .expect("fixture font");
+    let mut engine = Engine::new(Document::new("Jersey", Size::new(200., 120.)));
+    let layer = engine.document().pages[0].layers[0].id;
+    let mut background = Shape::new(
+        engine.new_shape_id(),
+        ShapeKind::Rect {
+            rect: Rect::new(0., 0., 200., 120.),
+            radius: 0.,
+            corners: None,
+        },
+    );
+    background.fill = Fill::Solid(Color::rgb8(16, 43, 76));
+    background.stroke = None;
+    let mut commands = vec![TdCommand::AddShape {
+        layer,
+        shape: background,
+    }];
+    for (label, y, pt, color) in [
+        ("NOME", 88., 52., Color::WHITE),
+        ("00", 20., 140., Color::rgb8(255, 199, 62)),
+    ] {
+        let mut shape = Shape::new(
+            engine.new_shape_id(),
+            ShapeKind::Text {
+                spans: vec![TextSpan::new(label, font, pt)],
+                origin: Point::new(16., y),
+                frame: None,
+                align: TextAlign::Left,
+                para: ParagraphStyle::default(),
+                on_path: None,
+            },
+        );
+        shape.fill = Fill::Solid(color);
+        shape.stroke = None;
+        commands.push(TdCommand::AddShape { layer, shape });
+    }
+    engine.run_batch("fixture", &commands).unwrap();
+    let mut doc = engine.document().clone();
+    doc.assign_uids(&mut 42);
+    tracedraw_io::save_native(&doc, &master).unwrap();
+    let ws = SessionWorkspace::prepare(&master).unwrap();
+    let mut session =
+        ConnectorSession::connect(lab_worker(), SessionConfig::new(ws.session_dir().into()))
+            .unwrap();
+    let mut catalog = Catalog::empty();
+    let section = catalog.create_section(None, "Clube").unwrap();
+    let shirt = catalog.create_garment(&section, "Camisa").unwrap();
+    let mut project = ProjectDraft::new("Time").confirm().unwrap();
+    let csv = SpreadsheetWorkbook::from_csv(
+        "players.csv",
+        concat!(
+            "Peça;Grupo;Tam;Qtd;Nome;Nº\n",
+            "Camisa;Padrão;M;2;João;07\n",
+            "Camisa;Padrão;M;1;Ana;19\n",
+            "Camisa;Padrão;G;1;Bia;03\n",
+            "Camisa;Padrão;M;1;João;19\n",
+            "Camisa;Padrão;M;1;João;"
+        ),
+    )
+    .unwrap();
+    let rows = project
+        .apply_import(&catalog, &csv, None)
+        .unwrap()
+        .imported_records;
+    let variation = project.add_variation(&shirt, "Visitante").unwrap();
+    project
+        .set_record_variation(&rows[1], Some(&variation))
+        .unwrap();
+    let keys: Vec<_> = project
+        .records()
+        .iter()
+        .map(|r| SizeKey {
+            group: r.group_id.clone().unwrap(),
+            size: r.size_id.clone().unwrap(),
+        })
+        .collect();
+    let art = project.artwork_mut(&shirt).unwrap();
+    let id = art
+        .add_piece("Costas", Origin::Rectangle, Operation::Personalize)
+        .unwrap();
+    let piece = art.piece_mut(id).unwrap();
+    let connected = EditorSession {
+        state: SessionState::Connected,
+        inspect: true,
+        ..Default::default()
+    };
+    piece
+        .bindings
+        .set_master(
+            &connected,
+            MasterSource {
+                reference: "jersey.tdraw".into(),
+                fingerprint: ws.master_revision_sha256().into(),
+            },
+        )
+        .unwrap();
+    piece
+        .set_rectangle(keys[0].clone(), PhysicalSize::new(200., 120.))
+        .unwrap();
+    piece
+        .set_rectangle(keys[2].clone(), PhysicalSize::new(220., 132.))
+        .unwrap();
+    for (shape, (field, pt)) in doc.pages[0].layers[0].shapes[1..]
+        .iter()
+        .zip([(VariableField::Name, 52.), (VariableField::Number, 140.)])
+    {
+        piece
+            .elements
+            .set_rule(
+                shape.uid.unwrap().to_string(),
+                ElementRule::Variable(VariableRule {
+                    field,
+                    font_family: font.into(),
+                    height_mm: pt * 25.4 / 72.,
+                    min_height_mm: 10.,
+                    tracking_mm: 0.,
+                    min_tracking_mm: None,
+                    max_width_mm: 170.,
+                    align: Align::Start,
+                    uppercase: true,
+                    overflow_policy: OverflowPolicy::Block,
+                    placement: None,
+                }),
+            )
+            .unwrap();
+    }
+    let render = |session: &mut ConnectorSession, index: usize| {
+        render_piece(session, &ws, &project, &catalog, &rows[index], id, 96.)
+    };
+    let prior = ws.staging_path("working-state.tdraw").unwrap();
+    fs::write(&prior, b"existing working state").unwrap();
+    let first = render(&mut session, 0).unwrap();
+    assert!(fs::read(&prior).unwrap() == b"existing working state");
+    let second = render(&mut session, 1).unwrap();
+    assert_eq!(first.record.id, rows[0]);
+    assert_eq!(first.record.garment_id.as_ref(), Some(&shirt));
+    assert_eq!(first.piece_id, id);
+    assert_eq!(first.size, keys[0]);
+    assert_eq!(second.record.variation_id.as_ref(), Some(&variation));
+    assert!(first.measurements.iter().any(|m| m.content == "JOÃO"));
+    assert!(first.measurements.iter().any(|m| m.content == "07"));
+    assert!(second.measurements.iter().any(|m| m.content == "19"));
+    let decode = |bytes: &[u8]| tiny_skia::Pixmap::decode_png(bytes).unwrap();
+    let a = decode(&first.png);
+    let b = decode(&second.png);
+    assert_eq!(
+        (a.width(), a.height()),
+        (first.calibration.width_px, first.calibration.height_px)
+    );
+    let third = render(&mut session, 3).unwrap();
+    let c = decode(&third.png);
+    let split = 4 * a.width() as usize * a.height() as usize / 2;
+    let (name_a, num_a) = a.data().split_at(split);
+    let (name_b, num_b) = b.data().split_at(split);
+    let (name_c, num_c) = c.data().split_at(split);
+    assert_eq!(name_a, name_c);
+    assert_ne!(name_a, name_b);
+    assert_eq!(num_b, num_c);
+    assert_ne!(num_a, num_b);
+    let blank = decode(&render(&mut session, 4).unwrap().png);
+    assert!(
+        blank.data()[split..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == [16, 43, 76, 255])
+    );
+    assert!(matches!(
+        render_piece(&mut session, &ws, &project, &catalog, &rows[0], id, 1200.),
+        Err(PreviewError::InvalidResolution)
+    ));
+    assert_eq!(first.png_sha256, sha256_hex(&first.png));
+    assert_ne!(first.composition_sha256, second.composition_sha256);
+    assert!(matches!(
+        render_piece(
+            &mut session,
+            &ws,
+            &project,
+            &catalog,
+            &rows[0],
+            id,
+            f64::NAN
+        ),
+        Err(PreviewError::InvalidResolution)
+    ));
+    assert!(matches!(
+        render(&mut session, 2),
+        Err(PreviewError::SizeMismatch)
+    ));
+    assert_eq!(first.png, render(&mut session, 0).unwrap().png);
+    assert_eq!(
+        sha256_hex(&fs::read(&master).unwrap()),
+        ws.master_revision_sha256()
+    );
+    assert_eq!(
+        sha256_hex(&fs::read(ws.working_copy_path()).unwrap()),
+        ws.master_revision_sha256()
+    );
+    session.close().unwrap();
+    let mut production = ConnectorSession::connect(
+        Path::new(env!("CARGO_BIN_EXE_grade-connector-tracedraw")),
+        SessionConfig::new(ws.session_dir().into()),
+    )
+    .unwrap();
+    assert!(matches!(
+        render(&mut production, 0),
+        Err(PreviewError::Unavailable(_))
+    ));
+    production.close().unwrap();
+
+    let mut session =
+        ConnectorSession::connect(lab_worker(), SessionConfig::new(ws.session_dir().into()))
+            .unwrap();
+    let uid = doc.pages[0].layers[0].shapes[1].uid.unwrap().to_string();
+    let piece = project.artwork_mut(&shirt).unwrap().piece_mut(id).unwrap();
+    let rule = piece.elements.remove_rule(&uid).unwrap();
+    piece.elements.set_rule("absent", rule).unwrap();
+    assert!(matches!(
+        render_piece(&mut session, &ws, &project, &catalog, &rows[0], id, 96.),
+        Err(PreviewError::InvalidTarget(_))
+    ));
+    project
+        .artwork_mut(&shirt)
+        .unwrap()
+        .piece_mut(id)
+        .unwrap()
+        .bindings
+        .set_master(
+            &connected,
+            MasterSource {
+                reference: "other.tdraw".into(),
+                fingerprint: "a".repeat(64),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        render_piece(&mut session, &ws, &project, &catalog, &rows[0], id, 96.),
+        Err(PreviewError::MasterMismatch)
+    ));
+    session.close().unwrap();
+}

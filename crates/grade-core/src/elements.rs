@@ -90,6 +90,22 @@ pub struct VariableRule {
     pub overflow_policy: OverflowPolicy,
     pub placement: Option<PlacementRule>,
 }
+impl VariableRule {
+    /// Preserve leading zeros and apply the configured case to the selected record.
+    pub fn content(&self, record: &ProductionRecord) -> String {
+        let value = match self.field {
+            VariableField::Name => record.name.as_deref(),
+            VariableField::Number => record.number.as_deref(),
+        }
+        .unwrap_or_default();
+        if self.uppercase {
+            value.to_uppercase()
+        } else {
+            value.to_owned()
+        }
+    }
+}
+
 /// Per-object classification rule stored in [`ElementSet`] (ELE-01–04).
 #[derive(Clone, Debug, PartialEq)]
 pub enum ElementRule {
@@ -244,6 +260,9 @@ impl ElementSet {
     pub fn rule(&self, id: &str) -> Option<&ElementRule> {
         self.rules.get(id)
     }
+    pub fn rules(&self) -> impl Iterator<Item = (&str, &ElementRule)> {
+        self.rules.iter().map(|(id, rule)| (id.as_str(), rule))
+    }
     pub fn is_base_art(&self, id: &str) -> bool {
         matches!(self.rules.get(id), None | Some(ElementRule::BaseArt))
     }
@@ -353,17 +372,8 @@ impl ElementSet {
                     res.status = TextFitStatus::NonEditableObject
                 }
                 Some(ObjectKind::Text) => {
-                    if let Some(raw) = match v.field {
-                        VariableField::Name => record.name.as_deref(),
-                        VariableField::Number => record.number.as_deref(),
-                    }
-                    .filter(|s| !s.is_empty())
-                    {
-                        let txt = if v.uppercase {
-                            raw.to_uppercase()
-                        } else {
-                            raw.to_owned()
-                        };
+                    let txt = v.content(record);
+                    if !txt.is_empty() {
                         fit_text(&mut res, v, &txt, &measure_width_mm)?;
                         res.text = Some(txt);
                     }
