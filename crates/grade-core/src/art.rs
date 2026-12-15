@@ -52,6 +52,9 @@ pub enum ArtError {
     MissingRectangle,
     MissingMold,
     GradingUnavailable,
+    InvalidGrade,
+    UnknownSize,
+    ExistingPattern,
     Geometry(GeometryError),
     MissingBackground,
     ClipUnsupported,
@@ -77,6 +80,7 @@ pub struct Piece {
     name: String,
     pub origin: Origin,
     pub operation: Operation,
+    pub(crate) patterns: HashMap<SizeKey, crate::grading::Pattern>,
     rectangles: HashMap<SizeKey, Size>,
     pub layouts: HashMap<SizeKey, Layout>,
 }
@@ -103,7 +107,7 @@ impl Piece {
     }
     pub fn target(&self, key: &SizeKey) -> Result<Size, ArtError> {
         match self.origin {
-            Origin::BaseGrading => Err(ArtError::GradingUnavailable),
+            Origin::BaseGrading => self.graded_size(key),
             Origin::Rectangle => self
                 .rectangles
                 .get(key)
@@ -184,6 +188,7 @@ impl Artwork {
             name: name.to_owned(),
             origin,
             operation,
+            patterns: HashMap::new(),
             rectangles: HashMap::new(),
             layouts: HashMap::new(),
         });
@@ -290,6 +295,7 @@ impl Project {
 /// Geometry and personalization inputs for one line. This is not a production approval.
 #[derive(Debug)]
 pub struct PiecePlan<'a> {
+    pub graded: Option<crate::grading::GradedPattern>,
     pub piece: &'a Piece,
     pub revision: Option<&'a Revision>,
     pub key: SizeKey,
@@ -334,7 +340,16 @@ impl Project {
             let background = piece.background_size(&key)?;
             Some(piece.coverage(&key, background, *layout)?)
         };
+        let graded = if piece.origin == Origin::BaseGrading {
+            let group = catalog
+                .size_group(garment, &key.group)
+                .ok_or(ArtError::UnknownSize)?;
+            Some(piece.graded_pattern(group, &key.size)?)
+        } else {
+            None
+        };
         Ok(PiecePlan {
+            graded,
             piece,
             revision: art.revision(),
             key,
@@ -402,6 +417,16 @@ impl PiecePlan<'_> {
             .map_err(|_| ArtError::ClipUnsupported)?;
         if !session.clip_to_mold {
             return Err(ArtError::ClipUnsupported);
+        }
+        if let Some(graded) = &self.graded {
+            if source != &graded.source {
+                return Err(ArtError::MissingMold);
+            }
+            let path = vertices
+                .iter()
+                .map(|&p| graded.transform(p))
+                .collect::<Result<Vec<_>, _>>()?;
+            return coverage.clip(&path).map_err(ArtError::Geometry);
         }
         let mold = self
             .piece

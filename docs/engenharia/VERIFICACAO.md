@@ -275,3 +275,13 @@ As primeiras execuções dos testes específicos demonstraram a ausência das AP
 - `sh scripts/verify.sh` aprovado em Linux, **96 testes**. Formatação, compilação, análise estática e controle de dependências aprovados. Permanecem 16 avisos de versões múltiplas.
 - Cenários de domínio A e C–H. A arte de 500 × 700 mm cobre 580 × 840 mm com escala 1,20 e sobra de 10 mm por lateral. O brasão fica com 80 mm de largura na área ligada à gola. Os testes de texto usam métricas sintéticas.
 - Pendente revisão humana, CI multiplataforma e homologação gráfica. Não houve gravação em editor, aprovação de produção, publicação nem implementação de persistência.
+
+## ENG-004 — Graduação proporcional explícita
+
+Em 15/12/2026, o responsável autorizou a escala uniforme por uma dimensão em GEO-03. Essa decisão atualiza o limite anterior e mantém a graduação regional fora do escopo. A branch `feat/eng-004-graduacao-proporcional` usa a base local de moldes ainda sem commit.
+
+- Cada peça pode registrar moldes originais por grupo e tamanho. Criar um destino preserva os anteriores. Editar selecionados ou o grupo usa a medida corrente de cada molde registrado e só aplica o lote após validar todos os resultados. A operação não estabelece um incremento entre tamanhos.
+- A largura usa X e a altura usa Y. Aceita mm, cm, vírgula ou ponto, parênteses, quatro operações e percentuais relativos. Exemplo — `Xmm + 2cm` altera 500 × 700 mm para 520 × 728 mm. `+20%` amplia as duas dimensões em 20%. A origem do desenho é o canto inferior esquerdo dos limites físicos.
+- O plano conserva a escala do contorno, a posição da marca, sua altura física e o texto de destino com sufixo configurável. A altura permanece fixa por opção de legibilidade. A verificação de espaço requer largura fornecida pelo editor. A gravação e substituição das curvas de letras no documento, a interface e a homologação gráfica ainda estão pendentes.
+- Referência em leitura — `moldes.cdr`, com SHA-256 idêntico antes e depois. A cópia SVG temporária do LibreOffice mostrou 40 contornos e 39 com caminhos separados para a identificação. Uma manga longa preta entre M e GG não mostrou marca separada. Em uma série, os limites aproximados de M e G foram 545,29 × 749,52 e 565,29 × 769,51 mm. Não se inferiu uma regra universal a partir desses limites. Não foram incorporados arquivos do cliente ao repositório.
+- Verificação — `cargo test -p grade-core --test grading` falhou inicialmente pela ausência do módulo. Um ensaio de reposicionamento revelou arredondamento na conversão inversa da marca. A posição editada passou a ser armazenada em mm do destino. Os testes de graduação e de expressões passaram, assim como `sh scripts/verify.sh` no Linux, com 115 testes. Revisão humana e CI remota pendentes.

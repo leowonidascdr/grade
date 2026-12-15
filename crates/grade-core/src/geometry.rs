@@ -220,7 +220,7 @@ fn on_edge(a: Point, b: Point, p: Point) -> bool {
         && (a.x.min(b.x)..=a.x.max(b.x)).contains(&p.x)
         && (a.y.min(b.y)..=a.y.max(b.y)).contains(&p.y)
 }
-fn intersect(a: Point, b: Point, u: Point, v: Point) -> bool {
+pub(crate) fn intersect(a: Point, b: Point, u: Point, v: Point) -> bool {
     on_edge(a, b, u)
         || on_edge(a, b, v)
         || on_edge(u, v, a)
