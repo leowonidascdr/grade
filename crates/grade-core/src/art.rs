@@ -314,19 +314,28 @@ impl Project {
         id: PieceId,
     ) -> Result<PiecePlan<'_>, ArtError> {
         let record = self.record(row).ok_or(ArtError::UnknownRecord)?;
-        if !self
-            .is_record_ready(catalog, row)
-            .map_err(|_| ArtError::UnknownRecord)?
-        {
+        if !self.compute_record_issues(catalog, record).is_empty() {
             return Err(ArtError::PendingRecord);
         }
+        let garment = record.garment_id.as_ref().ok_or(ArtError::PendingRecord)?;
+        let art = self.artwork(garment).ok_or(ArtError::UnknownPiece)?;
+        let piece = art.piece(id).ok_or(ArtError::UnknownPiece)?;
+        art.prepare_ready_piece(catalog, record, piece)
+    }
+}
+
+impl Artwork {
+    pub(crate) fn prepare_ready_piece<'a>(
+        &'a self,
+        catalog: &Catalog,
+        record: &'a crate::records::ProductionRecord,
+        piece: &'a Piece,
+    ) -> Result<PiecePlan<'a>, ArtError> {
         let garment = record.garment_id.as_ref().ok_or(ArtError::PendingRecord)?;
         let key = SizeKey {
             group: record.group_id.clone().ok_or(ArtError::PendingRecord)?,
             size: record.size_id.clone().ok_or(ArtError::PendingRecord)?,
         };
-        let art = self.artwork(garment).ok_or(ArtError::UnknownPiece)?;
-        let piece = art.piece(id).ok_or(ArtError::UnknownPiece)?;
         if piece.bindings.master().is_some()
             && (piece.bindings.master_status() != &crate::bindings::MasterStatus::Valid
                 || piece.bindings.pending().iter().any(|b| b.size == key))
@@ -359,7 +368,7 @@ impl Project {
             print_label,
             graded,
             piece,
-            revision: art.revision(),
+            revision: self.revision(),
             key,
             target,
             quantity: record.quantity.ok_or(ArtError::PendingRecord)?,

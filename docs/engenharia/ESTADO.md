@@ -22,14 +22,18 @@ Os [originais preservados 1.0, revisões textuais vigentes 1.1 e hashes](../espe
 
 ## Consolidação em 15 de dezembro de 2026
 
-Os registros por branch acima descrevem os recortes originais. A sequência de revisão é CI (#16), registro da Fase 3 (#15), sete recortes de domínio (#13) e laboratório da Fase 4 (#14). Conferir a CI de cada merge em `main` antes de iniciar funcionalidades. O piloto Slint e a proposta rejeitada da ADR-0002 v1 ficam fora deste conjunto.
+Os registros por branch acima descrevem os recortes originais. Com revisão humana e CI aprovada em Ubuntu e Windows, foram integrados os PRs #16, #15, #13 e #14, nessa ordem. A [verificação de main em `195fc29`](https://github.com/leowonidascdr/grade/actions/runs/49589996165) passou. O piloto Slint e a proposta rejeitada da ADR-0002 v1 ficaram fora do conjunto.
+
+## ENG-004 — Pré-voo local
+
+Em revisão na branch `feat/eng-004-preflight`, sobre `195fc29`. O núcleo calcula a demanda física e aponta bloqueios da lista e da preparação das peças. Repetir a consulta após edições. Ainda faltam avisos com decisão do usuário, prévia, verificações externas e controle de aprovação. [Evidências](VERIFICACAO.md#eng-004--pré-voo-local).
 
 ## Retomada
 
 1. Considerar o crescimento de RSS e os valores extremos de latência no lote de 3.200 unidades ao planejar o ciclo de vida do worker.
 2. ENG-004 em andamento na branch `spike/eng-004-fase4-memoria`. Revisar o perfil econômico opcional do worker e os ensaios JPEG com checkpoints SQLite, gravação paralela, renderização sequencial por faixas, reúso de faixas JPEG e renderização contínua com concorrência limitada. O pico do worker caiu de 195,12 para 42,61 MiB em 3.200 exportações PDF. [Evidências](VERIFICACAO.md).
 3. Continuar a [Fase 4](../adr/0002-integracao-producao-tracedraw.md) com a integração do adaptador comercial, persistência de autorizações e aprovação dos identificadores no contrato IPC. A política assinada e o controle de repetição por sessão têm testes independentes. O executável de produção bloqueia operações protegidas. Revisar o ensaio de recuperação de PDF por IPC e o planejamento de 500 jogadores. O laboratório lab-turbo processou 500 combinações fictícias em um CDR real a 96 e 300 DPI (com uma e duas faixas contínuas), três amostras a 150 DPI, ensaios isolados de cor RGB (papel, compensação do ponto preto, codificador e provas com e sem ICC sRGB), ensaios com fundos fotográficos de baixa compressibilidade DEFLATE (`photo150.tdraw` em 3 e 50 peças e `stress300.tdraw` em 300 DPI nativo), base adaptativa RGB (`DeflateRgb`/`RawRgb` + `clear_kept_memory()`) e seleção automática de paralelismo (`--stream auto`) calibrada por cobertura raster do painel, RAM disponível, CPU e tamanho do lote. O cache seletivo aceita referências por ID ou conferência amostral explícita. A detecção automática ainda depende do marcador NOME e de um número isolado na peça. Revisar a persistência via temporários sincronizados, as janelas de falha, a fidelidade de importação, a homologação em RIP real e o ensaio com CDR fotográfico real de cliente antes de ampliar o escopo. D08 e D09 continuam abertas. Validar arquivos reais, sinais nativos e homologação multiplataforma antes da liberação.
-4. No marco 2, manter separados o registro da revisão de U02 (PR #7), a revisão/integração das branches empilhadas de domínio (`feat/eng-003-catalogo-gestao`, `feat/eng-003-tamanhos-medidas`, `feat/eng-003-lista-importacao` e `feat/eng-003-projetos-planilhas`), os cálculos de cobertura/pré-voo, a resolução dos advisories do piloto Slint (`feat/eng-003-gui-piloto`) e a persistência.
+4. No marco 2, manter separados o registro da revisão de U02 (PR #7), a resolução dos advisories do piloto Slint (`feat/eng-003-gui-piloto`) e a persistência.
 
 Em 15 de dezembro de 2026, o responsável decidiu manter apenas Ubuntu e Windows na CI. O responsável aprovou o commit `2389b72` do PR #16. A homologação nativa em macOS Intel e Apple Silicon segue necessária antes da liberação para esses alvos.
 
