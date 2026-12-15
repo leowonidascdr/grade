@@ -1,0 +1,10 @@
+[package]
+name = "grade-xlsx"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+grade-core = { path = "../grade-core" }
+roxmltree = "0.21.3"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

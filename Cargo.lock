@@ -520,6 +520,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "grade-art-source"
+version = "0.1.0"
+dependencies = [
+ "grade-core",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "grade-connector-ipc"
 version = "0.1.0"
 dependencies = [
@@ -550,6 +558,15 @@ name = "grade-core"
 version = "0.1.0"
 dependencies = [
  "unicode-normalization",
+]
+
+[[package]]
+name = "grade-xlsx"
+version = "0.1.0"
+dependencies = [
+ "grade-core",
+ "roxmltree",
+ "zip",
 ]
 
 [[package]]

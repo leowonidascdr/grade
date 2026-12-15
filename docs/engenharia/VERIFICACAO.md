@@ -23,6 +23,39 @@ Cada lote foi executado uma vez. Ambos preservaram o SHA-256 do mestre, removera
 
 [CI pós-merge](https://github.com/leowonidascdr/grade/actions/runs/49291615679) aprovada em Ubuntu 24.04, Windows 2022 e macOS 15 Intel.
 
+## ENG-003 — Lista de personalizações, variações e importação (LIS-01–04 e IMP-01–03)
+
+Sessão de 15 de dezembro de 2026 na branch `feat/eng-003-lista-importacao` (empilhada sobre `feat/eng-003-tamanhos-medidas` `dba9f8f`), em Linux x86_64 com `rustc 1.100.1`, `cargo 1.100.1` e `cargo-deny 0.19.0`. Implementação integral no domínio puro `grade-core` (`#![forbid(unsafe_code)]`), sem novas dependências externas e sem alterar `grade-connector-ipc`, `grade-connector-tracedraw`, `Cargo.lock`, `deny.toml` ou `docs/referencias/`. [Cartão](BACKLOG.md#eng-003--lista-de-personalizações-variações-e-importação-lis-0104-e-imp-0103).
+
+| Etapa | Verificação e resultado |
+|---|---|
+| TDD Red → Green | Suíte [records_and_import.rs](../../crates/grade-core/tests/records_and_import.rs) (5 testes cobrindo U04, U05, U07, aceite G, LIS-01–04 e IMP-01–03) falhou no Red (`E0432`/`E0599`) antes da implementação e passou **5/5** após criar [records.rs](../../crates/grade-core/src/records.rs), [import.rs](../../crates/grade-core/src/import.rs) e atualizar [project.rs](../../crates/grade-core/src/project.rs) e [catalog.rs](../../crates/grade-core/src/catalog.rs). |
+| Cobertura funcional verificada | (1) Inclusão e edição contextual de registros por vestimenta (`nome` e `número` opcionais em texto preservando `"07"`, `quantidade` inteira positiva, tamanhos restringidos pelo grupo ativo e limpeza/revisão de tamanho ao trocar grupo, exclusão confirmada; `LIS-01`, `U05`); (2) Variações isoladas por vestimenta e projeto (`Raglan` só aceita após cadastro naquela vestimenta do projeto, remoção confirmada marcando linhas afetadas para revisão; `LIS-04`, `U05`); (3) Retirada confirmada de vestimenta do projeto mantendo os registros intactos para associação em conjunto sem adivinhar destino ambíguo (`LIS-02`, `LIS-03`, `U04`); (4) Leitura de CSV (`;`, `,`, `\t`, aspas, BOM) e pastas multi-aba selecionando automaticamente a primeira aba com cabeçalho e dados, troca de aba atualizando amostra, sugestões de mapeamento (`Jogador → Nome`, `Nº → Número`, `Tam. → Tamanho`, `Qtd. → Quantidade`), exigência de coluna `Tamanho`, bloqueio de destino repetido, preservação de zeros em texto e em formatos Excel reconhecidos (`"00"`) sem inventar zeros perdidos, e decisão explícita de `Acrescentar`, `Substituir` ou `Cancelar` quando já existem registros (`IMP-01–03`, `U07`, `G`). |
+| Regressão e gates oficiais | `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --offline --locked`, `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`, `cargo test --workspace --offline --locked` (**54/54** testes aprovados: 32 em `grade-core`, 9 em `grade-connector-ipc` e 13 em `grade-connector-tracedraw`) e `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`). |
+| Pendências | Revisão humana do diff, commit/PR com CI remota nos 3 runners, leitor físico de arquivos `.xlsx` em adaptador de E/S fora do núcleo, regras de `CAT-08`/`PRJ-01–04`/`COB-01–02`, interface e persistência (`D01`). |
+
+## ENG-003 — Grupos, tamanhos, medidas e demanda (TAM-01–04 e MED-01–04)
+
+Sessão de 15 de dezembro de 2026 na branch `feat/eng-003-tamanhos-medidas` (empilhada sobre `feat/eng-003-catalogo-gestao` `d18eee9`), em Linux x86_64 com `rustc 1.100.1`, `cargo 1.100.1` e `cargo-deny 0.19.0`. Implementação integral no domínio puro `grade-core` (`#![forbid(unsafe_code)]`), sem novas dependências externas e sem alterar `grade-connector-ipc`, `grade-connector-tracedraw`, `Cargo.lock`, `deny.toml` ou `docs/referencias/`. [Cartão](BACKLOG.md#eng-003--grupos-tamanhos-medidas-e-demanda-tam-0104-e-med-0104).
+
+| Etapa | Verificação e resultado |
+|---|---|
+| TDD Red → Green | Suíte [sizing_and_measurements.rs](../../crates/grade-core/tests/sizing_and_measurements.rs) (5 testes cobrindo TAM-01–04, MED-01–04, U06, U07 e confirmações obsoletas) falhou no Red (`E0432`/`E0599`) antes da implementação e passou **5/5** após criar [sizing.rs](../../crates/grade-core/src/sizing.rs) e integrar em [catalog.rs](../../crates/grade-core/src/catalog.rs). |
+| Cobertura funcional verificada | (1) Criação de grupos vazios ou padrão (`PP, P, M, G, GG` com `M` como referência e dimensões iniciais `Largura` e `Altura`), renomeação com unicidade na vestimenta, movimentação preservando medidas/referência e exclusão confirmada (`TAM-01`, `TAM-02`); (2) Tamanhos personalizados, renomeação com retorno do rótulo anterior, bloqueio de exclusão da referência em uso por proporções ativas e revalidação defensiva em confirmações obsoletas (`TAM-03`, `U06`); (3) Dimensões personalizadas propagadas para todos os tamanhos, armazenamento canônico em milímetros preservando comprimento ao alternar `cm`/`mm`, cálculo `referência × % ÷ 100` (`50 cm × 110% = 55 cm / 550 mm`), bloqueio de percentual na própria referência, limpeza de base levando dependentes a `"Aguardando base"` sem substituir por zero e troca de referência com revisão prévia e invalidação de dependentes (`MED-01–03`, `U06`); (4) Inferência contextual de demanda por vestimenta, grupo e tamanho somando linhas e quantidades separadamente, sinalização para revisão em rótulos/grupos ausentes ou movidos e resumo de graduação por vestimenta (`TAM-04`, `MED-04`, `U07`). |
+| Regressão e gates oficiais | `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --offline --locked`, `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`, `cargo test --workspace --offline --locked` (**49/49** testes aprovados: 27 em `grade-core`, 9 em `grade-connector-ipc` e 13 em `grade-connector-tracedraw`) e `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`). |
+| Pendências | Revisão humana do diff, commit/PR com CI remota nos 3 runners, integração com lista/importação (`LIS-01–04`, `IMP-01–03`), interface e persistência (`D01`). |
+
+## ENG-003 — Gestão de catálogo (CAT-04 a CAT-07)
+
+Sessão de 15 de dezembro de 2026 na branch `feat/eng-003-catalogo-gestao`, base `main` `cc6658a`, em Linux x86_64 com `rustc 1.100.1`, `cargo 1.100.1` e `cargo-deny 0.19.0`. Implementação integral em memória no domínio puro `grade-core` (`#![forbid(unsafe_code)]`), sem novas dependências externas e sem alterar `grade-connector-ipc`, `grade-connector-tracedraw`, `Cargo.lock`, `deny.toml` ou `docs/referencias/`. [Cartão](BACKLOG.md#eng-003--gestão-de-catálogo-cat-04-a-cat-07).
+
+| Etapa | Verificação e resultado |
+|---|---|
+| TDD Red → Green | Suíte [catalog_management.rs](../../crates/grade-core/tests/catalog_management.rs) (7 testes cobrindo CAT-04, CAT-05, CAT-06, CAT-07, U02, U03, U04 e casos de borda) falhou no Red (`E0432`/`E0599`) antes da implementação e passou **7/7** após atualizar [catalog.rs](../../crates/grade-core/src/catalog.rs) e [project.rs](../../crates/grade-core/src/project.rs). |
+| Cobertura funcional verificada | (1) Criação de seções na raiz ou aninhadas e de vestimentas com grupo padrão `"Padrão"` (`PP, P, M, G, GG`), bloqueio de nomes vazios, pais ausentes e duplicatas do mesmo tipo no mesmo pai (ignorando caixa/acentos), preservando ramos homônimos e criação contextual no rascunho de projeto (`CAT-04`, `U02`); (2) Validação de ícones Lucide e imagens PNG/JPEG/WebP de até `400 KB`, edição e remoção de representação isoladas em rascunho reversível (`CAT-05`); (3) Movimentação de seções e vestimentas preservando identidade, descendentes e grupos de tamanho, com bloqueio de auto-ciclo, ciclo para descendente, vestimenta na raiz e colisão no destino, além de preservação da ordem quando o pai não muda (`CAT-06`, `U03`); (4) Exclusão em duas etapas com confirmação explícita e irreversível, bloqueando seção com filhos, vestimenta em uso em projeto e última vestimenta do catálogo, revalidando defensivamente na confirmação e separando a retirada do projeto (`LIS-03`, `CAT-07`, `U04`). |
+| Regressão e gates oficiais | `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --offline --locked`, `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`, `cargo test --workspace --offline --locked` (**44/44** testes aprovados: 22 em `grade-core`, 9 em `grade-connector-ipc` e 13 em `grade-connector-tracedraw`) e `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`). |
+| Pendências | Revisão humana do diff, commit/PR com CI remota nos 3 runners, integração com interface e persistência (dependentes de `D01` e da frente de interface). |
+
 ## ENG-004 — Fase 3 (benchmarks controlados em release e telemetria separada de RAM)
 
 Sessão de 12 de dezembro de 2026 na branch `spike/eng-004-fase3-benchmarks`, base `main` `a1ac819` (merge do [PR #11](https://github.com/leowonidascdr/grade/pull/11) da Fase 2 após aprovação 3/3 na CI [48903615960](https://github.com/leowonidascdr/grade/actions/runs/48903615960)). Ambiente de medição: Linux `7.0.0-44-generic` (Ubuntu 24.04 x86_64), `AMD Ryzen 5 3500X 6-Core Processor` (6 núcleos lógicos), `15 935 MiB` RAM (observação: acima da máquina de referência oficial de `8 GB RAM`, que segue pendente para a Fase 5), `rustc 1.100.1`, `cargo 1.100.1`, `cargo-deny 0.19.0`, binário `target/release/grade-connector-tracedraw` (`28,0 MiB`, vs `160 MB` do binário GUI/MCP oficial). Zero novas dependências externas e zero alterações em `crates/grade-core`, `Cargo.lock`, `deny.toml` ou `docs/referencias/`. [Cartão](BACKLOG.md#eng-004--desenho-da-integração-de-produção-com-tracedraw) · [ADR-0002 v2](../adr/0002-integracao-producao-tracedraw.md).
@@ -230,3 +263,64 @@ Em 2026-12-15, branch `ci/eng-001-linux-windows`, diff local sobre `cc6658a` em 
 `sh scripts/verify.sh` encontrou a trava do cache RustSec em modo somente leitura na sandbox. Reexecutado com acesso ao cache, passou nos cinco gates (saída 0), mantendo avisos do cargo-deny sobre versões duplicadas. Revisão humana e CI do novo diff em PR e main pendentes.
 
 `gh pr list` mostrou Ubuntu e Windows aprovados e macOS cancelado nos PRs #15 (354077c), #13 (396c96e) e #14 (f7cae32). A simulação par a par com `git merge-tree --write-tree` indicou conflitos em ESTADO e VERIFICACAO nos três pares, em BACKLOG entre #15 e #14 e em AGENTS.md e crates/grade-core/src/lib.rs entre #13 e #14. Conferir os módulos de ambos os lados e repetir os testes a cada atualização da base.
+
+## ENG-003 — Projetos, planilhas e cadastros
+
+Em 15/12/2026, na branch `feat/eng-003-projetos-planilhas` sobre `502949c`, o núcleo recebeu gestão de projetos e revisão de pendências (`PRJ-01–04`), mapeamentos por cliente e prévia de duplicados (`IMP-04`). O adaptador `grade-xlsx` lê o disco e entrega a mesma sessão usada pelo CSV. Reutiliza `zip` e `roxmltree`, já presentes no arquivo de versões, sem levar acesso ao disco para o núcleo.
+
+### Remoção deliberada de `CAT-08` (grupos legados)
+
+Em 15/12/2026, por solicitação expressa do responsável pelo produto, a implementação inicial de `CAT-08` (“Sem vestimenta (revisar)”) em `crates/grade-core/src/catalog.rs` e os dois testes exclusivos em `crates/grade-core/tests/legacy_groups.rs` foram removidos desta branch. Motivo: o software ainda não foi lançado e parte do zero sem dados antigos de protótipo a migrar, evitando código sem uso e retrabalho futuro em interface e persistência. O requisito permanece dispensado e não deve ser reimplementado sem nova autorização explícita do responsável.
+
+### Evidências locais
+
+- Os testes de projetos, importação inteligente e leitura XLSX falharam inicialmente pela ausência das APIs. A troca entre projetos revelou colisão de identidades. A criação avulsa e a criação pela lista agora usam a mesma sequência em memória.
+- O teste de preenchimento de colunas esparsas falhou quando apenas células explícitas entravam na conta. O leitor passou a limitar também o retângulo materializado e o texto expandido de células.
+- `cargo test -p grade-core --test projects`, `cargo test -p grade-core --test smart_import` e `cargo test -p grade-xlsx` passaram. O teste externo com XLSX sintético produzido pelo LibreOffice abriu a segunda aba, Equipe, após Vazia e importou João, número 007 (valor 7 com formato 000), tamanho M.
+- Após a remoção de `CAT-08`, passaram `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --offline --locked`, `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`, `cargo test --workspace --offline --locked` (**74/74 testes** aprovados) e `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`). Os 16 avisos de versões múltiplas já apareciam antes do adaptador. A verificação de dependências precisou de acesso à trava da base local do Cargo.
+
+### Limites e retomada
+
+- Projetos e mapeamentos vivem na sessão. D01 permanece aberta. Não há migração de arquivo nem interface gráfica neste recorte.
+- D06 provisória. O cliente é localizado por texto sem distinção de caixa, acentos ou espaços repetidos. O usuário pode revisar e ajustar a proposta. Duplicados com nome ou número comparam ambos os campos, vestimenta, grupo, tamanho e variação. Quantidade não distingue linhas. A prévia compara com a lista anterior só ao acrescentar. Nunca mescla ou exclui. Homônimos sem vínculo único permanecem para revisão. Campos extras continuam pendentes.
+- O leitor trata XML em UTF-8 e formatos simples de zeros. Não calcula fórmulas. Limites iniciais de 32 MiB de arquivo, 64 abas, 100 mil linhas por aba, 256 colunas e um milhão de células no total. Rever limites com amostras representativas.
+- Aguardam revisão humana, CI multiplataforma e integração autorizada das branches anteriores.
+
+## ENG-004 — Moldes, geometria e personalização
+
+Em 15/12/2026, a branch `feat/eng-004-moldes-arte` foi aberta sobre a árvore local de projetos e planilhas, ainda com alterações sem commit. O ponto de partida tem 74 testes após a dispensa de CAT-08.
+
+### Implementação e decisões provisórias
+
+- MOD-01–04 e GEO-01–04. Cada vestimenta do projeto reúne peças independentes. A biblioteca conserva cópias por revisão na sessão. Aplicar uma revisão substitui a configuração da vestimenta escolhida e exige nova conferência das fontes vinculadas. A demanda identifica grupo e tamanho. A preparação distingue personalização, adaptação e ambas. GEO-03 permanece bloqueada.
+- O adaptador `grade-art-source` usa a versão 0.10.9 de `sha2`, já presente no arquivo de versões, para comparar o conteúdo em disco sem alterar o mestre. Na atualização, o chamador fornece o mesmo caminho e os objetos observados. O núcleo compara página, camada, identificador e dimensões. Variações até 0,000001 mm são tratadas como ruído numérico. A identidade após edição depende de D02.
+- COB-01–04. Origem física inferior esquerda, eixos para a direita e para cima, em mm. A sangria é aplicada antes do alinhamento. O recorte usa máscara de um polígono simples de até 4.096 vértices e calcula os trechos de segmentos que ficam dentro do molde. Exige vínculo e capacidade para o plano da peça. Curvas devem ser convertidas pelo adaptador. Furos e contornos compostos ficam fora deste recorte.
+- ARE-01–04. A tela usa eixo vertical para baixo. Origem, escala, rotação e zoom vêm da calibração. Uma referência relativa é recalculada por tamanho e admite exceção manual da área. A resolução sinaliza dependências para revisão. D03 exige validação física no editor.
+- ELE-01–04. As transformações evitam reaplicar escala aos filhos de um grupo. Objetos fundidos à imagem e conflitos de espaço geram avisos. A medição do nome é fornecida pelo chamador com a fonte efetiva. Ajustes limitados exigem prévia. D05 permanece aberta.
+
+### Verificação local e retomada
+
+As primeiras execuções dos testes específicos demonstraram a ausência das APIs de arte, geometria, áreas, elementos, vínculos e leitura do mestre. Durante a integração foram corrigidos o arredondamento da cobertura, o deslocamento de áreas ancoradas e o aviso de objeto protegido ausente ou fora dos limites.
+
+- `cargo test -p grade-core --test geometry --test art --test areas --test bindings --test elements` e `cargo test -p grade-art-source --locked` exercitam 22 testes novos. O ensaio de disco altera o conteúdo sem alterar o comprimento, confirma a nova origem e detecta a remoção.
+- `sh scripts/verify.sh` aprovado em Linux, **96 testes**. Formatação, compilação, análise estática e controle de dependências aprovados. Permanecem 16 avisos de versões múltiplas.
+- Cenários de domínio A e C–H. A arte de 500 × 700 mm cobre 580 × 840 mm com escala 1,20 e sobra de 10 mm por lateral. O brasão fica com 80 mm de largura na área ligada à gola. Os testes de texto usam métricas sintéticas.
+- Pendente revisão humana, CI multiplataforma e homologação gráfica. Não houve gravação em editor, aprovação de produção, publicação nem implementação de persistência.
+
+## ENG-004 — Graduação proporcional explícita
+
+Em 15/12/2026, o responsável autorizou a escala uniforme por uma dimensão em GEO-03. Essa decisão atualiza o limite anterior e mantém a graduação regional fora do escopo. A branch `feat/eng-004-graduacao-proporcional` usa a base local de moldes ainda sem commit.
+
+- Cada peça pode registrar moldes originais por grupo e tamanho. Criar um destino preserva os anteriores. Editar selecionados ou o grupo usa a medida corrente de cada molde registrado e só aplica o lote após validar todos os resultados. A operação não estabelece um incremento entre tamanhos.
+- A largura usa X e a altura usa Y. Aceita mm, cm, vírgula ou ponto, parênteses, quatro operações e percentuais relativos. Exemplo — `Xmm + 2cm` altera 500 × 700 mm para 520 × 728 mm. `+20%` amplia as duas dimensões em 20%. A origem do desenho é o canto inferior esquerdo dos limites físicos.
+- O plano conserva a escala do contorno, a posição da marca, sua altura física e o texto de destino com sufixo configurável. A altura permanece fixa por opção de legibilidade. A verificação de espaço requer largura fornecida pelo editor. A gravação e substituição das curvas de letras no documento, a interface e a homologação gráfica ainda estão pendentes.
+- Referência em leitura — `moldes.cdr`, com SHA-256 idêntico antes e depois. A cópia SVG temporária do LibreOffice mostrou 40 contornos e 39 com caminhos separados para a identificação. Uma manga longa preta entre M e GG não mostrou marca separada. Em uma série, os limites aproximados de M e G foram 545,29 × 749,52 e 565,29 × 769,51 mm. Não se inferiu uma regra universal a partir desses limites. Não foram incorporados arquivos do cliente ao repositório.
+- Verificação — `cargo test -p grade-core --test grading` falhou inicialmente pela ausência do módulo. Um ensaio de reposicionamento revelou arredondamento na conversão inversa da marca. A posição editada passou a ser armazenada em mm do destino. Os testes de graduação e de expressões passaram, assim como `sh scripts/verify.sh` no Linux, com 115 testes. Revisão humana e CI remota pendentes.
+
+## ENG-004 — Identificação por grupo
+
+Em 15/12/2026, o núcleo passou a usar prefixo e sufixo opcionais por grupo de tamanhos. A configuração do grupo tem precedência. Sem configuração, o molde graduado conserva o sufixo individual anterior. Os identificadores novos de tamanho incluem o grupo para impedir que a seleção de M em um grupo seja aceita em outro.
+
+- A importação na sessão comum de CSV e XLSX associa MBL a M com sufixo BL quando há uma única correspondência na vestimenta. Grupo explícito restringe a busca. Códigos desconhecidos, conflitantes ou ambíguos ficam para revisão. A demanda usa o tamanho cadastrado. A preparação consulta a configuração atual mesmo após importar.
+- `cargo test -p grade-core --test group_labels` inicialmente falhou pela ausência da configuração e do campo de impressão. Os três testes passaram após a integração, incluindo mudança em lote, seleção cruzada, associação posterior e atualização da impressão. `sh scripts/verify.sh` aprovado em Linux com 118 testes.
+- Revisão humana, CI remota e teste gráfico pendentes. Não houve alteração de arquivo-mestre nem configuração automática de clientes.

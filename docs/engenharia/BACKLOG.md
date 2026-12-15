@@ -49,6 +49,58 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Dependência — `unicode-normalization` usa a decomposição canônica para tratar acentos compostos e decompostos na busca. O lockfile fixa a versão `0.1.25` e suas duas transitivas. [API da versão adotada](https://docs.rs/unicode-normalization/0.1.25/unicode_normalization/).
 - Teste e reversão — testes de domínio com catálogo sintético e verificador oficial. Alteração de consulta sem gravação de dados. Reverter pelo commit do recorte em PR, se necessário.
 
+## ENG-003 — Gestão de catálogo (CAT-04 a CAT-07)
+
+- Estado — Em revisão local na branch `feat/eng-003-catalogo-gestao` (base `main` `cc6658a`). Testes de domínio (22 em `grade-core`, 44 no workspace) e os cinco gates locais passaram; pendentes revisão humana e CI remota. [Evidências](VERIFICACAO.md#eng-003--gestão-de-catálogo-cat-04-a-cat-07).
+- Vínculos — CAT-02, CAT-04, CAT-05, CAT-06, CAT-07 e LIS-03 nos cenários U02, U03 e U04 da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt).
+- Objetivo e aceite — criar seções na raiz ou em subseções e vestimentas (sempre com pai e grupo `Padrão` com `PP, P, M, G, GG`); validar nomes, duplicatas por tipo/pai, ícones Lucide e imagens PNG/JPEG/WebP até 400 KB; editar e mover em rascunhos reversíveis sem ciclos nem colisões, mantendo identidade e descendentes; exigir confirmação explícita antes de excluir definitivamente, bloqueando seção com filhos, vestimenta em uso em projeto e última vestimenta.
+- Escopo — regras de domínio em memória no `grade-core`, sem novas dependências. Interface gráfica e persistência em disco (`D01`) ficam em recortes separados; `CAT-08` (grupos legados) foi formalmente dispensado por solicitação do responsável em 15/12/2026.
+- Teste e reversão — TDD Red/Green em [catalog_management.rs](../../crates/grade-core/tests/catalog_management.rs), regressão em U01/U02 e gates oficiais. Alteração em memória, reversível de forma limpa pelo PR da branch.
+
+## ENG-003 — Grupos, tamanhos, medidas e demanda (TAM-01–04 e MED-01–04)
+
+- Estado — Em revisão local na branch `feat/eng-003-tamanhos-medidas` (empilhada sobre `feat/eng-003-catalogo-gestao` `d18eee9`). Testes de domínio (27 em `grade-core`, 49 no workspace) e os cinco gates locais passaram; pendentes revisão humana e CI remota. [Evidências](VERIFICACAO.md#eng-003--grupos-tamanhos-medidas-e-demanda-tam-0104-e-med-0104).
+- Vínculos — TAM-01–04 e MED-01–04 nos cenários U06 e U07 da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt).
+- Objetivo e aceite — criar, renomear, mover e excluir grupos por vestimenta; cadastrar, renomear e excluir tamanhos; cadastrar dimensões extras além de `Largura` e `Altura`; informar medidas físicas (`cm`/`mm`) ou percentuais da referência (`50 cm × 110% = 55 cm / 550 mm`), bloquear percentual na referência e exclusão da base em uso, sinalizar `"Aguardando base"` sem substituir por zero, revisar e invalidar dependentes ao trocar referência; inferir demanda contextual (linhas e quantidades separadas) e consultar medidas resolvidas para graduação.
+- Escopo — regras puras em memória no `grade-core`, sem novas dependências. Interface gráfica, importação de arquivos (`IMP-01–03`), registros editáveis (`LIS-01–04`) e persistência (`D01`) ficam em recortes próprios.
+- Teste e reversão — TDD Red/Green em [sizing_and_measurements.rs](../../crates/grade-core/tests/sizing_and_measurements.rs), regressão completa e gates oficiais. Alteração em memória, reversível de forma limpa pela branch.
+
+## ENG-003 — Lista de personalizações, variações e importação (LIS-01–04 e IMP-01–03)
+
+- Estado — Em revisão local na branch `feat/eng-003-lista-importacao` (empilhada sobre `feat/eng-003-tamanhos-medidas` `dba9f8f`). Testes de domínio (32 em `grade-core`, 54 no workspace) e os cinco gates locais passaram; pendentes revisão humana e CI remota. [Evidências](VERIFICACAO.md#eng-003--lista-de-personalizações-variações-e-importação-lis-0104-e-imp-0103).
+- Vínculos — LIS-01–04 e IMP-01–03 nos cenários U04, U05, U07 e aceite G da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt).
+- Objetivo e aceite — adicionar e editar registros por vestimenta com grupo/tamanho contextuais, número textual (`"07"`), variações por vestimenta do projeto (`Raglan`), retirada de vestimenta mantendo registros para associação em conjunto; importar CSV e planilhas multi-aba com sugestões de mapeamento, exigência de `Tamanho`, preservação de zeros à esquerda e decisão explícita (`Acrescentar`, `Substituir`, `Cancelar`) diante de lista já preenchida.
+- Escopo — regras puras em memória e parser CSV no `grade-core`, sem novas dependências. Adaptador de leitura binária `.xlsx`, `IMP-04` (`D06`), interface e persistência (`D01`) ficam em recortes próprios.
+- Teste e reversão — TDD Red/Green em [records_and_import.rs](../../crates/grade-core/tests/records_and_import.rs), regressão completa e gates oficiais. Alteração em memória, reversível de forma limpa pela branch.
+
+## ENG-003 — Projetos, planilhas e cadastros
+
+- Estado — Em revisão local na branch `feat/eng-003-projetos-planilhas`, empilhada sobre `502949c` para aproveitar a lista e o mapeamento do recorte anterior. [Verificação local](VERIFICACAO.md#eng-003--projetos-planilhas-e-cadastros).
+- Aceite — PRJ-01–04, leitura XLSX de IMP-01–03 e recorte de IMP-04. Reabrir e renomear sem perder contexto, liberar a navegação técnica ao informar tamanho, voltar à origem de cada pendência, escolher aba e revisar mapeamentos e suspeitas antes de importar.
+- Dispensa registrada (`CAT-08`) — Por solicitação expressa do responsável pelo produto em 15 de dezembro de 2026, o código e os testes de grupos legados (`CAT-08` / “Sem vestimenta (revisar)”) foram removidos e o requisito foi dispensado. Motivo: o Grade ainda não foi lançado e parte do zero sem dados antigos de protótipo a migrar, evitando código sem uso e futuras telas/persistência desnecessárias. **Não reimplementar `CAT-08` sem nova autorização explícita do responsável.**
+- Limites — Núcleo em memória. Persistência entre sessões (D01), política definitiva de reconciliação e campos extras (D06), interface e aprovação de produção permanecem em aberto.
+- Reversão — Retomar a branch de lista e importação. O recorte não migra arquivos existentes.
+
+## ENG-004 — Identificação por grupo
+
+- Em revisão local em `feat/eng-004-identificacao-grupos`, sobre o recorte de graduação proporcional ainda sem commit.
+- TAM-01–03, IMP-03–04, GEO-03. Configurar prefixo e sufixo por grupo, conciliar códigos da planilha, separar a graduação e herdar a identificação na preparação da peça.
+- Aceite e reversão — [Evidências](VERIFICACAO.md#eng-004--identificação-por-grupo). Reverter apenas o recorte de identificação, mantendo as mudanças anteriores.
+
+## ENG-004 — Graduação proporcional explícita
+
+- Escopo autorizado em 15/12/2026 pelo responsável — GEO-03 por escala uniforme sobre molde vinculado, com cálculo por largura ou altura, edição de moldes selecionados ou de todos os cadastrados para a peça no grupo e identificação impressa por tamanho. Graduação regional continua fora deste recorte.
+- Aceite — M de 500 × 700 mm gera G de 520 × 728 mm ao somar 2 cm à largura. Nenhuma regra permanente de progressão é criada. Alterações em lote são indivisíveis. Preservar proporção, vínculo de origem e sufixo da marca.
+- Estado — Revisão local em `feat/eng-004-graduacao-proporcional`, sobre o bloco de moldes ainda sem commit. [Evidências](VERIFICACAO.md#eng-004--graduação-proporcional-explícita).
+
+## ENG-004 — Moldes, geometria e personalização
+
+- Estado — Em revisão local em `feat/eng-004-moldes-arte`, com as alterações ainda não integradas de projetos e planilhas. [Evidências](VERIFICACAO.md#eng-004--moldes-geometria-e-personalização).
+- Escopo — MOD-01–04, GEO-01, GEO-02 e GEO-04, COB-01–04, ARE-01–04 e ELE-01–04 no núcleo. Biblioteca em memória, peças por vestimenta, demanda por grupo e tamanho, conferência de origem, cálculos e regras de composição.
+- Aceite — Exercitar A e C–F com entradas sintéticas. Verificar versões isoladas, original alterado ou indisponível, excesso por lado, alinhamento, recorte côncavo, calibração, tamanho físico protegido e nome que excede o espaço disponível.
+- Limites — GEO-03 foi ampliada pelo recorte proporcional acima. Execução e conferência no editor, persistência e homologação das decisões D01–05 seguem abertas.
+- Reversão — Retirar as alterações deste recorte, preservando o bloco de projetos e planilhas e a dispensa de CAT-08.
+
 ## ENG-004 — Desenho da integração de produção com TraceDraw
 
 - Tipo — arquitetura / investigação. Prioridade — marco 3.

@@ -1,7 +1,17 @@
 #![forbid(unsafe_code)]
 
+pub mod areas;
+pub mod art;
+pub mod bindings;
 pub mod catalog;
+pub mod dimension_expr;
+pub mod elements;
+pub mod geometry;
+pub mod grading;
+pub mod import;
 pub mod project;
+pub mod records;
+pub mod sizing;
 
 use std::num::{NonZeroU64, ParseIntError};
 
