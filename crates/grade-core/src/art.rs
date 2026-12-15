@@ -295,6 +295,7 @@ impl Project {
 /// Geometry and personalization inputs for one line. This is not a production approval.
 #[derive(Debug)]
 pub struct PiecePlan<'a> {
+    pub print_label: String,
     pub graded: Option<crate::grading::GradedPattern>,
     pub piece: &'a Piece,
     pub revision: Option<&'a Revision>,
@@ -340,15 +341,22 @@ impl Project {
             let background = piece.background_size(&key)?;
             Some(piece.coverage(&key, background, *layout)?)
         };
+        let group = catalog
+            .size_group(garment, &key.group)
+            .ok_or(ArtError::UnknownSize)?;
         let graded = if piece.origin == Origin::BaseGrading {
-            let group = catalog
-                .size_group(garment, &key.group)
-                .ok_or(ArtError::UnknownSize)?;
             Some(piece.graded_pattern(group, &key.size)?)
         } else {
             None
         };
+        let print_label = match &graded {
+            Some(pattern) => pattern.label.clone(),
+            None => group
+                .print_label(&key.size)
+                .map_err(|_| ArtError::UnknownSize)?,
+        };
         Ok(PiecePlan {
+            print_label,
             graded,
             piece,
             revision: art.revision(),

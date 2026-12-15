@@ -76,6 +76,12 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Limites — Núcleo em memória. Persistência entre sessões (D01), política definitiva de reconciliação e campos extras (D06), interface e aprovação de produção permanecem em aberto.
 - Reversão — Retomar a branch de lista e importação. O recorte não migra arquivos existentes.
 
+## ENG-004 — Identificação por grupo
+
+- Em revisão local em `feat/eng-004-identificacao-grupos`, sobre o recorte de graduação proporcional ainda sem commit.
+- TAM-01–03, IMP-03–04, GEO-03. Configurar prefixo e sufixo por grupo, conciliar códigos da planilha, separar a graduação e herdar a identificação na preparação da peça.
+- Aceite e reversão — [Evidências](VERIFICACAO.md#eng-004--identificação-por-grupo). Reverter apenas o recorte de identificação, mantendo as mudanças anteriores.
+
 ## ENG-004 — Graduação proporcional explícita
 
 - Escopo autorizado em 15/12/2026 pelo responsável — GEO-03 por escala uniforme sobre molde vinculado, com cálculo por largura ou altura, edição de moldes selecionados ou de todos os cadastrados para a peça no grupo e identificação impressa por tamanho. Graduação regional continua fora deste recorte.

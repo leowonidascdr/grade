@@ -146,6 +146,7 @@ impl ResolvedMeasurement {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SizingError {
+    InvalidIdentification,
     EmptyName,
     DuplicateSizeLabel,
     DuplicateDimensionName,
@@ -287,6 +288,8 @@ pub struct ReferenceChangeOutcome {
 /// A named group of sizes and dimensions belonging to a garment (TAM-01–03, MED-01–03).
 #[derive(Clone, Debug, PartialEq)]
 pub struct SizeGroup {
+    prefix: String,
+    suffix: String,
     pub id: SizeGroupId,
     pub name: String,
     display_unit: MeasurementUnit,
@@ -304,6 +307,8 @@ impl SizeGroup {
         Self {
             id,
             name: name.into(),
+            prefix: String::new(),
+            suffix: String::new(),
             display_unit: MeasurementUnit::Centimeters,
             dimensions: vec![
                 Dimension {
@@ -377,6 +382,44 @@ impl SizeGroup {
 
     pub fn sizes(&self) -> &[SizeEntry] {
         &self.sizes
+    }
+
+    /// Optional print affixes also form the import code for this group.
+    pub fn set_identification(&mut self, prefix: &str, suffix: &str) -> Result<(), SizingError> {
+        if prefix.chars().chain(suffix.chars()).any(char::is_control) {
+            return Err(SizingError::InvalidIdentification);
+        }
+        let (prefix, suffix) = (prefix.trim(), suffix.trim());
+        if self.prefix != prefix || self.suffix != suffix {
+            self.prefix = prefix.to_owned();
+            self.suffix = suffix.to_owned();
+            self.revision = self.revision.saturating_add(1);
+        }
+        Ok(())
+    }
+    pub fn identification(&self) -> (&str, &str) {
+        (&self.prefix, &self.suffix)
+    }
+    pub fn print_label(&self, id: &SizeId) -> Result<String, SizingError> {
+        let size = self.size(id).ok_or(SizingError::UnknownSize)?;
+        Ok(format!("{}{}{}", self.prefix, size.label, self.suffix))
+    }
+    pub(crate) fn has_identification(&self) -> bool {
+        !self.prefix.is_empty() || !self.suffix.is_empty()
+    }
+    /// Never pick the first match if another size has the code as its literal label.
+    pub(crate) fn import_matches<'a>(&'a self, raw: &str) -> impl Iterator<Item = &'a SizeEntry> {
+        let key = normalize_key(raw.trim());
+        self.sizes.iter().filter(move |s| {
+            normalize_key(&s.label) == key
+                || (self.has_identification()
+                    && normalize_key(&format!("{}{}{}", self.prefix, s.label, self.suffix)) == key)
+        })
+    }
+    pub(crate) fn imported_size(&self, raw: &str) -> Option<&SizeEntry> {
+        let mut matches = self.import_matches(raw);
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
     }
 
     pub fn size_labels(&self) -> Vec<&str> {
@@ -728,7 +771,8 @@ impl SizeGroup {
 
     fn allocate_size_id(&mut self) -> SizeId {
         loop {
-            let candidate = SizeId::new(format!("size-{}", self.next_size_seq));
+            let candidate =
+                SizeId::new(format!("{}:size-{}", self.id.as_str(), self.next_size_seq));
             self.next_size_seq = self.next_size_seq.saturating_add(1);
             if !self.sizes.iter().any(|s| s.id == candidate) {
                 return candidate;

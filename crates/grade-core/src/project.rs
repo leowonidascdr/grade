@@ -1302,21 +1302,7 @@ impl Project {
             record.size_id = None;
             record.variation_id = None;
 
-            if let Some(src_group) = record.source_group.as_deref() {
-                let key = normalize_key(src_group.trim());
-                if let Some(group) = garment
-                    .size_groups
-                    .iter()
-                    .find(|g| normalize_key(&g.name) == key)
-                {
-                    record.group_id = Some(group.id.clone());
-                    if let Some(src_size) = record.source_size.as_deref()
-                        && let Some(size) = group.find_size_by_label(src_size)
-                    {
-                        record.size_id = Some(size.id.clone());
-                    }
-                }
-            }
+            resolve_import_size(&garment.size_groups, record);
 
             if let Some(src_var) = record.source_variation.as_deref() {
                 let key = normalize_key(src_var.trim());
@@ -1366,7 +1352,7 @@ impl Project {
             let resolved_size = self
                 .record(id)
                 .and_then(|r| r.source_size.as_deref())
-                .and_then(|label| group.find_size_by_label(label))
+                .and_then(|label| group.imported_size(label))
                 .map(|s| (s.id.clone(), s.label.clone()));
 
             let record = self.record_mut(id)?;
@@ -1542,31 +1528,6 @@ impl Project {
                 added_project_garments.push(gid.clone());
             }
 
-            let group_id =
-                garment_id
-                    .as_ref()
-                    .zip(source_group.as_deref())
-                    .and_then(|(gid, grp_label)| {
-                        let key = normalize_key(grp_label);
-                        catalog
-                            .garment(gid)?
-                            .size_groups
-                            .iter()
-                            .find(|g| normalize_key(&g.name) == key)
-                            .map(|g| g.id.clone())
-                    });
-
-            let size_id = garment_id
-                .as_ref()
-                .zip(group_id.as_ref())
-                .zip(source_size.as_deref())
-                .and_then(|((gid, grpid), sz_label)| {
-                    catalog
-                        .size_group(gid, grpid)?
-                        .find_size_by_label(sz_label)
-                        .map(|s| s.id.clone())
-                });
-
             let variation_id = garment_id
                 .as_ref()
                 .zip(source_variation.as_deref())
@@ -1578,13 +1539,13 @@ impl Project {
                         .map(|v| v.id.clone())
                 });
 
-            staged_records.push(ProductionRecord {
+            let mut record = ProductionRecord {
                 id,
                 garment_id,
                 source_garment,
-                group_id,
+                group_id: None,
                 source_group,
-                size_id,
+                size_id: None,
                 source_size,
                 variation_id,
                 source_variation,
@@ -1592,7 +1553,15 @@ impl Project {
                 number,
                 quantity,
                 source_quantity,
-            });
+            };
+            if let Some(garment) = record
+                .garment_id
+                .as_ref()
+                .and_then(|id| catalog.garment(id))
+            {
+                resolve_import_size(&garment.size_groups, &mut record);
+            }
+            staged_records.push(record);
         }
 
         Ok((staged_records, added_project_garments, next_seq))
@@ -1900,4 +1869,46 @@ fn duplicate_key(r: &ProductionRecord) -> Option<[MatchValue; 6]> {
             &r.source_variation,
         ),
     ])
+}
+
+/// An explicit group always constrains the search. Without one only a
+/// configured, unique print code can infer a group, never a bare size.
+fn resolve_import_size(groups: &[crate::sizing::SizeGroup], record: &mut ProductionRecord) {
+    let matched = if let Some(name) = record.source_group.as_deref() {
+        let key = normalize_key(name.trim());
+        let Some(group) = groups.iter().find(|g| normalize_key(&g.name) == key) else {
+            return;
+        };
+        record.group_id = Some(group.id.clone());
+        record
+            .source_size
+            .as_deref()
+            .and_then(|raw| group.imported_size(raw))
+            .map(|size| (group, size))
+    } else {
+        let Some(raw) = record.source_size.as_deref() else {
+            return;
+        };
+        let mut matches = groups
+            .iter()
+            .flat_map(|group| group.import_matches(raw).map(move |size| (group, size)));
+        let Some((group, size)) = matches.next() else {
+            return;
+        };
+        if matches.next().is_some()
+            || !group.has_identification()
+            || normalize_key(&size.label) == normalize_key(raw.trim())
+        {
+            return;
+        }
+        Some((group, size))
+    };
+    if let Some((group, size)) = matched {
+        record
+            .source_group
+            .get_or_insert_with(|| group.name.clone());
+        record.group_id = Some(group.id.clone());
+        record.size_id = Some(size.id.clone());
+        record.source_size = Some(size.label.clone());
+    }
 }

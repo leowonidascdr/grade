@@ -261,11 +261,20 @@ impl Piece {
         id: &SizeId,
     ) -> Result<GradedPattern, ArtError> {
         let p = self.pattern(&key(group, id)?)?;
-        let size = group.size(id).ok_or(ArtError::UnknownSize)?;
+        let label = if group.has_identification() {
+            group.print_label(id).map_err(|_| ArtError::UnknownSize)?
+        } else {
+            // Preserve marks from projects created before group affixes.
+            format!(
+                "{}{}",
+                group.size(id).ok_or(ArtError::UnknownSize)?.label,
+                p.mark.suffix
+            )
+        };
         Ok(GradedPattern {
             source: p.original.clone(),
             scale: p.scale,
-            label: format!("{}{}", size.label, p.mark.suffix),
+            label,
             mark_position: p.mark.anchor,
             mark_height_mm: p.mark.height_mm,
         })
