@@ -60,6 +60,14 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Escopo — regras puras em memória no `grade-core`, sem novas dependências. Interface gráfica, importação de arquivos (`IMP-01–03`), registros editáveis (`LIS-01–04`) e persistência (`D01`) ficam em recortes próprios.
 - Teste e reversão — TDD Red/Green em [sizing_and_measurements.rs](../../crates/grade-core/tests/sizing_and_measurements.rs), regressão completa e gates oficiais. Alteração em memória, reversível de forma limpa pela branch.
 
+## ENG-003 — Lista de personalizações, variações e importação (LIS-01–04 e IMP-01–03)
+
+- Estado — Em revisão local na branch `feat/eng-003-lista-importacao` (empilhada sobre `feat/eng-003-tamanhos-medidas` `dba9f8f`). Testes de domínio (32 em `grade-core`, 54 no workspace) e os cinco gates locais passaram; pendentes revisão humana e CI remota. [Evidências](VERIFICACAO.md#eng-003--lista-de-personalizações-variações-e-importação-lis-0104-e-imp-0103).
+- Vínculos — LIS-01–04 e IMP-01–03 nos cenários U04, U05, U07 e aceite G da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt).
+- Objetivo e aceite — adicionar e editar registros por vestimenta com grupo/tamanho contextuais, número textual (`"07"`), variações por vestimenta do projeto (`Raglan`), retirada de vestimenta mantendo registros para associação em conjunto; importar CSV e planilhas multi-aba com sugestões de mapeamento, exigência de `Tamanho`, preservação de zeros à esquerda e decisão explícita (`Acrescentar`, `Substituir`, `Cancelar`) diante de lista já preenchida.
+- Escopo — regras puras em memória e parser CSV no `grade-core`, sem novas dependências. Adaptador de leitura binária `.xlsx`, `IMP-04` (`D06`), interface e persistência (`D01`) ficam em recortes próprios.
+- Teste e reversão — TDD Red/Green em [records_and_import.rs](../../crates/grade-core/tests/records_and_import.rs), regressão completa e gates oficiais. Alteração em memória, reversível de forma limpa pela branch.
+
 ## ENG-004 — Desenho da integração de produção com TraceDraw
 
 - Tipo — arquitetura / investigação. Prioridade — marco 3.
