@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod economy;
 pub mod error;
 pub mod protocol;
 pub mod supervisor;

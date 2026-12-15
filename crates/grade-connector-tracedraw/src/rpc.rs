@@ -22,6 +22,7 @@ struct WorkerState {
     session_dir: PathBuf,
     session_id: String,
     diagnosed: bool,
+    access: crate::access::Access,
 }
 
 impl WorkerState {
@@ -35,6 +36,7 @@ impl WorkerState {
             session_dir,
             session_id,
             diagnosed: false,
+            access: Default::default(),
         }
     }
 
@@ -42,6 +44,21 @@ impl WorkerState {
         if req.jsonrpc != "2.0" {
             return (
                 JsonRpcResponse::err(req.id, RPC_ERR_INVALID_REQUEST, "jsonrpc must be \"2.0\""),
+                false,
+            );
+        }
+
+        if matches!(
+            req.method.as_str(),
+            METHOD_APPLY_PLAN | METHOD_RENDER_PREVIEW | METHOD_EXPORT_UNIT
+        ) && (!self.diagnosed || !self.access.authorize(&req, &self.session_id))
+        {
+            return (
+                JsonRpcResponse::err(
+                    req.id,
+                    grade_connector_ipc::RPC_ERR_SECURITY_VIOLATION,
+                    "commercial authorization missing, invalid or replayed",
+                ),
                 false,
             );
         }
@@ -85,7 +102,19 @@ impl WorkerState {
         } else {
             SessionState::Incompatible
         };
-        self.diagnosed = true;
+        self.diagnosed = session_state == SessionState::Connected;
+        let mut capabilities = capabilities();
+        if !self.access.ready() {
+            for capability in &mut capabilities {
+                if matches!(
+                    capability.name.as_str(),
+                    METHOD_APPLY_PLAN | METHOD_RENDER_PREVIEW | METHOD_EXPORT_UNIT | "clip_to_mold"
+                ) {
+                    capability.status = grade_connector_ipc::CapabilityStatus::Unavailable;
+                    capability.note = Some("Commercial authorization required".into());
+                }
+            }
+        }
 
         let result = DiagnoseSessionResult {
             session_id: self.session_id.clone(),
@@ -96,7 +125,7 @@ impl WorkerState {
             engine_version: ENGINE_VERSION.to_string(),
             engine_revision: ENGINE_REVISION.to_string(),
             session_state,
-            capabilities: capabilities(),
+            capabilities,
         };
 
         serialize_ok(req.id, result, false)
@@ -383,11 +412,12 @@ fn serialize_ok<T: serde::Serialize>(
 /// # Errors
 ///
 /// Returns an error string if stdin/stdout I/O fails unexpectedly.
-pub fn run_stdio_loop(session_dir: PathBuf) -> Result<(), String> {
+pub fn run_stdio_loop(session_dir: PathBuf, economic: bool) -> Result<(), String> {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = stdout.lock();
+    let mut exports = 0usize;
     let mut state = WorkerState::new(session_dir);
 
     loop {
@@ -423,8 +453,20 @@ pub fn run_stdio_loop(session_dir: PathBuf) -> Result<(), String> {
             }
         };
 
+        let export = economic && request.method == METHOD_EXPORT_UNIT;
         let (response, should_exit) = state.handle_request(request);
         write_response(&mut writer, &response)?;
+        if export && response.error.is_none() {
+            exports += 1;
+            if exports
+                >= grade_connector_ipc::economy::Economy::window(
+                    grade_connector_ipc::economy::Economy::available_pct(),
+                )
+            {
+                crate::economic_text::reset_offline_caches();
+                exports = 0;
+            }
+        }
         if should_exit {
             return Ok(());
         }

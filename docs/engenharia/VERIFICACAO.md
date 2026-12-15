@@ -1,5 +1,123 @@
 # Evidências de verificação
 
+## ENG-004 — Modo Econômico, memória e retomada (Fase 4)
+
+Em 14/12/2026, sobre `b008b49`, em Linux Mint 22.3 x86_64, Intel Core i7-7500U, 8 GB de RAM, Rust 1.100.1, TraceDraw `03e60a9`. Ensaios locais em `release`, com modelos sintéticos. Uma rodada final por cenário JPEG. As leituras de RSS ao concluir unidades são amostras e o pico do worker usa o máximo do processo registrado pelo Linux. A comparação de tempos é exploratória, sujeita à variação de I/O local.
+
+### Conector e diagnóstico
+
+O supervisor pode iniciar o conector por `ConnectorSession::connect_economic`. A opção de inicialização `--economic` preserva o protocolo 0.3.0 e o modo padrão. Abaixo de 15% de RAM disponível no Linux, o supervisor econômico devolve `MemoryPressure` antes de enviar plano, prévia ou exportação. O chamador deve aguardar um ponto seguro. Diagnóstico e fechamento continuam disponíveis. O worker isolado renova os caches tipográficos depois de 80 exportações bem-sucedidas, ou 40 quando a RAM disponível está em até 25%. Exportações e unidades são contagens distintas. Os limiares experimentais aguardam calibração D08.
+
+Uma cópia temporária instrumentada de `tracedraw-text` mediu, após 320 jogadores únicos, 640 entradas de shaping (5.980.528 bytes pela estimativa interna) e 640 contornos (5.148.528 bytes nos elementos dos caminhos). O cache de layout ficou limitado a 16 entradas. Os dois números em bytes não equivalem a alocações exclusivas nem se somam diretamente ao RSS. Limpar apenas os contornos a cada 80 unidades reduziu o pico de 54,79 para 48,93 MiB. Limpar apenas o shaping resultou em 48,16 MiB. Os 320 hashes JPEG coincidiram nos três ensaios. Há retenção identificável por texto e não há evidência suficiente para descartar ou afirmar vazamento adicional.
+
+O código integrado usa o motor original. No processo offline, sem fontes remotas oferecidas, renovar a lista vazia com `offer_families(&[])` invalida os caches em conjunto nesta revisão. Esse efeito é específico da implementação. O teste de regressão verifica expulsão do shaping e igualdade da geometria. Revalidar em toda atualização. Nunca usar esse procedimento em um editor interativo ou com catálogo remoto ativo.
+
+Para 3.200 personalizações com PDF em staging e prévia a cada 32 unidades, com 10 repetições por modelo de teste, o conector real apresentou os resultados abaixo. O lote reutiliza o caminho de staging em cada exportação. Em todas as execuções o mestre foi preservado, o diretório temporário foi removido e o worker permaneceu o mesmo.
+
+| Rodada | Modo | Pico do worker | Maior RSS consolidado amostrado | Tempo total | p95 por unidade |
+|---|---|---:|---:|---:|---:|
+| Inicial | Padrão | 193,75 MiB | 195,03 MiB | 42,04 s | 16,44 ms |
+| Inicial | Econômico | 41,52 MiB | 42,97 MiB | 41,95 s | 14,16 ms |
+| Final | Padrão | 195,12 MiB | 195,03 MiB | 42,90 s | 13,47 ms |
+| Final | Econômico | 42,61 MiB | 43,33 MiB | 39,79 s | 13,40 ms |
+
+A rodada final inclui a consulta de memória antes de enviar comandos com efeito. A redução no pico do worker foi 78,2%. O máximo consolidado amostrado pode ficar abaixo do pico do worker entre amostras. Na unidade econômica mais lenta da rodada final, 403 ms foram consumidos em aplicar o plano e 507 ms na exportação, sem prévia. Esses tempos incluem IPC e I/O. Não permitem isolar a causa do pico dentro de cada chamada.
+
+### Ensaio sequencial de JPEG e recuperação
+
+O exemplo `economic_batch` mantém a cópia em memória com um passo de desfazer, altera nome e número, renderiza a página, converte RGBA para RGB no mesmo buffer no perfil econômico e codifica JPEG com qualidade 90. Valida decodificação, dimensões pelo arredondamento oficial e SHA-256. Registra o JPEG provisório no SQLite local antes de criar a saída sem sobrescrever arquivos. Confirma após releitura e sincronização, liberando o BLOB. A dependência de desenvolvimento `rusqlite` 0.44 com SQLite incorporado e sem cache de consultas opcional segue o registro tecnológico §6. O ensaio usa WAL e `synchronous=FULL`.
+
+| Modelo e lote | Modo | Pico do worker | Tempo total | Limpezas / trocas |
+|---|---|---:|---:|---:|
+| 50 objetos, 320 × 96 DPI | Padrão | 56,91 MiB | 25,32 s | 0 / 0 |
+| Mesmo lote | Econômico | 43,16 MiB | 18,85 s | 4 / 0 |
+| Mesmo lote | Troca fixa a cada 80 | 39,03 MiB | 18,56 s | 0 / 3 |
+| 250 objetos, 90 × 300 DPI | Padrão | 123,63 MiB | 34,82 s | 0 / 0 |
+| Mesmo lote | Econômico | 98,38 MiB | 33,88 s | 2 / 0 |
+
+Todos os JPEGs personalizados coincidiram por SHA-256 nas estratégias da mesma resolução e os mestres ficaram intactos. As rodadas incluem gravação, checkpoints e início e fim dos processos. Na rodada de 96 DPI a mediana individual foi 48,28 ms no Econômico e 46,27 ms no padrão. Os tempos totais sofreram picos de gravação. Dos 1.133 ms da unidade econômica mais lenta, 403 ms foram para o registro provisório e 689 ms para gravar e confirmar. Em 300 DPI, a mediana de conversão e codificação foi 264,50 ms contra 38,38 ms de renderização. A troca fixa obteve o menor pico em 96 DPI. O modo adaptativo preserva a sessão quando o consumo estabiliza.
+
+O ensaio consulta a memória a cada unidade. Além da janela periódica, experimenta limpeza com crescimento de 8 MiB (4 MiB sob atenção). Recicla somente entre unidades confirmadas se houver crescimento adicional após limpeza e o crescimento acumulado atingir duas vezes a referência, ou com crescimento adicional e alerta consolidado. A primeira regra confundia alocação inicial de raster com crescimento persistente, provocando 29 trocas em 90 unidades a 300 DPI. O teste de regressão protege contra a repetição desse comportamento.
+
+Pausa, cancelamento confirmado, queda real do worker descartável, adulteração de saída e do mestre e falha simulada de escrita foram exercitados em lotes de 20. Na retomada, o teste externo conferiu hashes e datas de modificação das unidades anteriores. O cancelamento permaneceu terminal, arquivos divergentes levaram a revisão, a queda permitiu concluir o lote sem duplicar os anteriores. Testes automatizados também cobrem `SQLITE_FULL` por limite de páginas em memória, restauração de BLOB pendente, saída já escrita sem confirmação, conflito e desaparecimento de arquivo confirmado. Saídas parciais exigem revisão. A falta de espaço física e a perda de energia não foram provocadas no computador.
+
+### Reprodução
+
+Executar na raiz do repositório, com pasta local exclusiva e nova para cada lote.
+
+```bash
+sh scripts/verify.sh
+cargo test --locked -p grade-connector-tracedraw --examples
+cargo build --locked --release -p grade-connector-tracedraw --bin grade-connector-tracedraw --example phase3_benchmark --example economic_batch --example jersey_jpeg
+d=$(mktemp -d)
+target/release/examples/phase3_benchmark --batch 3200 > "$d/standard.json"
+target/release/examples/phase3_benchmark --batch 3200 --economic > "$d/economic.json"
+for mode in standard economic rotate; do
+  target/release/examples/economic_batch new "$d/$mode" 320 96 "$mode" > "$d/$mode.log"
+done
+for mode in standard economic; do
+  target/release/examples/economic_batch new "$d/large-$mode" 90 300 "$mode" > "$d/large-$mode.log"
+done
+```
+
+Para pausar o exemplo, criar `PAUSE` na pasta do lote. Para continuar, retirar esse marcador e executar `target/release/examples/economic_batch resume PASTA_DO_LOTE`. Para simular um cancelamento já confirmado pelo responsável, criar `CANCEL_CONFIRMED` na pasta do lote. Preservar a pasta inteira na recuperação. O exemplo é exclusivo para ensaios locais com dados sintéticos gerados por ele.
+
+`sh scripts/verify.sh` aprovado com 47 testes e os quatro controles do cargo-deny, com avisos de versões duplicadas. O teste adicional de fronteiras do benchmark também passou. O fluxo completo de JPEG e SQLite está isolado no exemplo. A fila definitiva de produção, decisões D08/D09, arquivos reais, autorização comercial, homologação multiplataforma, sinais nativos de pressão fora do Linux, CI e revisão humana seguem pendentes.
+
+## ENG-004 — Personalização direta com saída JPEG (LOT-01–03, D08)
+
+Em 14/12/2026, no Linux Mint 22.3 com i7-7500U e 8 GB, o exemplo isolado `jersey_jpeg` usou o modelo sintético médio da Fase 3 (50 objetos, 300 × 200 mm). A cada unidade, um lote de dois comandos `SetShapeKind` substituiu o nome e o número da cópia em memória. O histórico de desfazer ficou limitado a um passo. TraceDraw renderizou a página inteira a 96 DPI. O codec JPEG da dependência de desenvolvimento `image`, já presente no lockfile via TraceDraw, codificou em RGB com qualidade 90. Não houve IPC, PDF nem gravação de cópia vetorial intermediária por jogador.
+
+| Estratégia para 320 unidades | Pico de RSS do processo | Tempo externo |
+|---|---:|---:|
+| Uma cópia aberta | 54,01 MiB | 10,13 s |
+| Reabrir o modelo a cada unidade no mesmo processo | 54,55 MiB | 10,51 s |
+| Quatro processos sequenciais de 80 unidades | 38,58 MiB | 10,44 s |
+| Controle com nome e número constantes | 33,71 MiB | 9,89 s |
+
+Uma rodada final por cenário com o mesmo executável. O tempo externo inclui inicialização, criação do modelo sintético, escrita, releitura e saída do processo. O pico dos blocos é o maior dos quatro processos. Os 1.280 JPEGs decodificaram em 1134 × 756 pixels. As três séries personalizadas coincidiram por SHA-256 em cada posição e tiveram 320 hashes distintos por série. O controle teve um único hash. Todos os mestres ficaram intactos.
+
+Na cópia aberta o RSS cresceu de 32,07 para 54,01 MiB. A recarga por unidade teve evolução semelhante. O controle estabilizou próximo de 33,7 MiB. Os dados são compatíveis com retenção por texto no processo, sem isolar o cache específico. Reiniciar por blocos reduziu o pico em 28,6% e acrescentou 0,31 s. Falta calibrar com modelos reais, fontes finais e resolução de produção. D08 continua aberta. O ensaio não simulou pressão crítica de RAM, estado que exige interromper novas operações até um ponto seguro.
+
+Reprodução em Bash, com diretórios descartáveis novos
+
+```bash
+cargo build --release --locked --example jersey_jpeg
+d=$(mktemp -d)
+for m in reuse reload fixed; do
+  target/release/examples/jersey_jpeg "$m" "$d/$m" 320 > "$d/$m.json"
+done
+for i in 0 80 160 240; do
+  target/release/examples/jersey_jpeg reuse "$d/block$i" 80 "$i" > "$d/block$i.json"
+done
+```
+
+Verificação local aprovada com `sh scripts/verify.sh` (38 testes e avisos de versões duplicadas) e `cargo test --locked --example phase3_benchmark` (um teste adicional).
+
+## ENG-004 — Fase 4 em andamento (PLG-04, REC-02 e D08)
+
+Em 14/12/2026, sobre a base `cc6658a`, o teste Unix `phase4_suspend_on_lost_mutation_reply_before_or_after_staging` falhou primeiro com EOF e depois com divergência de hash. Após a correção, o supervisor suspende a sessão e devolve `Indeterminate` com método e causa se perder a resposta de uma operação com efeito ou falhar ao validar seu artefato. Respostas explícitas de erro RPC continuam distintas. O teste utiliza um worker simulado e cobre queda e timeout antes e depois da gravação, JSON corrompido, truncado, quadro excessivo e hash divergente. Verifica a recusa de novo comando, a presença esperada do arquivo pendente e a preservação do mestre e de uma saída confirmada. O staging continua temporário durante a vida do workspace. Ainda falta reconciliação durável entre processos.
+
+`sh scripts/verify.sh` passou localmente no Linux Mint 22.3 com 38 testes e os quatro controles do cargo-deny, com avisos de versões duplicadas. O teste adicional de fronteiras da reciclagem passou separadamente. Reprodução no i7-7500U com 8 GB e Rust 1.100.1
+
+```sh
+cargo test --locked -p grade-connector-tracedraw --example phase3_benchmark
+cargo build --locked --release -p grade-connector-tracedraw --bin grade-connector-tracedraw --example phase3_benchmark
+target/release/examples/phase3_benchmark --batch 3200
+target/release/examples/phase3_benchmark --batch 3200 --recycle-every 400
+target/release/examples/phase3_benchmark --batch 3200 --repeat-text
+```
+
+| Cenário | Tempo | p95 por unidade | Máximo por unidade | Maior RSS do worker amostrado | Maior RSS consolidado amostrado |
+|---|---:|---:|---:|---:|---:|
+| Textos únicos | 47,81 s | 21,18 ms | 1.107,61 ms | 189,21 MiB | 196,24 MiB |
+| Textos únicos com 7 trocas | 42,58 s | 19,79 ms | 911,13 ms | 51,20 MiB | 57,52 MiB |
+| Nome e número repetidos | 41,95 s | 18,67 ms | 383,94 ms | 30,50 MiB | 37,53 MiB |
+
+Uma rodada sequencial por cenário, 10 repetições por tamanho de modelo e um lote por cenário. Em todos, o SHA-256 do mestre foi preservado, o diretório de sessão foi removido e nenhum alerta disparou. A duração total inclui a troca entre unidades, a latência individual exclui essa etapa. Os tempos variaram entre rodadas e não demonstram ganho de desempenho.
+
+Com textos únicos, o RSS do worker cresceu de 26,09 a 189,21 MiB. Repetir textos estabilizou o consumo próximo de 30 MiB. A revisão `03e60a9` de TraceDraw mantém caches de contornos e layout dependentes de texto em `crates/text/src/lib.rs`. O contraste é compatível com retenção nesses caches, mas não identifica o alocador responsável nem demonstra vazamento. A reciclagem opcional reduziu em 70,7% o maior RSS consolidado amostrado. Apenas o benchmark troca o processo depois de validar a unidade e confirmar o fechamento da sessão. Calibrar D08 com arquivos reais, instrumentar alocações e separar tempos de gravação e renderização para investigar os extremos.
+
 ## ENG-004 — Fase 3 em Linux Mint com 8 GB de RAM
 
 Em 14/12/2026, o responsável autorizou a integração do [PR #12](https://github.com/leowonidascdr/grade/pull/12) após aprovação dos três jobs do PR. A árvore de `5882c0d` é idêntica à de `cc6658a` em `main`. Nessa árvore, `sh scripts/verify.sh` passou com 37 testes, sem falhas ou testes ignorados, e os quatro controles do cargo-deny passaram com avisos de versões duplicadas.
@@ -324,3 +442,509 @@ Em 15/12/2026, o núcleo passou a usar prefixo e sufixo opcionais por grupo de t
 - A importação na sessão comum de CSV e XLSX associa MBL a M com sufixo BL quando há uma única correspondência na vestimenta. Grupo explícito restringe a busca. Códigos desconhecidos, conflitantes ou ambíguos ficam para revisão. A demanda usa o tamanho cadastrado. A preparação consulta a configuração atual mesmo após importar.
 - `cargo test -p grade-core --test group_labels` inicialmente falhou pela ausência da configuração e do campo de impressão. Os três testes passaram após a integração, incluindo mudança em lote, seleção cruzada, associação posterior e atualização da impressão. `sh scripts/verify.sh` aprovado em Linux com 118 testes.
 - Revisão humana, CI remota e teste gráfico pendentes. Não houve alteração de arquivo-mestre nem configuração automática de clientes.
+## ENG-004 — Fase 4, ordenação e recuperação por IPC
+
+Ensaio de 14 de dezembro de 2026 no i7-7500U, Linux Mint 22.3, quatro processadores lógicos e 8 GB. Os dados são sintéticos. Nenhum arquivo de cliente foi usado.
+
+### Reprodução
+
+Executar a partir da raiz com Rust fixado, Python 3 e Pillow no Linux. Usar um diretório de saída novo. Para medir só o Rust, passar `--no-turbo`. Para incluir libjpeg-turbo, instalar `cjpeg` no PATH ou definir CJPEG com caminho absoluto.
+
+```sh
+cargo build --locked --example tracedraw_lab_worker --example ipc_recovery --bin grade-connector-tracedraw
+sh scripts/test_recovery.sh
+cargo test --locked --example roster_batch
+cargo build --locked --release --example roster_batch
+python3 scripts/roster_compare.py ../grade-benchmarks/novo-lote
+cargo run --locked --release --example codec_inputs -- ../grade-benchmarks/novos-rasters
+```
+
+O benchmark da fase 3 agora requer também `cargo build --release --locked --example tracedraw_lab_worker`. O exemplo de laboratório substitui a autorização comercial por uma verificação de sessão e sequência para testes. Não distribuir esse executável.
+
+### Integridade e autorização
+
+O ensaio de três PDFs usa SQLite em WAL com synchronous FULL e o worker de laboratório via IPC. Marca cada operação antes do envio, guarda o resultado com SHA-256 e só descarta o BLOB depois de verificar e sincronizar o arquivo. O script pausa após persistir a segunda unidade, retoma, confere uma nova execução sem worker, simula adulteração e confirma o bloqueio de operação incerta após recusa comercial. O teste com GRADE_ISOLATE_NETWORK=1 também concluiu no Linux. O isolamento usa unshare, depende de permissão e é opcional. A validação de caminhos e identidades não substitui uma sandbox de arquivos contra processos hostis com o mesmo usuário.
+
+A política comum usa ed25519-dalek para verificar a assinatura e rustix para CLOCK_BOOTTIME no Linux. Há testes de expiração, revogação, mudança de boot e repetição de comando por sessão. A primeira verificação acusou RUSTSEC-2026-0620 em curve25519-dalek 4.1.3. A atualização para ed25519-dalek 3.0.0 trouxe curve25519-dalek 5.1.0 sem exceção no cargo-deny. Faltam emissão, armazenamento confiável, relógios das outras plataformas e definição dos identificadores de operação e idempotência no contrato. A autorização das duas camadas ainda depende dessa integração. O worker de produção recusa edição, prévia e exportação.
+
+### Planejamento do lote
+
+O modelo único usa 45 elementos de padrão, duas caixas de texto e três escalas absolutas. Dos 500 registros intercalados, 48 têm ÁVILA e 007, 60 têm MÁRIO e 14 desses têm 014. Os outros 392 têm nomes distintos. O planejador compara ordem de entrada, ordenações por nome e número e percursos gulosos com índices em árvore. Alinha tamanhos dentro dos grupos quando a chave secundária é única. O custo prioriza alterações textuais, depois ajustes de tamanho e depois renderizações. Complexidade O(n log n) com espaço O(n) para chaves de comprimento limitado. Aplicar separadamente por revisão, tipografia e perfil de saída compatíveis.
+
+A primeira atribuição conta dois campos. Cada par distinto exige ao menos uma alteração e cada componente conexo do grafo nome–número exige mais uma. Neste lote, 440 pares e 100 componentes dão o limite de 540. A heurística o alcançou, sem garantia de ótimo geral. O teste de alinhamento passou de 12 para 5 ajustes de tamanho em 12 linhas com 14 atribuições de texto. O ensaio mede comandos de edição, sem busca automática de tamanho de fonte.
+
+### Codificação isolada
+
+Medianas de três imagens por resolução, RGB 4:4:4, qualidade 90. A referência de PSNR é o raster antes da compressão. A CPU mediana por imagem a 96 e 300 DPI foi de 25,74 e 234,29 ms com image 0.25.10, 5,81 e 47,75 ms com cjpeg 2.1.5 e 19,16 e 127,91 ms com ImageMagick 6.9.12-98 Q16. O PSNR foi respectivamente 44,32/46,14, 44,35/46,16 e 44,25/46,02 dB. Contra o JPEG nativo, cjpeg alterou 11,14% e 5,68% dos pixels, com diferenças máximas de 15 e 17 níveis por canal. Mantido o Rust por padrão. Avaliar licença, fidelidade visual, cores e impressão em amostras reais antes de adotar outro codificador.
+
+### Lote completo a 96 DPI
+
+O executável de laboratório usa o núcleo TraceDraw diretamente. Cada posição original tem um arquivo e um registro SQLite. Só a última imagem fica disponível para reutilização entre entradas idênticas consecutivas. O lote inclui renderização, codificação, decodificação de controle e gravação com sincronização. A verificação independente dos 1.500 arquivos pelo Pillow ocorre depois da medição. O tempo de CPU soma usuário e sistema do processo e dos filhos aguardados. O monitor Python fica fora da conta.
+
+| Ordem e codificador | Nome | Número | Tamanho | Rasters | Tempo (s) | CPU (s) | CPU/unidade (ms) | CPU total disponível | RSS somado máximo (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Original, image | 500 | 498 | 364 | 500 | 25,03 | 22,41 | 44,82 | 22,39% | 51,81 |
+| Agrupada, image | 394 | 146 | 253 | 444 | 23,72 | 20,05 | 40,10 | 21,13% | 50,14 |
+| Agrupada, cjpeg | 394 | 146 | 253 | 444 | 17,13 | 13,70 | 27,40 | 20,00% | 97,52 |
+
+Primeira passagem com amostragem de RSS. Planejar a ordem levou 1,34 ms. Todos os 500 hashes agrupados em Rust conferiram por ID com os originais. Com cjpeg os 500 hashes foram diferentes, mantendo dimensões e 4:4:4. A soma de RSS pode incluir as mesmas páginas em mais de um processo. A segunda passagem, com a dependência de assinatura atualizada, lê também PSS via /proc. O monitor espera 3 ms entre coletas. As leituras são sequenciais, podem perder filhos curtos e afetam o tempo decorrido. Cada passagem usou a mesma ordem de modos. São medições exploratórias, sem inferência estatística.
+
+| Segunda passagem | Tempo (s) | CPU (s) | CPU/unidade (ms) | RSS somado máximo (MiB) | PSS somado máximo (MiB) |
+|---|---:|---:|---:|---:|---:|
+| Original, image | 27,53 | 22,89 | 45,77 | 50,18 | 48,04 |
+| Agrupada, image | 30,99 | 20,72 | 41,44 | 49,97 | 47,71 |
+| Agrupada, cjpeg | 17,38 | 14,03 | 28,05 | 48,80 | 44,93 |
+
+A segunda passagem confirmou os hashes nativos. Houve 650 amostras válidas de PSS com filho. O pico de RSS da primeira passagem com cjpeg não se repetiu e sua causa permanece incerta. O agrupamento reduziu o trabalho de CPU em 10,6% e 9,5%, com tempos de parede em sentidos opostos. Com cjpeg a economia de CPU sobre o original foi de 38,9% e 38,7%. Repetir com ordem alternada e arquivos reais antes de estimar capacidade. Os relatórios locais estão em `../grade-benchmarks/{roster-run,roster-pss}/report.json` e `../grade-benchmarks/codec/RESULTADOS.md`.
+
+Após a atualização, `sh scripts/verify.sh` passou com 60 testes, formatação, check, Clippy e cargo-deny, mantendo avisos de versões duplicadas. Os dois testes explícitos do exemplo roster_batch e o script de recuperação passaram. Revisão humana e CI remota pendentes.
+
+## ENG-004 — TurboJPEG no processo de laboratório
+
+Em 14 de dezembro de 2026, foi adicionada a opção `lab-turbo` para o exemplo `roster_batch`. A integração usa a API Rust segura de turbojpeg 1.6.0 e turbojpeg-sys 1.2.0 com libjpeg-turbo 3.1.0 compilada pelo CMake com SIMD. Há um compressor por lote. No Linux x86-64, a compilação opcional requer compilador C, Make, CMake e NASM. O comparativo requer Pillow e cjpeg 2.1.5 no PATH ou CJPEG absoluto. Os pacotes auxiliares deste ensaio foram extraídos localmente após verificação de SHA-256. A configuração padrão dispensa a nova biblioteca. Revisar a distribuição do código C e respectivas licenças antes de qualquer adoção em produção.
+
+### Reprodução
+
+```sh
+cargo build --locked --release --example roster_batch --features lab-turbo
+export CJPEG="$(command -v cjpeg)"
+cargo test --locked --release --example roster_batch --features lab-turbo -- --include-ignored
+python3 -B scripts/test_roster_compare.py
+python3 scripts/roster_compare.py ../grade-benchmarks/tj3-a --direct
+python3 scripts/roster_compare.py ../grade-benchmarks/tj3-b --direct --reverse
+```
+
+Usar diretórios novos. O teste opcional alterna 96, 300 e 96 DPI em um modelo com 245 elementos de padrão. Compara os pixels RGB com o CLI usando DCT inteira. O teste Python aceita diferenças no cabeçalho de densidade e rejeita alteração de pixels, dimensões, subamostragem, quantização e truncamento. Isso verifica a imagem decodificada. A interpretação de perfis de cor, densidade de impressão e EXIF em arquivos reais ainda requer homologação.
+
+O modo direct inicialmente era recusado pelo executável e o teste Python falhou antes da implementação de compare_jpeg. O primeiro protótipo, com turbojpeg 0.5.4 e a API 2.1.5, falhou na comparação do primeiro jogador. A transformação rápida padrão da API antiga difere da configuração inteira do CLI. Observamos diferenças máximas RGB de 16, 11 e 17 nesse arquivo. A versão 3.1.0 usa a transformação precisa por padrão na API tj3. Os resultados do protótipo descartado ficam fora da tabela.
+
+### Duas rodadas com amostragem de memória
+
+Cada coluna mostra a rodada na ordem da tabela e a rodada inversa. Em cada modo foram gravados 500 JPEGs a 96 DPI, qualidade 90 e 4:4:4. O tempo de CPU inclui subprocessos aguardados. O PSS soma amostras sequenciais dos processos e não captura necessariamente picos breves.
+
+| Modo | Tempo (s) | CPU (s) | Pico PSS (MiB) | Codificação (s) | Persistência (s) |
+|---|---:|---:|---:|---:|---:|
+| Original Rust | 26,96 / 25,64 | 23,50 / 23,40 | 47,99 / 47,92 | 12,72 / 12,50 | 7,54 / 6,38 |
+| Agrupado Rust | 25,09 / 23,25 | 21,02 / 20,81 | 47,62 / 46,94 | 11,41 / 11,09 | 7,90 / 6,30 |
+| Agrupado cjpeg | 16,04 / 16,81 | 13,87 / 13,85 | 46,11 / 46,21 | 3,73 / 3,74 | 6,63 / 7,47 |
+| Agrupado direto | 15,41 / 14,20 | 11,90 / 11,98 | 46,48 / 48,08 | 2,05 / 2,10 | 7,44 / 6,14 |
+
+As duas rodadas confirmaram 500 hashes iguais entre os modos Rust e 500 entre cjpeg e direto por rodada. A referência para o modo direto é o cjpeg. O JPEG do Rust permanece diferente. O PSS do modo direto foi ligeiramente superior ao do CLI. A comparação inclui versões distintas de libjpeg-turbo e o custo de transportar o RGB e abrir 444 processos no modo CLI.
+
+No modo direto, as demais etapas levaram 2,65 / 2,71 s para renderizar, 1,07 / 1,05 s para converter RGBA em RGB, 2,07 / 2,05 s para decodificar e conferir dimensões, 27 / 26 ms para editar texto e 19 / 20 ms para alterar escala. O desenho das letras está na renderização. A persistência inclui hash, SQLite, criação, releitura e sincronização. Os cronômetros de etapa medem tempo decorrido e não incluem inicialização, limpeza e amostragem de pressão de memória.
+
+### Controle sem monitor de memória
+
+O monitor disputa processamento com a aplicação. A CPU do monitor Python não entra na soma do processo medido. Para reduzir esse viés, o modo `--no-monitor` aguarda o término sem consultar /proc e registra valores de memória nulos. As rodadas extras alternam a ordem do par. Ordem, temperatura e variação do armazenamento ainda podem afetar os tempos. Os dados não isolam o efeito causal do monitor.
+
+Neste computador, para reproduzir com os auxiliares locais, executar a partir da raiz do Grade antes da compilação e dos ensaios, em um shell dedicado.
+
+```sh
+export PATH="$PWD/../grade-benchmarks/tj-build/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$PWD/../grade-benchmarks/tj-build/usr/lib/x86_64-linux-gnu"
+export CJPEG="$PWD/../grade-benchmarks/tj/usr/bin/cjpeg"
+python3 scripts/roster_compare.py ../grade-benchmarks/tj3-c --pair --no-monitor
+python3 scripts/roster_compare.py ../grade-benchmarks/tj3-d --pair --no-monitor --reverse
+python3 scripts/roster_compare.py ../grade-benchmarks/tj3-e --pair --no-monitor
+```
+
+| Rodada sem monitor | Tempo cjpeg / direto (s) | CPU cjpeg / direto (s) | Codificação cjpeg / direto (s) | Persistência cjpeg / direto (s) |
+|---|---:|---:|---:|---:|
+| C | 21,14 / 14,98 | 14,83 / 12,12 | 4,16 / 2,19 | 10,45 / 6,44 |
+| D | 13,55 / 14,75 | 13,18 / 11,29 | 3,12 / 1,90 | 5,16 / 7,57 |
+| E | 15,96 / 13,80 | 13,29 / 11,49 | 3,14 / 1,93 | 7,53 / 6,47 |
+
+A razão das medianas sem monitor indica redução de 7,5% no tempo, 13,6% na CPU e 38,5% na etapa de codificação. O tempo de sistema mediano passou de 1,73 para 0,82 s. Entre as cinco comparações, a CPU caiu em todas, o tempo total caiu em quatro e todos os 2.500 pares de arquivos por ID tiveram SHA-256 idêntico. São repetições da mesma planilha sintética. A variação da persistência superou o ganho da codificação na rodada D. Medir a gravação por subetapa antes de mudar a política de durabilidade.
+
+Passaram `sh scripts/verify.sh` (60 testes), os três testes do exemplo com a opção ligada, os dois testes Python, Clippy com lab-turbo e `cargo deny --all-features check` com avisos de versões duplicadas. O primeiro Clippy opcional não encontrou CMake. A repetição com PATH local passou. Relatórios locais em `../grade-benchmarks/tj3-{a,b,c,d,e}/report.json`. Pendentes revisão humana, CI remota e amostras reais.
+
+## ENG-004 — Primeiro CDR real e custo de persistência
+
+Linux, 14 de dezembro de 2026. Não versionar o desenho, as fontes, os dados do cliente ou suas saídas. O original foi copiado e conferido por SHA-256. O arquivo tinha uma página com quatro peças fora dos limites do papel. Usamos a caixa do objeto das costas, com 32 pares de nome e número fictícios. Não houve objetos reportados como ignorados. O importador manteve um contorno como desenhado por não localizar o objeto ou os passos. Há textos repetidos em grupos, portanto o exemplo exige dois textos superiores visíveis, desbloqueados, de um só trecho, únicos na área e com fontes disponíveis. A edição conserva o centro horizontal e rejeita largura superior a 72% da caixa como limite experimental. Validar visualmente o contraste do nome e a equivalência com o editor de origem.
+
+### Reprodução no laboratório Linux
+
+Usar o ambiente de compilação opcional acima. As variáveis CDR, CSV, PANEL e OUT apontam respectivamente para uma cópia local, uma lista UTF-8 simples com cabeçalho `Nome;Numero`, o nome do objeto do molde e uma pasta local existente com espaço para os ensaios. O exemplo assume os textos iniciais NOME e 10. Cada saída requer diretório novo.
+
+```sh
+cargo build --release --locked --features lab-turbo --example cdr_batch --example persistence
+sh scripts/test_persistence.sh
+exe=target/release/examples/cdr_batch
+/usr/bin/time -v "$exe" "$CDR" "$CSV" "$OUT/base" "$PANEL" blob 1
+/usr/bin/time -v "$exe" "$CDR" "$CSV" "$OUT/files" "$PANEL" files 8
+/usr/bin/time -v "$exe" "$CDR" "$CSV" "$OUT/cache" "$PANEL" files 8 "$OUT/base"
+target/release/examples/persistence recover "$OUT/cache"
+python3 scripts/compare_persistence.py "$OUT/base" "$OUT/replay"
+```
+
+O último argumento opcional ativa o ensaio de fundo fixo com uma referência completa por ID. O primeiro protótipo sobrepunha uma camada de texto transparente e falhou na primeira comparação. Desenhar contornos diretamente sobre a base ainda divergiu. A versão final usa trajetórias e cores do TraceDraw, preenchimento sólido e faixas com alinhamento e margem de 16 linhas, como o renderizador fixado para objetos sem desfoque. A comparação byte a byte ocorre antes de aceitar cada JPEG. O método pode alterar a ordem de pintura. Fica restrito ao teste com referências. Sem o argumento é feita renderização completa. A conferência valida a equivalência com a versão importada pelo TraceDraw, sem certificar impressão ou igualdade com o CorelDRAW.
+
+### Recuperação e limites
+
+A medição isolada reproduz os mesmos JPEGs em ordem direta e inversa, conferindo hashes e reabrindo o banco a cada rodada. O modo blob grava os bytes no WAL e os descarta na confirmação. O modo files mantém um JPEG por vez durante a preparação, verifica a releitura e sincroniza o temporário no mesmo diretório privado. Depois da sincronização do diretório, grava os hashes pendentes numa transação SQLite FULL. Verifica cada temporário novamente, publica via renameat2 com NOREPLACE usando rustix e confirma o grupo só após nova sincronização do diretório. A dependência de desenvolvimento rustix habilita essa operação no Linux sem código inseguro local.
+
+A publicação é atômica por arquivo. Consumidores devem consultar o estado confirmado no banco para observar o grupo. A recuperação reconcilia registros existentes, sem refazer renderizações. Conflitos, órfãos anteriores ao diário e lotes com linhas ainda não registradas exigem revisão. O ensaio cobre saída abrupta após staging, após o primeiro arquivo, após sincronização do diretório e após confirmação, retomada repetida e recusa de corrupção. Não simula perda física de energia. A persistência do produto e os gates comerciais continuam separados deste laboratório.
+
+### Resultados locais
+
+32 JPEGs distintos das costas em 2.276 × 3.082, escala de renderização de 96 DPI, qualidade 90 e 4:4:4. O XLSX foi conferido contra o CSV. Os 32 arquivos foram idênticos por ID em todas as seis execuções cronometradas e na referência. Nas prévias de 16 DPI da primeira linha, as diferenças se restringiram à região do nome e do número nas costas. A miniatura interna do CDR difere da prévia TraceDraw na bermuda, que exibe um algarismo adicional. Revisão visual pendente.
+
+| Desenho e persistência | Tempo total (s) | CPU usuário + sistema (s) | RSS máximo (MiB) | Persistência (s) |
+|---|---:|---:|---:|---:|
+| Completo, blob 1 | 41,89 | 136,17 | 357,5 | 0,711 |
+| Completo, files 8 | 44,33 | 144,64 | 336,6 | 0,502 |
+| Completo, files 8, repetição | 42,02 | 136,92 | 332,6 | 1,068 |
+| Fundo fixo, files 8 | 6,33 | 7,78 | 327,2 | 2,703 |
+| Fundo fixo, files 8, repetição 1 | 4,05 | 7,76 | 318,0 | 0,392 |
+| Fundo fixo, files 8, repetição 2 | 4,26 | 8,18 | 320,7 | 0,398 |
+
+O tempo de processo inclui abertura, duas prévias e, no cache, leitura das referências já geradas. A geração prévia dessas referências fica fora do tempo de cache. A repetição completa gastou 39,12 s renderizando e 1,15 s na preparação e compressão JPEG. No cache a renderização levou 1,83–2,00 s incluindo o fundo. No primeiro ensaio de cache o sync dos arquivos consumiu 2,43 s. A carga do disco variou substancialmente.
+
+No replay isolado, medianas de seis rodadas por série e modo, excluindo a leitura dos JPEGs de entrada. O fim da série 1 coincidiu com outro teste. A série 2 foi repetida separadamente. A CPU inclui leitura, abertura e fechamento do processo de replay. Os blocos são contadores de saída de getrusage, sem inferência sobre a escrita física no dispositivo.
+
+| Persistência | Série 1 (ms) | Série 2 (ms) | CPU série 2 (ms) | Blocos de saída série 2 |
+|---|---:|---:|---:|---:|
+| blob 1 | 674 | 1.657 | 333 | 70.840 |
+| blob 8 | 1.662 | 1.600 | 334 | 89.352 |
+| files 1 | 525 | 568 | 279 | 33.320 |
+| files 8 | 440 | 395 | 274 | 32.424 |
+
+Agrupar BLOBs não trouxe melhora consistente. Com files 8, as medianas das transações de staging e de confirmação na segunda série foram 7,2 e 7,3 ms. O sync dos arquivos ficou em 112,9 ms e a verificação em 168,0 ms. O modo files 8 reduziu o volume contabilizado de escrita em 54% ante blob 1. A vantagem é experimental e não elimina pausas do disco. Dados locais em `../grade-benchmarks/arte` fora do Git.
+
+Passaram `sh scripts/verify.sh` (60 testes), Clippy adicional com lab-turbo, o roteiro de falhas, a rejeição deliberada de referência JPEG errada e a verificação de todos os hashes. O Cargo ainda avisa que a dependência opcional turbojpeg é usada apenas nos exemplos. Permanecem pendentes CI, revisão humana, mais arquivos, validação de impressão e integração comercial.
+
+## ENG-004 — Invalidação seletiva e 500 combinações no CDR real
+
+Em 14 de dezembro de 2026 no mesmo Linux de 8 GB. Os dados permanecem fora do Git em `../grade-benchmarks/serie500`. Foram combinados 32 nomes e 32 números já renderizados. A planilha de 500 pares únicos agrupa os nomes e alterna o sentido dos números a cada grupo de 16. É um caso favorável ao reaproveitamento. Não houve mudança de tamanho de molde.
+
+O painel automático exige um objeto nomeado que contenha os centros de NOME e de um número de um a três dígitos. Aceita caixas coincidentes, rejeita áreas concorrentes e campos ambíguos. Os textos devem estar visíveis, desbloqueados, no primeiro nível e com um trecho cada. Com a opção de cache, mantém uma base por execução, que não é reutilizada entre revisões, fontes, resoluções ou painéis. Cada alteração invalida as faixas tocadas pelas caixas anterior e nova, com margem. As faixas afetadas recompõem todos os textos sobre a base original. O detector não cobre modelos arbitrários. Os limites visuais da importação anterior permanecem.
+
+### Ensaios
+
+| Lote | Tempo total | CPU | Pico RSS | Renderização | JPEG | Persistência |
+|---|---:|---:|---:|---:|---:|---:|
+| 500 a 96 DPI, seis conferências integrais | 43,05 s | 56,87 s | 386,7 MiB | 5,31 s | 18,19 s | 11,42 s |
+| 500 a 96 DPI, comparação com primeira saída por ID | 37,35 s | 32,66 s | 320,1 MiB | 5,33 s | 18,64 s | 12,57 s |
+
+A primeira rodada inclui 7,39 s de controles integrais de pixels nas linhas 1, 100, 200, 300, 400 e 500. A segunda leu os JPEGs da primeira e reproduziu os 500 hashes. As 11 amostras internas de RSS da repetição (linha 1 e múltiplos de 50) indicaram 188,5 MiB. Não houve crescimento nessas leituras, que não medem picos entre linhas. Foram 502 edições de campos e 1.003 faixas compostas de 2.000 possíveis em quatro núcleos lógicos. A sincronização de arquivos somou 6,54 s e 7,04 s.
+
+O verificador independente separou as imagens de 2.276 × 3.082 na linha 960, entre nome e número e alinhada aos blocos 8 × 8 do JPEG 4:4:4. Comparou todos os pixels decodificados com as regiões dos 32 JPEGs da renderização integral anterior, por nome acima e por número abaixo. Os 500 resultados RGB foram distintos e coincidentes com as referências regionais. Esse método exige zonas independentes e não substitui 500 renderizações integrais. O tempo dessa conferência externa não integra a tabela.
+
+| Três linhas | Dimensões | Tempo completo / cache | CPU completo / cache | Pico RSS completo / cache |
+|---|---|---:|---:|---:|
+| 150 DPI | 3.557 × 4.815 | 9,97 / 4,12 s | 33,02 / 12,42 s | 736,7 / 706,3 MiB |
+| 300 DPI | 7.113 × 9.629 | 39,19 / 16,37 s | 133,45 / 47,96 s | 2.578,2 / 2.541,3 MiB |
+
+As seis imagens de alta resolução conferiram byte por byte com as versões completas. O renderizador de página com área explícita evita o corte da prévia em 8.192 pixels. A opção --dpi grava também a densidade JFIF, verificada com Pillow. A omissão preserva o cabeçalho anterior. O pico de 300 DPI continua relevante. A política experimental limita o grupo a 8, 3 ou 1 nesta arte e recusa a operação quando dez rasters RGBA mais 384 MiB excederiam 75% da memória disponível do host. É uma estimativa, sem garantia de alocação nem leitura de limites de contêiner. O teste com GRADE_LAB_AVAILABLE_MIB=3200 recusou 300 DPI antes de criar a pasta. O limite só reduz a disponibilidade observada.
+
+### Reprodução
+
+Usar o ambiente e as variáveis do ensaio anterior. CSV500 é a planilha em CSV, CSV3 contém três linhas, CSV32 contém os 32 pares originais e REF32 aponta para as respectivas renderizações completas. OUT deve ter espaço livre e os subdiretórios de saída devem ser novos.
+
+```sh
+cargo build --release --locked --features lab-turbo --example cdr_batch --example persistence
+cargo test --release --locked --features lab-turbo --example cdr_batch
+exe=target/release/examples/cdr_batch
+/usr/bin/time -v "$exe" "$CDR" "$CSV500" "$OUT/lote" auto files 8 --dpi 96 --sampled
+/usr/bin/time -v "$exe" "$CDR" "$CSV500" "$OUT/repeat" auto files 8 --dpi 96 "$OUT/lote"
+python3 scripts/check_cdr_regions.py "$CSV32" "$REF32" "$CSV500" "$OUT/lote" --split 960 --dpi 96
+for dpi in 150 300; do
+    "$exe" "$CDR" "$CSV3" "$OUT/ref$dpi" auto files 8 --dpi "$dpi"
+    "$exe" "$CDR" "$CSV3" "$OUT/cache$dpi" auto files 8 --dpi "$dpi" "$OUT/ref$dpi"
+done
+sh scripts/test_persistence.sh
+python3 scripts/stress_persistence.py
+```
+
+O teste de estresse limita o tamanho de arquivo do processo filho a 128 KiB para provocar escrita parcial. Também interrompe o processo com SIGKILL após a primeira confirmação, enquanto aguarda a segunda entrada, e testa um link de destino conflitante. Não simula perda de energia ou esgotamento físico de disco. A produção continua bloqueada até os gates aplicáveis.
+
+Passaram sh scripts/verify.sh com 60 testes, quatro testes do exemplo, Clippy com lab-turbo, os dois roteiros de falhas, a rejeição deliberada de uma referência errada e a regressão das 32 saídas antigas. Permanece o aviso do Cargo sobre turbojpeg usado apenas nos exemplos. O hash do CDR original conferiu com a cópia após os ensaios. Pendentes CI e revisão humana.
+
+## ENG-004 — RAM da base, persistência paralela e faixas JPEG
+
+Em 14 de dezembro de 2026, mesmo CDR, painel das costas e planilhas da seção anterior. Uma execução por configuração no Linux de 8 GB. Medidas exploratórias em release com /usr/bin/time -v, CPU de usuário mais sistema e pico RSS do processo inteiro. Os dados privados ficam em `../grade-benchmarks/pipeline`, fora do repositório. As opções são exclusivas dos exemplos de laboratório.
+
+### 500 combinações a 96 DPI
+
+| Configuração | Total | CPU | Pico RSS | JPEG | Persistência |
+|---|---:|---:|---:|---:|---:|
+| files | 40,88 s | 56,46 s | 386,2 MiB | 17,74 s | 9,76 s |
+| pipeline | 37,69 s | 58,35 s | 392,2 MiB | 18,46 s | 12,03 s |
+| pipeline e --strips | 27,11 s | 49,05 s | 385,4 MiB | 8,91 s | 10,26 s |
+
+Todos usaram cache de renderização, grupos de oito e seis conferências integrais de RGBA contra o renderizador nativo (7,24 a 7,56 s incluídos). O tempo JPEG inclui a conferência de opacidade. Em pipeline um único gravador recebe o JPEG por canal sem fila. O produtor pode trabalhar na próxima unidade durante a persistência, sem enviar o raster. A duração das etapas sobrepostas não é aditiva. O custo de sincronizar e conferir os arquivos permanece. SQLite continua em WAL e synchronous=FULL. As amostras de RSS da terceira rodada oscilaram entre 137 e 285 MiB após a codificação, com 241 MiB na última unidade. Isso não exclui crescimento em trabalhos mais longos.
+
+O cache por trabalho guarda uma varredura comprimida por faixa de 128 linhas. O primeiro quadro preenche todas. Depois, a união das caixas antigas e novas dos textos, com margem de dois pixels, seleciona as faixas a substituir. Houve 7.692 reutilizações e 4.808 codificações. O montador aceita apenas a saída local baseline 4:4:4 do TurboJPEG com tabelas estáveis, qualidade 90 e geometria fixa. Insere DRI antes do SOS e alterna RST0 a RST7 entre faixas. O arquivo muda de hash. Alterações de fonte, perfil, efeitos ou geometria exigem nova validação.
+
+### Três unidades a 300 DPI
+
+O perfil files com cache atingiu 2.543 MiB durante a renderização inicial da base pelo TraceDraw. Após essa chamada o RSS era de 468 MiB e após o primeiro JPEG, 733 MiB. Cada raster RGBA de 7.113 × 9.629 ocupa 261,3 MiB. Os três JPEGs convencionais somaram 8,17 MiB em disco.
+
+Com pipeline e --serial-bands, uma faixa por vez usa as mesmas origens e margens da renderização paralela desse molde sem desfoque. O pico caiu para 854 MiB e o tempo passou de 14,24 para 27,97 s (CPU de 44,51 para 28,86 s). A renderização passou de 12,35 para 26,17 s. Ambas as rodadas usaram grupos de uma unidade e conferência byte a byte. A opção exige diretório de referência. O limite conservador de admissão por memória disponível permanece. Não foi ensaiado o uso em uma máquina com apenas 1 GiB de RAM.
+
+Com as duas opções juntas, o pico até a primeira codificação foi de 856 MiB. O processo completo chegou a 1.039 MiB com a verificação de duas imagens RGB decodificadas em memória. Essa rodada levou 29,58 s, incluindo a comparação RGB, com 0,74 s de codificação e 78 de 228 faixas reaproveitadas. A comparação convencional por bytes leva menos trabalho, portanto os tempos totais dessas validações não são diretamente comparáveis.
+
+### Reprodução
+
+Usar as variáveis da seção anterior e diretórios novos. Medir cada chamada de geração com /usr/bin/time -v. Executar recover para cada diretório gerado. A referência de 500 é o lote já conferido por regiões.
+
+```sh
+cargo build --offline --locked --release --example cdr_batch --example persistence --features lab-turbo
+exe=target/release/examples/cdr_batch
+for mode in files pipeline; do
+    "$exe" "$CDR" "$CSV500" "$OUT/$mode" auto "$mode" 8 --dpi 96 --sampled
+done
+"$exe" "$CDR" "$CSV500" "$OUT/strips" auto pipeline 8 --dpi 96 --sampled --strips
+"$exe" "$CDR" "$CSV3" "$OUT/peak" auto files 8 --dpi 300 "$OUT/ref300"
+"$exe" "$CDR" "$CSV3" "$OUT/slim" auto pipeline 8 --dpi 300 "$OUT/ref300" --serial-bands
+"$exe" "$CDR" "$CSV3" "$OUT/slimjpg" auto pipeline 8 --dpi 300 "$OUT/ref300" --serial-bands --strips
+for name in files pipeline strips peak slim slimjpg; do "$exe" recover "$OUT/$name"; done
+python3 scripts/check_jpeg_strips.py "$OUT/lote" "$OUT/strips"
+python3 scripts/check_jpeg_strips.py "$OUT/ref300" "$OUT/slimjpg"
+sh scripts/test_persistence.sh
+python3 scripts/stress_persistence.py
+sh scripts/verify.sh
+cargo clippy --offline --locked -p grade-connector-tracedraw --all-targets --features lab-turbo -- -D warnings
+cargo test --offline --release --locked --features lab-turbo --example cdr_batch
+```
+
+Os dois lotes convencionais de 500 reproduziram todos os bytes da referência. Pelo Pillow 10.2.0, os 503 JPEGs com faixas comprimidas reproduziram todos os pixels RGB, dimensões, densidade, amostragem 4:4:4 e quantização das respectivas referências. O comparador rejeitou uma troca deliberada. Os 500 JPEGs ocuparam 255.808.361 bytes convencionais e 255.794.458 bytes com faixas. O SHA-256 do CDR original conferiu com a cópia.
+
+Passaram 60 testes do workspace, seis do exemplo, Clippy, cargo deny e os roteiros de falhas com interrupção, colisão, escrita parcial e falha do produtor. Persistem avisos de versões duplicadas e de turbojpeg usado somente em exemplos. Pendentes CI, revisão humana e ensaios em outros moldes. Para reverter os modos experimentais, usar files sem as duas opções.
+
+## ENG-004 — Renderização contínua e paralelismo limitado
+
+Ensaio de 14 de dezembro de 2026 no mesmo Linux com quatro CPUs disponíveis. O modo experimental `--stream N` do exemplo cdr_batch requer referência JPEG previamente segmentada e validada. N limita a concorrência da renderização da base de 1 a 4, sem mudar a geometria das faixas do TraceDraw. Cada grupo produz as faixas na ordem do documento. O exemplo compõe sobre branco e guarda a base sem texto por faixa com DEFLATE rápido, via flate2 já presente. As margens e origens são preservadas ao aplicar os textos.
+
+Um buffer RGBA de até 128 linhas reúne as partes que cruzam uma emenda antes da codificação JPEG. Nas próximas unidades, só as faixas de base necessárias para reconstruir os segmentos JPEG alterados são descomprimidas. O gravador recebe o JPEG completo e mantém os mesmos checkpoints. O processo dispensa os dois rasters integrais persistentes. Ainda há superfícies temporárias no renderizador e um cache cujo tamanho depende do conteúdo. A base comprimida desse molde ocupou 3.194.671 bytes a 300 DPI e 430.214 bytes a 96 DPI, somando comprimentos dos blocos sem contar capacidade ociosa.
+
+### Método
+
+Todos os modos usam pipeline, qualidade 90 e 4:4:4 com reinícios a cada 128 linhas. Cada processo foi medido isoladamente com /usr/bin/time -v, incluindo leitura da arte, duas prévias, verificação por arquivo e persistência. CPU soma usuário e sistema. O RSS após o primeiro JPEG é uma amostra anterior à comparação com o arquivo de referência. Os picos incluem todas as etapas. Os arquivos ficam em `../grade-benchmarks/stream`. O modo convencional com --strips evita decodificação quando os bytes coincidem. O novo modo exige igualdade binária em cada unidade. O verificador externo também compara com os JPEGs sem segmentação.
+
+### Lote de 500 pares únicos a 96 DPI
+
+| Modo | Total | CPU | Pico RSS | RSS após primeiro JPEG |
+|---|---:|---:|---:|---:|
+| Nativo com --strips | 20,98 s | 24,35 s | 314,9 MiB | 191,9 MiB |
+| --stream 2 | 20,14 s | 20,71 s | 220,1 MiB | 120,7 MiB |
+
+Uma rodada por modo com grupos de oito. As onze amostras internas do novo modo registraram 123.560 KiB desde a primeira até a última unidade. Não há evidência de crescimento nesse intervalo. O ensaio anterior de 27,11 s incluía seis renderizações completas de controle. Aqui a verificação de cada ID usa arquivos já produzidos e validados, sem essas renderizações extras.
+
+### Lote de três unidades a 300 DPI
+
+| Configuração | Total | CPU | Pico RSS | RSS após primeiro JPEG |
+|---|---:|---:|---:|---:|
+| Nativo com --strips | 14,92 s | 46,83 s | 2.545,6 MiB | 731,0 MiB |
+| --serial-bands com --strips | 27,76 s | 28,60 s | 855,9 MiB | 646,0 MiB |
+| --stream 1 | 27,57 s | 28,42 s | 711,3 MiB | 136,5 MiB |
+| --stream 2 | 15,87 s | 29,93 s | 1.242,8 MiB | 164,5 MiB |
+| --stream 4 | 13,57 s | 44,65 s | 2.284,4 MiB | 218,7 MiB |
+
+Medianas por coluna de três processos para nativo (15,63 / 14,92 / 14,82 s) e duas faixas (15,87 / 15,45 / 15,91 s). Os demais modos foram medidos uma vez. O primeiro nativo teve 1,38 s de persistência contra 0,22 e 0,18 s nas repetições, com parte do tempo sobreposta à geração. Usar duas faixas reduziu o pico em 51,2% e a CPU acumulada em 36,1% com 6,4% a mais no tempo mediano. Quatro faixas deram o menor tempo observado. Uma faixa deu o menor pico. A base representa a maior parte do tempo desse lote muito curto.
+
+O modo requer referências validadas e mantém a reserva de RAM conservadora. O exemplo continua limitado ao molde com dois textos sólidos sem efeitos, sem lentes ou desfoque que exijam margens maiores. Validar com outras artes, inclusive fundos fotográficos pouco compressíveis, mais repetições e lotes grandes a 300 DPI antes de calibrar a escolha automática. A quantidade de faixas nativas varia com o paralelismo disponível. Os resultados não determinam uma exigência mínima de RAM da máquina.
+
+### Reprodução
+
+Usar o mesmo CDR, CSV3, CSV500 e as referências da seção anterior. A pasta STREAM deve estar vazia. No ensaio anterior os diretórios slimjpg e strips ficam em PIPE e ref300 e lote ficam em SERIE.
+
+```sh
+cargo build --offline --locked --release --example cdr_batch --features lab-turbo
+exe=target/release/examples/cdr_batch
+measure_stream() {
+    tag=$1
+    dpi=$2
+    csv=$3
+    ref=$4
+    shift 4
+    /usr/bin/time -v "$exe" "$CDR" "$csv" "$STREAM/$tag" auto pipeline 8 --dpi "$dpi" "$ref" "$@" >"$STREAM/$tag.json" 2>"$STREAM/$tag.log" || return 1
+    "$exe" recover "$STREAM/$tag"
+}
+measure_stream native 300 "$CSV3" "$PIPE/slimjpg" --strips
+measure_stream serial 300 "$CSV3" "$PIPE/slimjpg" --strips --serial-bands
+for n in 2 1 4; do measure_stream "stream$n" 300 "$CSV3" "$PIPE/slimjpg" --stream "$n"; done
+measure_stream lote2 96 "$CSV500" "$PIPE/strips" --stream 2
+measure_stream loteNative 96 "$CSV500" "$PIPE/strips" --strips
+measure_stream 2b 300 "$CSV3" "$PIPE/slimjpg" --stream 2
+measure_stream nb 300 "$CSV3" "$PIPE/slimjpg" --strips
+measure_stream nc 300 "$CSV3" "$PIPE/slimjpg" --strips
+measure_stream 2c 300 "$CSV3" "$PIPE/slimjpg" --stream 2
+python3 scripts/check_jpeg_strips.py "$SERIE/ref300" "$STREAM/2c"
+python3 scripts/check_jpeg_strips.py "$SERIE/lote" "$STREAM/lote2"
+sh scripts/verify.sh
+cargo clippy --offline --locked -p grade-connector-tracedraw --all-targets --features lab-turbo -- -D warnings
+cargo test --offline --release --locked --features lab-turbo --example cdr_batch
+```
+
+Os 11 diretórios passaram em recover. Os 1.027 JPEGs produzidos nas repetições coincidiram byte a byte com suas respectivas referências segmentadas. O Pillow conferiu ainda todos os pixels RGB, dimensões, densidade, amostragem 4:4:4 e quantização das 503 imagens do modo de duas faixas contra os lotes sem segmentação. O SHA-256 do CDR original e da cópia coincidiu.
+
+A primeira chamada com --stream foi rejeitada pelo binário anterior. O teste sintético cobre três alturas, atualização na borda das linhas 127 e 128, última faixa parcial e unidade repetida. Na menor altura foi necessário posicionar a mudança dentro da imagem para que o teste exercitasse uma alteração real. Passaram 60 testes do workspace, sete do exemplo, Clippy e cargo deny. Persistem os avisos sobre dependências duplicadas e turbojpeg restrito aos exemplos. Pendentes CI e revisão humana. Para voltar ao caminho anterior, substituir --stream N por --strips no laboratório.
+
+## ENG-004 — 500 peças a 300 DPI e fidelidade de cor RGB
+
+Investigação local de 14 de dezembro de 2026 no mesmo Linux de quatro CPUs disponíveis. A arte, as planilhas, os perfis e as saídas permanecem em diretórios externos ao Git. A pasta de resultados é `../grade-benchmarks/print300`. O painel é o das costas da camiseta, com substituições de nome e número. Os resultados de desempenho usam o codificador rápido anterior. A avaliação de cor isola outras configurações em três personalizações.
+
+### Desempenho
+
+Uma execução por modo com a mesma planilha de 500 pares únicos agrupados, 7.113 × 9.629 pixels, qualidade 90, 4:4:4, pipeline, grupos de uma unidade, JPEG por faixas de 128 linhas e cache da base em DEFLATE no modo contínuo. Medição externa com /usr/bin/time -v, CPU de usuário mais sistema. Um e dois renderizadores foram medidos separadamente, sem compilações durante essas rodadas. Não foi ensaiado o modo de quatro faixas em lote longo.
+
+O controle usa o caminho anterior com --sampled --strips. Confronta o RGBA das linhas 1, 100, 200, 300, 400 e 500 com a renderização integral. Essas conferências duraram 72,10 s. Houve desenvolvimento e compilação durante a geração do controle. Ele serve como referência de conteúdo e não como linha de base de desempenho. Os modos contínuos leem os 500 JPEGs de controle e recusam qualquer byte diferente antes do envio ao gravador. O tempo total inclui essa leitura.
+
+| Lote de 500 a 300 DPI | Total | CPU | Pico RSS | RSS após 1.º JPEG | RSS em id=500 | Renderização | Codificação | Persistência |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Controle (`--sampled --strips`) | 4 min 15,94 s | 468,81 s | 3.130,7 MiB | 758,5 MiB | 792,6 MiB | 72,29 s | 93,49 s | 62,33 s |
+| `--stream 2` | 2 min 37,70 s | 174,16 s | 1.241,6 MiB | 163,3 MiB | 39,9 MiB | 70,26 s | 63,51 s | 63,77 s |
+| `--stream 1` | 2 min 40,61 s | 167,72 s | 710,7 MiB | 135,5 MiB | 139,1 MiB | 78,50 s | 62,64 s | 57,26 s |
+
+Em todas as três séries, os 500 JPEGs ocuparam 1.440.643.113 bytes (1,342 GiB), com 24.156 reaproveitamentos e 13.844 codificações de faixas (502 edições de campos e 1.003 faixas compostas). A base DEFLATE ocupou 3.194.671 bytes nos modos contínuos. A conferência externa confirmou zero bytes divergentes entre controle, `--stream 2` e `--stream 1` nos 500 arquivos. No modo de uma faixa, o RSS após o primeiro JPEG estabilizou entre 139,0 e 139,1 MiB de id=50 até id=500 (142.476 KiB fixos de id=350 a id=500, sem swaps). No modo de duas faixas, ficou em 168,2–168,3 MiB até id=400 e recuou para 39,8–39,9 MiB em id=450–500 (612 falhas maiores de página e zero swaps, compatível com recuperação de páginas limpas pelo kernel). Não houve evidência de crescimento de memória ao longo das 500 peças.
+
+No lote longo, `--stream 1` acrescentou apenas 2,91 s (1,8%) ante `--stream 2`, gastou 6,44 s menos CPU e reduziu o pico de RAM em 530,9 MiB (42,8%). Como a base é gerada uma vez e reaproveitada 500 vezes, uma faixa passa a ser a opção preferencial para lotes longos a 300 DPI. Em lotes curtos, duas faixas ainda economizam cerca de 12 s no preparo inicial da base.
+
+### O que significa equivalência de cor
+
+O color/color.xml do CDR informa modelo RGB, objetos RGB, CMYK e cinza, sRGB IEC61966-2.1, U.S. Web Coated (SWOP) v2, Dot Gain 20% e intenção colorimétrica relativa. O perfil CMYK do desenho é de entrada. O ensaio não o atribui à impressora. O perfil RGB ficou fora do repositório, com identificação por SHA-256 no gerador de provas.
+
+Na revisão TraceDraw 03e60a9, consultar em apps/tracedraw/src os arquivos settings.rs (ColorPrefs), app.rs (apply_color_settings e gray_dot_gain), ui/dialogs.rs (ExportState) e export.rs (page_file, encode_raster_with e record_dpi). Em crates/render/src/lib.rs, page_image_in ativa o papel antes de desenhar e compõe o resultado sobre branco. A exportação JPEG RGB usa image 0.25.10, qualidade inicial 90 e densidade JFIF, sem atribuir um ICC RGB. A política padrão da aplicação usa sRGB, escolhe o CMYK do desenho se disponível, ativa compensação do ponto preto e deixa a aplicação de ganho de ponto cinza desativada. Uma instalação com configurações personalizadas pode divergir.
+
+O modo --tracedraw-rgb reproduz essas escolhas no painel automático do laboratório. A opção --no-bpc antes desse modo desliga só a compensação do ponto preto. O caminho anterior do worker continua inalterado. A opção --proof-rgb gera em um processo separado o JPEG RGB integral mais três diagnósticos por unidade, fora do diário de recuperação. São o PNG RGBA opaco sem perdas, o JPEG TurboJPEG e o JPEG image com reinícios, todos provenientes do mesmo raster. O modo --paper permite testar somente a composição com papel no caminho TurboJPEG. Nenhum ensaio executou a interface gráfica do TraceDraw, o CorelDRAW ou um RIP de produção.
+
+| Três peças a 300 DPI (cor RGB) | Total | CPU | Pico RSS | Renderização | Codificação |
+|---|---:|---:|---:|---:|---:|
+| `bpc` (`--proof-rgb`, integral + diagnósticos, BPC ligada) | 50,07 s | 141,54 s | 2.586,8 MiB | 35,32 s | 14,00 s |
+| `bpc2` (`--tracedraw-rgb --stream 2`, BPC ligada) | 17,66 s | 30,86 s | 1.245,9 MiB | 13,47 s | 3,51 s |
+| `bpc1` (`--tracedraw-rgb --stream 1`, BPC ligada) | 30,17 s | 30,70 s | 712,2 MiB | 25,47 s | 3,72 s |
+| `rgb2` (`--tracedraw-rgb --stream 2`, BPC desligada) | 19,68 s | 32,57 s | 1.246,1 MiB | 14,43 s | 3,82 s |
+| `rgb1` (`--tracedraw-rgb --stream 1`, BPC desligada) | 29,45 s | 30,29 s | 711,2 MiB | 25,09 s | 3,66 s |
+
+As rodadas `rgb`, `rgb1` e `rgb2` (com BPC desligada) foram geradas antes da introdução da opção `--no-bpc`, reproduzindo o mesmo estado da preparação (`bpc=false`). Em `bpc`, `bpc1` e `bpc2`, a saída confirmou `cmyk_to_srgb_bpc=true`, `paper=true`, `desktop_rgb=true`, `cmyk_icc=true` e `bpc=true`. A base DEFLATE com BPC ligada ocupou 3.194.533 bytes. O codificador `image` 0.25.10 consumiu 3,51–3,72 s para 150 faixas (~24 ms/faixa), frente a ~4,5 ms/faixa do TurboJPEG no lote longo (~5,3 vezes mais rápido na codificação).
+
+A comparação compare-rgb lê os valores de canais com a mesma decodificação TurboJPEG para os dois JPEGs. Para PNG usa tiny-skia. Mede diferença absoluta por canal e ΔE00 digital sobre todos os pixels, interpretando ambos os arquivos em sRGB pelo Color::delta_e2000 do TraceDraw. O corte de 2 é descritivo e não define tolerância de impressão. Não há conversão da impressora nessa medida. Os testes de equivalência verificam também dimensões, amostragem, tabelas de quantização, DPI e marcadores APP2 e APP14. Um teste negativo detectou e corrigiu a aceitação de um novo perfil ICC em uma imagem com os mesmos pixels.
+
+| Comparação em 300 DPI (3 peças, 68.491.077 pixels cada) | Pixels diferentes | Pixels com ΔE00 > 2 | ΔE00 médio | ΔE00 máximo | Máx. RGB (R, G, B) |
+|---|---:|---:|---:|---:|---|
+| Papel (`ref300` vs. `rgb/diagnostics/turbo`) | 0 | 0 | 0,0000 | 0,00 | 0, 0, 0 |
+| BPC (`rgb` sem BPC vs. `bpc` com BPC, mesmo `image`) | 753.331 | 614.757 | 0,0640 | 15,85 | 40, 42, 43 |
+| Codificador (`bpc` `image` vs. `bpc/diagnostics/turbo`, mesmo raster) | 716.058–796.502 | 22.480–23.505 | 0,0060–0,0066 | 13,38 | 14, 12, 17 |
+| Combinado (`ref300` antigo vs. `bpc` TraceDraw RGB) | 1.293.322–1.373.766 | 620.161–621.186 | 0,0679–0,0685 | 15,66 | 38, 39, 42 |
+| Perda JPEG `image` (`bpc/diagnostics/*.png` vs. `bpc/*.jpg`) | 61.598.353–61.722.548 | 258.274–270.639 | 0,1477–0,1593 | 23,90–26,94 | 44, 34, 45 |
+| Perda JPEG TurboJPEG (`bpc/diagnostics/*.png` vs. `bpc/diagnostics/turbo/*.jpg`) | 61.598.749–61.723.050 | 258.807–267.719 | 0,1477–0,1593 | 25,00–27,04 | 43, 33, 45 |
+| Faixas contínuas (`bpc` integral vs. `bpc2` e `bpc1`) | 0 | 0 | 0,0000 | 0,00 | 0, 0, 0 |
+
+Os resultados isolam a origem da diferença de cor nesta arte. O papel antes dos modos de mesclagem não alterou nenhum pixel neste arquivo, embora deva ser mantido para artes com mesclagem. A compensação do ponto preto é o fator dominante: sem BPC, a conversão CMYK→sRGB clareia sombras de forma sistemática (na peça `0001`, diferença média com sinal `[-0,17888, -0,19654, -0,19475]` frente a MAE `[0,18226, 0,19959, 0,19774]`, com 614.757 pixels acima de ΔE00 2 e desvio máximo de 15,85). Já a troca entre `image` 0.25.10 e TurboJPEG 3.1.0 sobre o mesmo raster (com papel e BPC ligados) preserva exatamente as tabelas de quantização IJG Q90 4:4:4, apresenta viés médio com sinal próximo de zero (`[-0,00015, -0,00022, +0,00018]`) e mantém a mesma distância média frente ao PNG sem perdas (`ΔE00 médio 0,1477–0,1593`). A segmentação por faixas contínuas (`bpc1` e `bpc2`) reproduziu exatamente os 68.491.077 pixels da exportação integral `bpc`.
+
+### Como reproduzir
+
+Usar CDR, CSV3, CSV500 da seção anterior e uma nova pasta OUT, com espaço para os três lotes de 500 e os diagnósticos. Para cronometrar, usar /usr/bin/time -v antes do executável nas três primeiras chamadas de geração. Executar a comparação de cor depois, fora do cronômetro.
+
+```sh
+cargo build --offline --locked --release --example cdr_batch --features lab-turbo
+exe=target/release/examples/cdr_batch
+"$exe" "$CDR" "$CSV500" "$OUT/control" auto pipeline 8 --dpi 300 --sampled --strips
+for n in 2 1; do
+    "$exe" "$CDR" "$CSV500" "$OUT/s$n" auto pipeline 8 --dpi 300 "$OUT/control" --stream "$n"
+done
+"$exe" "$CDR" "$CSV3" "$OUT/rgb" auto pipeline 8 --no-bpc --proof-rgb --dpi 300
+"$exe" "$CDR" "$CSV3" "$OUT/bpc" auto pipeline 8 --proof-rgb --dpi 300
+for n in 2 1; do
+    "$exe" "$CDR" "$CSV3" "$OUT/bpc$n" auto pipeline 8 --tracedraw-rgb --dpi 300 "$OUT/bpc/diagnostics/segmented" --stream "$n"
+    python3 -B scripts/check_jpeg_strips.py "$OUT/bpc" "$OUT/bpc$n"
+done
+for job in control s2 s1 rgb bpc bpc2 bpc1; do "$exe" recover "$OUT/$job"; done
+for id in 0001 0002 0003; do
+    "$exe" compare-rgb "$SERIE/ref300/$id.jpg" "$OUT/rgb/diagnostics/turbo/$id.jpg"
+    "$exe" compare-rgb "$OUT/rgb/$id.jpg" "$OUT/bpc/$id.jpg"
+    "$exe" compare-rgb "$OUT/bpc/$id.jpg" "$OUT/bpc/diagnostics/turbo/$id.jpg"
+    "$exe" compare-rgb "$SERIE/ref300/$id.jpg" "$OUT/bpc/$id.jpg"
+    "$exe" compare-rgb "$OUT/bpc/diagnostics/$id.png" "$OUT/bpc/$id.jpg"
+    "$exe" compare-rgb "$OUT/bpc/diagnostics/$id.png" "$OUT/bpc/diagnostics/turbo/$id.jpg"
+    "$exe" compare-rgb "$OUT/bpc/$id.jpg" "$OUT/bpc2/$id.jpg"
+done
+python3 -B scripts/print_proof.py "$CDR" "$OUT/provas" "$OUT/bpc/0001.jpg" "$OUT/bpc2/0001.jpg" "$OUT/s2/0001.jpg"
+python3 -B scripts/test_print_proof.py
+sh scripts/verify.sh
+cargo clippy --offline --locked -p grade-connector-tracedraw --all-targets --features lab-turbo -- -D warnings
+cargo test --offline --release --locked --features lab-turbo --example cdr_batch
+```
+
+O gerador de provas exige o perfil sRGB previamente conferido desse CDR. Ele cria cópias em diretório novo. O marcador APP2 vem depois de APP0 e não altera as tabelas nem os dados comprimidos. O perfil é atribuído aos valores que já estão em sRGB. Não há conversão para o perfil de saída do dispositivo. O [guia do RasterLink7, página 62](https://mimaki.com/archives/034/202412/D203522-28_RasterLink7_ReferenceGuide_e.pdf#page=62) descreve a escolha do perfil de entrada e a preferência pelo perfil incorporado. Registrar essa opção no RIP real durante a homologação, junto com a mídia, tinta, perfil de saída, modo de impressão e eventual transferência térmica.
+
+Os três pares de prova gerados em `../grade-benchmarks/print300/provas` a partir de `0001` (`CAIO;7`) são: `01` (`bpc/0001.jpg`, TraceDraw RGB integral com papel e BPC, 2.752.473 / 2.755.635 bytes), `02` (`bpc2/0001.jpg`, TraceDraw RGB contínuo em 2 faixas com reinícios RST0–RST7, 2.752.949 / 2.756.111 bytes) e `03` (`s2/0001.jpg`, caminho rápido anterior sem BPC em TurboJPEG, 2.771.723 / 2.774.885 bytes). Em cada par, a versão `-sRGB-ICC.jpg` difere apenas pela inserção de 3.162 bytes do segmento APP2; os seis hashes foram conferidos contra `proof-hashes.txt`.
+
+Todos os diretórios de ensaio (`control`, `s2`, `s1`, `rgb`, `rgb1`, `rgb2`, `bpc`, `bpc2` e `bpc1`) passaram em `recover`. `check_jpeg_strips.py` confirmou igualdade em pixels RGB, dimensões, densidade, marcadores APP2/APP14 e quantização para `bpc` vs. `bpc2`, `bpc` vs. `bpc1`, `rgb` vs. `rgb2` e `rgb` vs. `rgb1`. A opção inválida `--no-bpc --paper` foi rejeitada antes de criar o diretório de saída. Os dados digitais completos constam em `../grade-benchmarks/print300/digital.json` e o SHA-256 do CDR permaneceu íntegro (`e335b3de...26de5c`).
+
+Passaram os cinco gates de `sh scripts/verify.sh` (60 testes do workspace, `cargo deny --offline check` com `advisories ok, bans ok, licenses ok, sources ok`), os três testes de `scripts/test_print_proof.py`, `cargo clippy --features lab-turbo` e os nove testes do exemplo `cdr_batch`. Persistem os avisos sobre versões duplicadas e `turbojpeg` usado apenas em exemplos. Pendentes homologação real em RIP/impressora (incluindo decisão sobre ICC incorporado e avaliação de TurboJPEG com `paper=true` + `bpc=true`), ensaio com artes de fundo fotográfico pouco compressível, CI remota e revisão humana. Para manter o comportamento anterior do conector, nenhum ajuste de BPC ou papel foi ativado no caminho padrão do worker.
+
+## ENG-004 — Fundo fotográfico, base adaptativa RGB e seleção automática de paralelismo
+
+Investigação local de 14 de dezembro de 2026 no mesmo Linux de 4 CPUs e 8 GB de RAM (`../grade-benchmarks/photo300`, fora do Git). O laboratório `cdr_batch` ganhou leitura de `.tdraw`, gerador determinístico de fixtures fotográficas sintéticas (`make-photo-fixture`) com a mesma geometria do painel real (`602,18 × 815,25 mm` → `7.113 × 9.629 px` a 300 DPI), armazenamento adaptativo de base por faixa (`BandBase`: `DeflateRgb` quando reduz ao menos 12,5% sobre RGB opaco, senão `RawRgb` limitado estritamente a 3 bytes/px), liberação de `tracedraw_render::clear_kept_memory()` após o preparo da base em `id=1`, e seleção automática de paralelismo (`--stream auto`) em `examples/support/plan.rs`.
+
+### Baseline vs. base adaptativa (`BandBase` RGB + limpeza de cache)
+
+Duas fixtures sintéticas foram geradas para isolar o efeito de baixa compressibilidade DEFLATE: `photo150.tdraw` (bitmap embutido 150 DPI `3.557 × 4.815 px`, grão realista, `.tdraw` de 40,8 MB, JPEG Q90 4:4:4 de 20 MiB) e `stress300.tdraw` (pior caso nativo 300 DPI `7.113 × 9.629 px`, grão forte, `.tdraw` de 193,5 MB, JPEG de 55 MiB). Todas as rodadas `--stream` compararam 100% dos JPEGs byte a byte com suas referências (`--sampled --strips`), com zero swaps.
+
+| Ensaio a 300 DPI (7.113 × 9.629) | Base (`Deflate/Raw`) | Tempo total | CPU | Pico RSS | RSS após 1.º JPEG | Tempo `render` |
+|---|---:|---:|---:|---:|---:|---:|
+| `photo150` 3 peças — baseline DEFLATE RGBA (`--stream 1`) | 261,3 MiB (RGBA) | 11,02 s | 10,97 s | 610,0 MiB | 492,6 MiB | 7,24 s |
+| `photo150` 3 peças — otimizado `BandBase` (`--stream 1`) | 197,9 MiB (`0/4`) | 8,87 s | 9,08 s | 503,5 MiB | 341,8 MiB | 5,25 s |
+| `photo150` 3 peças — otimizado `BandBase` (`--stream 2`) | 197,9 MiB (`0/4`) | 8,75 s | 9,26 s | 511,2 MiB | 341,8 MiB | 4,70 s |
+| `photo150` 3 peças — otimizado `BandBase` (`--stream 4`) | 197,9 MiB (`0/4`) | 8,38 s | 9,60 s | 518,0 MiB | 340,1 MiB | 4,39 s |
+| `photo150` 50 peças — baseline DEFLATE RGBA (`--stream 1`) | 261,3 MiB (RGBA) | 44,15 s | 40,23 s | 599,1 MiB | 490,6 MiB (`id=50`: 532,7) | 17,90 s |
+| `photo150` 50 peças — otimizado `BandBase` (`--stream 1`) | 197,9 MiB (`0/4`) | 42,31 s | 30,56 s | 503,9 MiB | 342,2 MiB (`id=50`: 402,6) | 8,09 s |
+| `stress300` 3 peças — baseline DEFLATE RGBA (`--stream 1`) | 273,4 MiB (expandiu) | 18,23 s | 17,59 s | 1.276,9 MiB | 1.125,3 MiB | 7,20 s |
+| `stress300` 3 peças — otimizado `BandBase` (`--stream 1`) | 197,9 MiB (`0/4`) | 18,64 s | 15,61 s | 1.118,5 MiB | 702,6 MiB | 5,10 s |
+| `stress300` 3 peças — otimizado `BandBase` (`--stream 2`) | 197,9 MiB (`0/4`) | 17,28 s | 15,59 s | 1.120,0 MiB | 703,9 MiB | 4,50 s |
+| `stress300` 3 peças — otimizado `BandBase` (`--stream 4`) | 197,9 MiB (`0/4`) | 15,57 s | 16,34 s | 1.117,7 MiB | 701,8 MiB | 4,37 s |
+| `master.cdr` 3 peças — otimizado `BandBase` (`--stream 1`) | 2,24 MiB (`4/0`) | 26,70 s | 27,08 s | 711,0 MiB | 114,8 MiB | 24,91 s |
+| `master.cdr` 3 peças — otimizado `BandBase` (`--stream 2`) | 2,24 MiB (`4/0`) | 14,71 s | 27,50 s | 1.242,6 MiB | 143,2 MiB | 13,34 s |
+
+Sem a adaptação, o DEFLATE sobre RGBA expandiu a base do `stress300` para `286.643.687 bytes` (273,4 MiB, +9,5 MiB além dos 263,9 MiB de RGBA cru) e elevou o `render` de 50 peças em `photo150` para 17,90 s. Com `BandBase` (`DeflateRgb` com `BoundedWriter` em 87,5% do RGB e fallback `RawRgb` a 3 B/px) e `clear_kept_memory()`, a base fotográfica ficou travada em `207.521.775 bytes` (197,9 MiB), o `render` de 50 peças caiu 54,8% (17,90 s → 8,09 s, -24,0% de CPU), o RSS após o 1.º JPEG em `stress300` caiu 422,7 MiB (1.125,3 → 702,6 MiB), e até o `master.cdr` vetorial melhorou (base de 3,05 → 2,24 MiB e RSS pós-1.º JPEG de 136,5 → 114,8 MiB em 1 faixa).
+
+### Seleção automática de paralelismo (`--stream auto`)
+
+O planejador em `examples/support/plan.rs` combina dimensões/resolução, núcleos disponíveis, RAM livre (`MemAvailable` e pressão `Economy`), tamanho do lote (`units`) e inspeção de cobertura raster restrita ao painel selecionado (`inspect_art_memory`). O estimador de pico é calibrado para o pior caso híbrido (composição vetorial/FX de ~8× a faixa RGBA por worker + reserva proporcional da base RGB + `bitmap_mib` decodificado + cache JPEG).
+
+| Cenário `--stream auto` (300 DPI) | Cobertura / Bitmap no painel | Decisão (`reason`) | Pico estimado | Pico RSS real |
+|---|---|---|---:|---:|
+| `master.cdr`, 3 peças (~6 GiB livres) | `14%` / `3 MiB` | `2 faixas` (`balanced_short_high_res`) | 1.325 MiB | 1.243,0 MiB |
+| `master.cdr`, 3 peças (`GRADE_LAB_AVAILABLE_MIB=2400`) | `14%` / `3 MiB` | `2 faixas` (`balanced_short_high_res`) | 1.325 MiB | 1.245,1 MiB |
+| `photo150.tdraw`, 50 peças (~6 GiB livres) | `100%` / `66 MiB` | `1 faixa` (`long_high_res_batch`) | 1.029 MiB | 503,3 MiB |
+| `stress300.tdraw`, 3 peças (~6 GiB livres) | `100%` / `262 MiB` | `2 faixas` (`balanced_short_high_res`) | 1.761 MiB | 1.118,2 MiB |
+| `stress300.tdraw`, 3 peças (`GRADE_LAB_AVAILABLE_MIB=2400`) | `100%` / `262 MiB` | `1 faixa` (`memory_capped`) | 1.225 MiB | 1.117,4 MiB |
+| `stress300.tdraw`, 3 peças (`GRADE_LAB_AVAILABLE_MIB=1200`) | `100%` / `262 MiB` | Recusado antes de criar pasta | 1.225 MiB > 900 MiB | — |
+
+### Como reproduzir e verificações
+
+```sh
+cargo build --offline --locked --release --example cdr_batch --features lab-turbo
+exe=target/release/examples/cdr_batch
+"$exe" make-photo-fixture "$OUT/photo150.tdraw" photo
+"$exe" make-photo-fixture "$OUT/stress300.tdraw" stress
+"$exe" "$OUT/photo150.tdraw" "$CSV3" "$OUT/p150_ref" auto pipeline 8 --dpi 300 --sampled --strips
+"$exe" "$OUT/photo150.tdraw" "$OUT/amostra50.csv" "$OUT/auto_p150_50" auto pipeline 8 --dpi 300 "$OUT/p150_50_ref" --stream auto
+GRADE_LAB_AVAILABLE_MIB=2400 "$exe" "$OUT/stress300.tdraw" "$CSV3" "$OUT/auto_s300_tight_v2" auto pipeline 8 --dpi 300 "$OUT/s300_ref" --stream auto
+GRADE_LAB_AVAILABLE_MIB=2400 "$exe" "$CDR" "$CSV3" "$OUT/auto_vec3_tight_v2" auto pipeline 8 --dpi 300 "$SERIE_SLIM" --stream auto
+cargo fmt --all -- --check
+cargo check --workspace --all-targets --offline --locked
+cargo clippy --workspace --all-targets --offline --locked -- -D warnings
+cargo test --workspace --offline --locked
+cargo deny --offline check
+cargo clippy --offline --locked -p grade-connector-tracedraw --all-targets --features lab-turbo -- -D warnings
+cargo test --offline --release --locked --features lab-turbo --example cdr_batch
+```
+
+Todos os 27 diretórios de ensaio em `../grade-benchmarks/photo300` passaram em `recover`. `scripts/check_jpeg_strips.py` confirmou igualdade em RGB, dimensões, densidade, marcadores `APP2`/`APP14` e quantização para `photo150`, `stress300` e `master.cdr`; o SHA-256 de `master.cdr` permaneceu íntegro (`e335b3de...26de5c`). Passaram `fmt`, `check`, `clippy -D warnings`, 60/60 testes do workspace, `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`), `clippy --features lab-turbo` e 17/17 testes do exemplo `cdr_batch` (incluindo os 6 novos testes unitários do planejador, o teste de `BandBase` e o round-trip da fixture fotográfica). O caminho padrão do worker de produção (`src/engine.rs`) e `grade-core` permaneceram inalterados. Pendentes homologação real em RIP/impressora, validação com um CDR fotográfico real de cliente (incluindo arte híbrida foto + efeitos vetoriais), CI remota e revisão humana.
+
+## Consolidação de ENG-001, ENG-003 e ENG-004 em 15 de dezembro de 2026
+
+O responsável revisou e aprovou o PR #16 em `2389b72`. A sequência preserva o histórico de #15 (`354077c` conciliado em `3870f41`), #13 (`396c96e` conciliado em `fc4e26b`) e #14 (`f7cae32` conciliado com `fc4e26b`). No conflito de AGENTS.md foi adotada a orientação de tabelas compactas do #14. A lista de 14 módulos do núcleo corresponde à união das duas branches. Não houve alteração de contrato.
+
+No Linux, sobre a árvore combinada de #14 antes do registro destas evidências, passaram os seguintes comandos.
+
+- `sh scripts/verify.sh` — cinco gates, 141 testes, nenhum ignorado, avisos de versões duplicadas preservados.
+- `cargo test --locked --examples --workspace` — 10 testes.
+- `python3 -B -m unittest discover -s scripts -p 'test_*.py'` — 5 testes.
+- `cargo build --locked --example tracedraw_lab_worker --example ipc_recovery --bin grade-connector-tracedraw` e `sh scripts/test_recovery.sh` — recuperação, colisão e bloqueio de operação protegida verificados.
+- `cargo build --locked --release --example persistence` e `sh scripts/test_persistence.sh` — saída 0, incluindo recusas esperadas para conflitos e arquivos órfãos.
+
+As execuções locais não cobrem homologação nativa, RIP real, revisão comercial ou liberação. Conferir revisão humana e CI dos PRs e dos respectivos merges no GitHub.

@@ -11,8 +11,8 @@ use grade_connector_ipc::{
     PlanOperation, SessionConfig, SessionWorkspace, TextOverflowPolicy, sha256_hex,
 };
 use serde_json::{Value, json};
-use tracedraw_core::document::{ParagraphStyle, Shape, ShapeKind, TextAlign, TextSpan};
-use tracedraw_core::{Color, Command as TdCommand, Document, Engine, Fill, Point, Rect, Size};
+mod support;
+use support::build_garment_fixture;
 
 struct TempBenchDir {
     path: PathBuf,
@@ -34,14 +34,34 @@ impl Drop for TempBenchDir {
 
 fn default_worker_path() -> PathBuf {
     let exe_name = if cfg!(windows) {
-        "grade-connector-tracedraw.exe"
+        "tracedraw_lab_worker.exe"
     } else {
-        "grade-connector-tracedraw"
+        "tracedraw_lab_worker"
     };
-    PathBuf::from("target").join("release").join(exe_name)
+    PathBuf::from("target")
+        .join("release")
+        .join("examples")
+        .join(exe_name)
 }
 
-fn parse_args() -> Result<(PathBuf, usize, usize), String> {
+#[derive(Default)]
+struct BatchOptions {
+    repeat_text: bool,
+    economic: bool,
+    recycle_every: Option<std::num::NonZeroUsize>,
+}
+
+impl BatchOptions {
+    fn recycle_after(&self, unit: usize, units: usize) -> bool {
+        unit < units
+            && self
+                .recycle_every
+                .is_some_and(|n| unit.is_multiple_of(n.get()))
+    }
+}
+
+fn parse_args() -> Result<(PathBuf, usize, usize, BatchOptions), String> {
+    let mut options = BatchOptions::default();
     let mut args = env::args().skip(1);
     let mut worker = default_worker_path();
     let mut reps: usize = 10;
@@ -61,6 +81,16 @@ fn parse_args() -> Result<(PathBuf, usize, usize), String> {
                     .ok_or_else(|| "missing value for --reps".to_string())?;
                 reps = v.parse().map_err(|e| format!("invalid --reps: {e}"))?;
             }
+            "--economic" => options.economic = true,
+            "--repeat-text" => options.repeat_text = true,
+            "--recycle-every" => {
+                options.recycle_every = Some(
+                    args.next()
+                        .ok_or("missing --recycle-every interval")?
+                        .parse()
+                        .map_err(|_| "expected positive --recycle-every interval")?,
+                );
+            }
             "--batch" => {
                 let v = args
                     .next()
@@ -73,133 +103,7 @@ fn parse_args() -> Result<(PathBuf, usize, usize), String> {
     if reps < 10 {
         return Err("Phase 3 requires --reps >= 10 for p50/p95 validity".to_string());
     }
-    Ok((worker, reps, batch_units))
-}
-
-fn build_garment_fixture(
-    path: &Path,
-    title: &str,
-    width_mm: f64,
-    height_mm: f64,
-    pattern_count: usize,
-) -> Result<(usize, u64), String> {
-    let doc = Document::new(title, Size::new(width_mm, height_mm));
-    let layer = doc.pages[0].layers[0].id;
-    let mut engine = Engine::new(doc);
-
-    let mut commands = Vec::with_capacity(pattern_count + 5);
-
-    let mut mold = Shape::new(
-        engine.new_shape_id(),
-        ShapeKind::Rect {
-            rect: Rect::new(10.0, 10.0, width_mm - 10.0, height_mm - 10.0),
-            radius: 2.0,
-            corners: None,
-        },
-    );
-    mold.name = Some("mold_front".to_string());
-    mold.fill = Fill::Solid(Color::rgb8(24, 64, 140));
-    commands.push(TdCommand::AddShape { layer, shape: mold });
-
-    let mut stripe = Shape::new(
-        engine.new_shape_id(),
-        ShapeKind::Rect {
-            rect: Rect::new(5.0, height_mm * 0.35, width_mm - 5.0, height_mm * 0.55),
-            radius: 0.0,
-            corners: None,
-        },
-    );
-    stripe.name = Some("stripe_bg".to_string());
-    stripe.fill = Fill::Solid(Color::rgb8(196, 36, 48));
-    commands.push(TdCommand::AddShape {
-        layer,
-        shape: stripe,
-    });
-
-    let mut pattern_children = Vec::with_capacity(pattern_count);
-    let cols = ((pattern_count as f64).sqrt().ceil() as usize).max(1);
-    let cell_w = (width_mm - 30.0) / (cols as f64);
-    let cell_h = (height_mm - 30.0) / (cols as f64);
-    for idx in 0..pattern_count {
-        let col = (idx % cols) as f64;
-        let row = (idx / cols) as f64;
-        let x0 = 15.0 + col * cell_w;
-        let y0 = 15.0 + row * cell_h;
-        let mut cell = Shape::new(
-            engine.new_shape_id(),
-            ShapeKind::Rect {
-                rect: Rect::new(x0, y0, x0 + cell_w * 0.7, y0 + cell_h * 0.7),
-                radius: 0.5,
-                corners: None,
-            },
-        );
-        let r = ((idx * 37) % 220 + 20) as u8;
-        let g = ((idx * 73) % 220 + 20) as u8;
-        let b = ((idx * 19) % 220 + 20) as u8;
-        cell.fill = Fill::Solid(Color::rgb8(r, g, b));
-        pattern_children.push(cell);
-    }
-    if !pattern_children.is_empty() {
-        let mut group = Shape::new(
-            engine.new_shape_id(),
-            ShapeKind::Group {
-                children: pattern_children,
-            },
-        );
-        group.name = Some("pattern_group".to_string());
-        commands.push(TdCommand::AddShape {
-            layer,
-            shape: group,
-        });
-    }
-
-    let mut name_text = Shape::new(
-        engine.new_shape_id(),
-        ShapeKind::Text {
-            spans: vec![TextSpan::new("ATLETA", "Arial", 20.0)],
-            origin: Point::new(width_mm * 0.2, height_mm * 0.65),
-            frame: None,
-            align: TextAlign::default(),
-            para: ParagraphStyle::default(),
-            on_path: None,
-        },
-    );
-    name_text.name = Some("player_name".to_string());
-    name_text.fill = Fill::Solid(Color::WHITE);
-    commands.push(TdCommand::AddShape {
-        layer,
-        shape: name_text,
-    });
-
-    let mut num_text = Shape::new(
-        engine.new_shape_id(),
-        ShapeKind::Text {
-            spans: vec![TextSpan::new("000", "Arial", 32.0)],
-            origin: Point::new(width_mm * 0.35, height_mm * 0.35),
-            frame: None,
-            align: TextAlign::default(),
-            para: ParagraphStyle::default(),
-            on_path: None,
-        },
-    );
-    num_text.name = Some("player_number".to_string());
-    num_text.fill = Fill::Solid(Color::WHITE);
-    commands.push(TdCommand::AddShape {
-        layer,
-        shape: num_text,
-    });
-
-    engine
-        .run_batch("build_fixture", &commands)
-        .map_err(|e| format!("build fixture {title}: {e}"))?;
-    tracedraw_io::save_native(engine.document(), path)
-        .map_err(|e| format!("save fixture {title}: {e}"))?;
-
-    let bytes = fs::metadata(path)
-        .map_err(|e| format!("stat fixture {title}: {e}"))?
-        .len();
-    let total_objects = pattern_count + if pattern_count > 0 { 5 } else { 4 };
-    Ok((total_objects, bytes))
+    Ok((worker, reps, batch_units, options))
 }
 
 fn bytes_to_mib(bytes: Option<u64>) -> Option<f64> {
@@ -523,7 +427,17 @@ fn dir_size_bytes(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<Value, String> {
+fn bench_batch_units(
+    worker: &Path,
+    master_path: &Path,
+    units: usize,
+    options: &BatchOptions,
+) -> Result<Value, String> {
+    let connect = if options.economic {
+        ConnectorSession::connect_economic
+    } else {
+        ConnectorSession::connect
+    };
     let master_sha_before = sha256_hex(&fs::read(master_path).map_err(|e| e.to_string())?);
     let logical_cores = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -532,21 +446,28 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
     let session_dir_copy;
     let total_wall_ms;
     let mut unit_latencies_us = Vec::with_capacity(units);
+    let mut apply_us = Vec::new();
+    let mut pdf_us = Vec::new();
+    let mut preview_us = Vec::new();
+    let mut slowest = json!(null);
+    let mut longest = 0;
     let mut checkpoints = Vec::new();
     let mut peak_disk_bytes = 0u64;
     let mut max_worker_rss_bytes = 0u64;
     let mut max_consolidated_rss_bytes = 0u64;
     let mut any_alert_triggered = false;
-    let cpu_start_ms;
+    let mut previous_cpu_ms = 0u64;
+    let mut previous_peak = None;
+    let mut recycled = 0;
+    let mut cpu_start_ms;
     let cpu_end_ms;
     let final_snap;
 
     {
         let ws = SessionWorkspace::prepare(master_path).map_err(|e| e.to_string())?;
         session_dir_copy = ws.session_dir().to_path_buf();
-        let mut session =
-            ConnectorSession::connect(worker, SessionConfig::new(ws.session_dir().to_path_buf()))
-                .map_err(|e| e.to_string())?;
+        let mut session = connect(worker, SessionConfig::new(ws.session_dir().to_path_buf()))
+            .map_err(|e| e.to_string())?;
         let policy = MemoryPolicy::official_default();
 
         let start_snap = session.sample_memory_telemetry();
@@ -564,6 +485,7 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
             .map_err(|e| e.to_string())?;
 
         for unit in 1..=units {
+            let text_id = if options.repeat_text { 1 } else { unit };
             let t_u = Instant::now();
             let plan = session
                 .apply_plan(
@@ -575,14 +497,14 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
                             target: ObjectTarget::Name {
                                 name: "player_name".to_string(),
                             },
-                            new_text: format!("ATLETA {unit:03} ÁVILA"),
+                            new_text: format!("ATLETA {text_id:03} ÁVILA"),
                             overflow_policy: TextOverflowPolicy::ReportOnly,
                         },
                         PlanOperation::SetText {
                             target: ObjectTarget::Name {
                                 name: "player_number".to_string(),
                             },
-                            new_text: format!("{unit:03}"),
+                            new_text: format!("{text_id:03}"),
                             overflow_policy: TextOverflowPolicy::ReportOnly,
                         },
                     ],
@@ -590,6 +512,8 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
                 )
                 .map_err(|e| format!("batch unit {unit} apply_plan: {e}"))?;
 
+            let plan_time = t_u.elapsed().as_micros() as u64;
+            let pdf_start = Instant::now();
             let edited_path = PathBuf::from(&plan.result.working_copy_path);
             let edited_sha = plan.result.revision_sha256.clone();
 
@@ -609,16 +533,29 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
                 )
                 .map_err(|e| format!("batch unit {unit} export_pdf: {e}"))?;
 
+            let pdf_time = pdf_start.elapsed().as_micros() as u64;
+            let preview_start = Instant::now();
+            let mut preview_time = 0;
             if unit % 32 == 0 {
                 let _ = session
                     .render_preview(&ws, &edited_path, &edited_sha, 0, 96.0, &prev_out)
                     .map_err(|e| format!("batch unit {unit} preview: {e}"))?;
+                preview_time = preview_start.elapsed().as_micros() as u64;
+                preview_us.push(preview_time);
             }
 
-            unit_latencies_us.push(t_u.elapsed().as_micros() as u64);
+            let total = t_u.elapsed().as_micros() as u64;
+            unit_latencies_us.push(total);
+            apply_us.push(plan_time);
+            pdf_us.push(pdf_time);
+            if total > longest {
+                longest = total;
+                slowest = json!({"unit":unit,"apply_us":plan_time,"pdf_us":pdf_time,"preview_us":preview_time});
+            }
             peak_disk_bytes = peak_disk_bytes.max(dir_size_bytes(ws.session_dir()));
 
-            if unit == 1 || unit % 50 == 0 || unit == units {
+            let recycle = options.recycle_after(unit, units);
+            if unit == 1 || unit % 50 == 0 || unit == units || recycle {
                 let snap = session.sample_memory_telemetry();
                 let eval = policy.evaluate(&snap);
                 if let Some(w_rss) = snap.worker.rss_bytes {
@@ -632,12 +569,35 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
                 }
                 checkpoints.push(json!({
                     "unit": unit,
+                    "worker_generation": recycled,
                     "orchestrator_rss_mib": bytes_to_mib(snap.orchestrator.rss_bytes),
                     "worker_rss_mib": bytes_to_mib(snap.worker.rss_bytes),
                     "worker_peak_rss_mib": bytes_to_mib(snap.worker.peak_rss_bytes),
                     "consolidated_rss_mib": bytes_to_mib(snap.consolidated_rss_bytes),
                     "adaptive_action": eval.adaptive_action,
                 }));
+                if recycle {
+                    // Only after every requested artifact for this unit was verified.
+                    previous_cpu_ms += snap
+                        .worker
+                        .cpu_time_ms
+                        .unwrap_or(0)
+                        .saturating_sub(cpu_start_ms);
+                    previous_peak = previous_peak.max(snap.worker.peak_rss_bytes);
+                    let id = session.diagnosis().session_id.clone();
+                    let closed = session.close().map_err(|e| e.to_string())?;
+                    if !closed.closed || closed.session_id != id {
+                        return Err("unconfirmed worker close at batch boundary".into());
+                    }
+                    session = connect(worker, SessionConfig::new(ws.session_dir().to_owned()))
+                        .map_err(|e| e.to_string())?;
+                    cpu_start_ms = session
+                        .sample_memory_telemetry()
+                        .worker
+                        .cpu_time_ms
+                        .unwrap_or(0);
+                    recycled += 1;
+                }
             }
         }
 
@@ -649,7 +609,7 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
 
     let session_cleaned = !session_dir_copy.exists();
     let master_sha_after = sha256_hex(&fs::read(master_path).map_err(|e| e.to_string())?);
-    let worker_cpu_delta_ms = cpu_end_ms.saturating_sub(cpu_start_ms);
+    let worker_cpu_delta_ms = previous_cpu_ms + cpu_end_ms.saturating_sub(cpu_start_ms);
     let cpu_normalized_pct = if total_wall_ms > 0.0 {
         let pct = (worker_cpu_delta_ms as f64 / (total_wall_ms * logical_cores as f64)) * 100.0;
         Some((pct * 100.0).round() / 100.0)
@@ -659,9 +619,18 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
 
     Ok(json!({
         "units": units,
+        "economic":options.economic,
+        "repeat_text": options.repeat_text,
+        "recycle_every": options.recycle_every,
+        "recycled_workers": recycled,
+        "max_worker_peak_rss_mib": bytes_to_mib(previous_peak.max(final_snap.worker.peak_rss_bytes)),
         "logical_cores": logical_cores,
         "total_wall_secs": ((total_wall_ms / 1000.0) * 100.0).round() / 100.0,
         "throughput_units_per_sec": (((units as f64) / (total_wall_ms / 1000.0)) * 100.0).round() / 100.0,
+        "slowest":slowest,
+        "apply_latency":stats_json(&apply_us),
+        "pdf_latency":stats_json(&pdf_us),
+        "preview_latency":stats_json(&preview_us),
         "per_unit_latency": stats_json(&unit_latencies_us),
         "worker_cpu_ms": worker_cpu_delta_ms,
         "worker_cpu_normalized_pct": cpu_normalized_pct,
@@ -677,7 +646,7 @@ fn bench_batch_units(worker: &Path, master_path: &Path, units: usize) -> Result<
 }
 
 fn run() -> Result<(), String> {
-    let (worker, reps, batch_units) = parse_args()?;
+    let (worker, reps, batch_units, options) = parse_args()?;
     if !worker.is_file() {
         return Err(format!(
             "worker binary not found at {}; build release binary first",
@@ -701,7 +670,7 @@ fn run() -> Result<(), String> {
     let small = bench_fixture(&worker, "small", &small_path, small_n, small_b, reps)?;
     let medium = bench_fixture(&worker, "medium", &medium_path, med_n, med_b, reps)?;
     let large = bench_fixture(&worker, "large", &large_path, large_n, large_b, reps)?;
-    let batch = bench_batch_units(&worker, &medium_path, batch_units)?;
+    let batch = bench_batch_units(&worker, &medium_path, batch_units, &options)?;
 
     let output = json!({
         "worker_binary_path": worker.to_string_lossy(),
@@ -724,5 +693,27 @@ fn main() -> ExitCode {
             eprintln!("phase3_benchmark: {msg}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recycle_only_between_complete_segments_with_more_work_pending() {
+        let options = BatchOptions {
+            recycle_every: std::num::NonZeroUsize::new(400),
+            ..Default::default()
+        };
+        let boundaries = |n| {
+            (1..=n)
+                .filter(|&i| options.recycle_after(i, n))
+                .collect::<Vec<_>>()
+        };
+        assert!(boundaries(400).is_empty());
+        assert_eq!(boundaries(401), [400]);
+        assert_eq!(boundaries(3200), [400, 800, 1200, 1600, 2000, 2400, 2800]);
+        assert!(!BatchOptions::default().recycle_after(400, 3200));
     }
 }

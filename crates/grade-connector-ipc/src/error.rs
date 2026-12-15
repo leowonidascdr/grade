@@ -17,6 +17,13 @@ pub enum ConnectorError {
     #[error("connector request exceeded timeout of {0:?}")]
     RequestTimeout(Duration),
 
+    #[error("{method} outcome indeterminate, reconcile before retry: {source}")]
+    Indeterminate {
+        method: String,
+        #[source]
+        source: Box<ConnectorError>,
+    },
+
     #[error("incompatible connector contract version: expected {expected}, got {actual}")]
     IncompatibleContract { expected: String, actual: String },
 
@@ -45,6 +52,9 @@ pub enum ConnectorError {
 
     #[error("invalid non-finite or inverted geometry bounds: {0}")]
     InvalidGeometry(String),
+
+    #[error("critical memory pressure: request not sent, pause at the current checkpoint")]
+    MemoryPressure,
 
     #[error("connector session is already closed or suspended")]
     SessionClosed,
