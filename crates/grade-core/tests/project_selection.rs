@@ -1,4 +1,4 @@
-use grade_core::catalog::{Catalog, CatalogSection, Garment, GarmentId};
+use grade_core::catalog::{Catalog, CatalogSection, Garment, GarmentId, SectionId};
 use grade_core::project::{GarmentSelectionError, MissingProjectName, ProjectDraft};
 
 #[test]
@@ -90,26 +90,16 @@ fn prj_02_and_lis_03_reject_unknown_garments_without_changing_the_selection() {
 }
 
 fn sports_catalog(shirt: &GarmentId, shorts: &GarmentId) -> Catalog {
-    Catalog::new(vec![CatalogSection {
-        name: "Esportiva".into(),
-        garments: vec![],
-        sections: vec![
-            CatalogSection {
-                name: "Parte Superior".into(),
-                garments: vec![Garment {
-                    id: shirt.clone(),
-                    name: "Camisa esportiva".into(),
-                }],
-                sections: vec![],
-            },
-            CatalogSection {
-                name: "Parte Inferior".into(),
-                garments: vec![Garment {
-                    id: shorts.clone(),
-                    name: "Calção".into(),
-                }],
-                sections: vec![],
-            },
-        ],
-    }])
+    let mut upper = CatalogSection::new(SectionId::new("upper"), "Parte Superior");
+    upper
+        .garments
+        .push(Garment::new(shirt.clone(), "Camisa esportiva"));
+
+    let mut lower = CatalogSection::new(SectionId::new("lower"), "Parte Inferior");
+    lower.garments.push(Garment::new(shorts.clone(), "Calção"));
+
+    let mut sports = CatalogSection::new(SectionId::new("sports"), "Esportiva");
+    sports.sections.extend([upper, lower]);
+
+    Catalog::new(vec![sports])
 }
