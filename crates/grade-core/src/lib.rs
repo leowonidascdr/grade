@@ -1,7 +1,9 @@
 #![forbid(unsafe_code)]
 
 pub mod catalog;
+pub mod import;
 pub mod project;
+pub mod records;
 pub mod sizing;
 
 use std::num::{NonZeroU64, ParseIntError};

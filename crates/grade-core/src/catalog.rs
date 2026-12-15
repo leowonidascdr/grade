@@ -201,6 +201,17 @@ impl CatalogSection {
                 .any(|section| section.contains_size_group(id))
     }
 
+    fn collect_garments_by_name<'a>(&'a self, key: &str, out: &mut Vec<&'a Garment>) {
+        for garment in &self.garments {
+            if search_key(&garment.name) == key {
+                out.push(garment);
+            }
+        }
+        for section in &self.sections {
+            section.collect_garments_by_name(key, out);
+        }
+    }
+
     fn contains_garment(&self, id: &GarmentId) -> bool {
         self.garments.iter().any(|garment| &garment.id == id)
             || self
@@ -1295,6 +1306,18 @@ impl Catalog {
         }
 
         Ok(out)
+    }
+
+    pub(crate) fn find_garments_by_name(&self, name: &str) -> Vec<&Garment> {
+        let key = search_key(name.trim());
+        let mut out = Vec::new();
+        if key.is_empty() {
+            return out;
+        }
+        for section in &self.sections {
+            section.collect_garments_by_name(&key, &mut out);
+        }
+        out
     }
 
     pub(crate) fn contains_garment(&self, id: &GarmentId) -> bool {
