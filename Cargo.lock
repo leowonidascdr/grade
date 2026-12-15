@@ -553,6 +553,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "grade-xlsx"
+version = "0.1.0"
+dependencies = [
+ "grade-core",
+ "roxmltree",
+ "zip",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

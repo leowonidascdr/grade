@@ -49,7 +49,7 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Estado — Em revisão local na branch `feat/eng-003-catalogo-gestao` (base `main` `cc6658a`). Testes de domínio (22 em `grade-core`, 44 no workspace) e os cinco gates locais passaram; pendentes revisão humana e CI remota. [Evidências](VERIFICACAO.md#eng-003--gestão-de-catálogo-cat-04-a-cat-07).
 - Vínculos — CAT-02, CAT-04, CAT-05, CAT-06, CAT-07 e LIS-03 nos cenários U02, U03 e U04 da [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt).
 - Objetivo e aceite — criar seções na raiz ou em subseções e vestimentas (sempre com pai e grupo `Padrão` com `PP, P, M, G, GG`); validar nomes, duplicatas por tipo/pai, ícones Lucide e imagens PNG/JPEG/WebP até 400 KB; editar e mover em rascunhos reversíveis sem ciclos nem colisões, mantendo identidade e descendentes; exigir confirmação explícita antes de excluir definitivamente, bloqueando seção com filhos, vestimenta em uso em projeto e última vestimenta.
-- Escopo — regras de domínio em memória no `grade-core`, sem novas dependências. Interface gráfica, catálogo legado `CAT-08` e persistência em disco (`D01`) ficam em recortes separados.
+- Escopo — regras de domínio em memória no `grade-core`, sem novas dependências. Interface gráfica e persistência em disco (`D01`) ficam em recortes separados; `CAT-08` (grupos legados) foi formalmente dispensado por solicitação do responsável em 15/12/2026.
 - Teste e reversão — TDD Red/Green em [catalog_management.rs](../../crates/grade-core/tests/catalog_management.rs), regressão em U01/U02 e gates oficiais. Alteração em memória, reversível de forma limpa pelo PR da branch.
 
 ## ENG-003 — Grupos, tamanhos, medidas e demanda (TAM-01–04 e MED-01–04)
@@ -67,6 +67,14 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Objetivo e aceite — adicionar e editar registros por vestimenta com grupo/tamanho contextuais, número textual (`"07"`), variações por vestimenta do projeto (`Raglan`), retirada de vestimenta mantendo registros para associação em conjunto; importar CSV e planilhas multi-aba com sugestões de mapeamento, exigência de `Tamanho`, preservação de zeros à esquerda e decisão explícita (`Acrescentar`, `Substituir`, `Cancelar`) diante de lista já preenchida.
 - Escopo — regras puras em memória e parser CSV no `grade-core`, sem novas dependências. Adaptador de leitura binária `.xlsx`, `IMP-04` (`D06`), interface e persistência (`D01`) ficam em recortes próprios.
 - Teste e reversão — TDD Red/Green em [records_and_import.rs](../../crates/grade-core/tests/records_and_import.rs), regressão completa e gates oficiais. Alteração em memória, reversível de forma limpa pela branch.
+
+## ENG-003 — Projetos, planilhas e cadastros
+
+- Estado — Em revisão local na branch `feat/eng-003-projetos-planilhas`, empilhada sobre `502949c` para aproveitar a lista e o mapeamento do recorte anterior. [Verificação local](VERIFICACAO.md#eng-003--projetos-planilhas-e-cadastros).
+- Aceite — PRJ-01–04, leitura XLSX de IMP-01–03 e recorte de IMP-04. Reabrir e renomear sem perder contexto, liberar a navegação técnica ao informar tamanho, voltar à origem de cada pendência, escolher aba e revisar mapeamentos e suspeitas antes de importar.
+- Dispensa registrada (`CAT-08`) — Por solicitação expressa do responsável pelo produto em 15 de dezembro de 2026, o código e os testes de grupos legados (`CAT-08` / “Sem vestimenta (revisar)”) foram removidos e o requisito foi dispensado. Motivo: o Grade ainda não foi lançado e parte do zero sem dados antigos de protótipo a migrar, evitando código sem uso e futuras telas/persistência desnecessárias. **Não reimplementar `CAT-08` sem nova autorização explícita do responsável.**
+- Limites — Núcleo em memória. Persistência entre sessões (D01), política definitiva de reconciliação e campos extras (D06), interface e aprovação de produção permanecem em aberto.
+- Reversão — Retomar a branch de lista e importação. O recorte não migra arquivos existentes.
 
 ## ENG-004 — Desenho da integração de produção com TraceDraw
 

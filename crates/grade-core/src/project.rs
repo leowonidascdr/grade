@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::num::NonZeroU64;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::catalog::{Catalog, CatalogError, GarmentId, SectionId};
 use crate::import::{
@@ -11,19 +12,248 @@ use crate::records::{
     RecordId, RecordIssue, UnresolvedGarmentBucket, Variation, VariationDeletionConfirmation,
     VariationId,
 };
-use crate::sizing::{DemandEntry, DemandLine, SizeEntry, SizeGroupId, SizeId, normalize_key};
+use crate::sizing::{
+    DemandEntry, DemandLine, DemandReviewReason, DemandStatus, SizeEntry, SizeGroupId, SizeId,
+    normalize_key,
+};
 
-#[derive(Debug, Eq, PartialEq)]
+static NEXT_PROJECT_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Stable identity of a saved project preserved across renames and switches (PRJ-01).
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub struct ProjectId(String);
+
+impl ProjectId {
+    pub fn new(value: impl Into<String>) -> Self {
+        Self(value.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MissingProjectName;
 
-#[derive(Debug, Eq, PartialEq)]
+/// Explicit errors for in-memory project space operations (PRJ-01–04).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ProjectError {
+    EmptyName,
+    UnknownProject,
+    DuplicateProjectId,
+    NoActiveProject,
+    StaleIssue,
+}
+
+impl From<MissingProjectName> for ProjectError {
+    fn from(_: MissingProjectName) -> Self {
+        Self::EmptyName
+    }
+}
+
+/// Optional vector editor preference recorded without starting an automation session (PRJ-02, PLG-01).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum EditorPreference {
+    TraceDraw,
+    CorelDraw,
+    AdobeIllustrator,
+}
+
+/// Optional project metadata captured at creation or edited later (PRJ-02).
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ProjectMetadata {
+    client_reference: Option<String>,
+    description: Option<String>,
+    editor_preference: Option<EditorPreference>,
+}
+
+impl ProjectMetadata {
+    pub fn client_reference(&self) -> Option<&str> {
+        self.client_reference.as_deref()
+    }
+
+    pub fn set_client_reference(&mut self, value: Option<&str>) {
+        self.client_reference = normalize_optional_text(value);
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+
+    pub fn set_description(&mut self, value: Option<&str>) {
+        self.description = normalize_optional_text(value);
+    }
+
+    pub fn editor_preference(&self) -> Option<EditorPreference> {
+        self.editor_preference
+    }
+
+    pub fn set_editor_preference(&mut self, preference: Option<EditorPreference>) {
+        self.editor_preference = preference;
+    }
+}
+
+/// Stages in the project navigation map (PRJ-03, PRJ-04).
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum ProjectStage {
+    Projects,
+    Catalog,
+    SizesAndGroups,
+    List,
+    Import,
+    ColumnMapping,
+    RecordReview,
+    Diagnostics,
+    Summary,
+    PiecesAndSizes,
+    ModelsAndBindings,
+    CoverageAndCrop,
+    SmartAreas,
+    Personalization,
+    Preview,
+    Preflight,
+    ProductionOutput,
+}
+
+impl ProjectStage {
+    /// Returns `true` when this technical stage depends on at least one record with a size label (PRJ-03).
+    pub fn requires_sized_record(self) -> bool {
+        matches!(
+            self,
+            Self::PiecesAndSizes
+                | Self::ModelsAndBindings
+                | Self::CoverageAndCrop
+                | Self::SmartAreas
+                | Self::Personalization
+                | Self::Preview
+                | Self::Preflight
+                | Self::ProductionOutput
+        )
+    }
+
+    /// Returns `true` when opening this stage requires an active project.
+    pub fn requires_active_project(self) -> bool {
+        !matches!(
+            self,
+            Self::Projects | Self::Catalog | Self::SizesAndGroups | Self::Diagnostics
+        )
+    }
+}
+
+/// Reason a requested navigation destination was redirected (PRJ-03).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NavigationRedirectReason {
+    RequiresRecordWithSize,
+}
+
+/// Explicit result of navigating within the project screen map (PRJ-03, PRJ-04).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NavigationOutcome {
+    pub requested: ProjectStage,
+    pub destination: ProjectStage,
+    pub redirect_reason: Option<NavigationRedirectReason>,
+}
+
+impl NavigationOutcome {
+    pub fn was_redirected(self) -> bool {
+        self.redirect_reason.is_some()
+    }
+}
+
+/// Aggregated size entry identified across project records (PRJ-04, TAM-04).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IdentifiedSizeSummary {
+    pub garment_id: Option<GarmentId>,
+    pub group_id: Option<SizeGroupId>,
+    pub size_label: String,
+    pub record_count: usize,
+    pub total_units: u64,
+    pub status: DemandStatus,
+}
+
+/// One pending validation issue on a record paired with its review origin stage (PRJ-04).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingRecordIssue {
+    pub issue: RecordIssue,
+    pub destination: ProjectStage,
+}
+
+/// Per-record pending entry linking a record to the origin of each of its issues (PRJ-04).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct RecordPendingReview {
+    pub record_id: RecordId,
+    pub garment_id: Option<GarmentId>,
+    pub group_id: Option<SizeGroupId>,
+    pub issues: Vec<PendingRecordIssue>,
+}
+
+impl RecordPendingReview {
+    /// Returns the origin stage of the first pending issue on this record.
+    pub fn primary_destination(&self) -> ProjectStage {
+        self.issues
+            .first()
+            .map_or(ProjectStage::RecordReview, |item| item.destination)
+    }
+
+    pub fn contains_issue(&self, issue: &RecordIssue) -> bool {
+        self.issues.iter().any(|item| &item.issue == issue)
+    }
+
+    pub fn destination_for(&self, issue: &RecordIssue) -> Option<ProjectStage> {
+        self.issues
+            .iter()
+            .find(|item| &item.issue == issue)
+            .map(|item| item.destination)
+    }
+}
+
+/// Dynamic project overview with safe totals, identified sizes, and per-record review links (PRJ-04).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProjectSummary {
+    pub project_id: ProjectId,
+    pub project_name: String,
+    pub garment_count: usize,
+    pub record_count: usize,
+    pub ready_record_count: usize,
+    pub pending_record_count: usize,
+    pub total_units: u64,
+    pub ready_units: u64,
+    pub pending_units: u64,
+    pub technical_context_unlocked: bool,
+    pub identified_sizes: Vec<IdentifiedSizeSummary>,
+    pub pending_records: Vec<RecordPendingReview>,
+}
+
+impl ProjectSummary {
+    pub fn has_pending_issues(&self) -> bool {
+        !self.pending_records.is_empty()
+    }
+
+    pub fn pending_issue_count(&self) -> usize {
+        self.pending_records
+            .iter()
+            .map(|entry| entry.issues.len())
+            .fold(0usize, usize::saturating_add)
+    }
+
+    pub fn pending_record(&self, record_id: &RecordId) -> Option<&RecordPendingReview> {
+        self.pending_records
+            .iter()
+            .find(|entry| &entry.record_id == record_id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GarmentSelectionError {
     UnknownGarment,
     AlreadyIncluded,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ProjectDraft {
     name: String,
+    metadata: ProjectMetadata,
     garments: Vec<GarmentId>,
 }
 
@@ -31,12 +261,45 @@ impl ProjectDraft {
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
+            metadata: ProjectMetadata::default(),
             garments: Vec::new(),
         }
     }
 
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn set_name(&mut self, name: impl Into<String>) {
         self.name = name.into();
+    }
+
+    pub fn client_reference(&self) -> Option<&str> {
+        self.metadata.client_reference()
+    }
+
+    pub fn set_client_reference(&mut self, value: Option<&str>) {
+        self.metadata.set_client_reference(value);
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.metadata.description()
+    }
+
+    pub fn set_description(&mut self, value: Option<&str>) {
+        self.metadata.set_description(value);
+    }
+
+    pub fn editor_preference(&self) -> Option<EditorPreference> {
+        self.metadata.editor_preference()
+    }
+
+    pub fn set_editor_preference(&mut self, preference: Option<EditorPreference>) {
+        self.metadata.set_editor_preference(preference);
+    }
+
+    pub fn metadata(&self) -> &ProjectMetadata {
+        &self.metadata
     }
 
     pub fn garments(&self) -> &[GarmentId] {
@@ -80,11 +343,11 @@ impl ProjectDraft {
     }
 
     pub fn confirm(&self) -> Result<Project, MissingProjectName> {
-        if self.name.trim().is_empty() {
-            return Err(MissingProjectName);
-        }
+        let name = normalize_project_name(&self.name)?;
         Ok(Project {
-            name: self.name.clone(),
+            id: next_project_id(),
+            name,
+            metadata: self.metadata.clone(),
             garments: self.garments.clone(),
             variations: HashMap::new(),
             records: Vec::new(),
@@ -94,9 +357,230 @@ impl ProjectDraft {
     }
 }
 
+/// In-memory space managing projects, name search, switching, renaming, and navigation (PRJ-01–04).
 #[derive(Debug)]
+pub struct ProjectSpace {
+    projects: Vec<Project>,
+    active_project_id: Option<ProjectId>,
+    active_stage: ProjectStage,
+}
+
+impl Default for ProjectSpace {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ProjectSpace {
+    pub fn new() -> Self {
+        Self {
+            projects: Vec::new(),
+            active_project_id: None,
+            active_stage: ProjectStage::Projects,
+        }
+    }
+
+    pub fn projects(&self) -> &[Project] {
+        &self.projects
+    }
+
+    pub fn project(&self, id: &ProjectId) -> Option<&Project> {
+        self.projects.iter().find(|p| &p.id == id)
+    }
+
+    pub fn project_mut(&mut self, id: &ProjectId) -> Option<&mut Project> {
+        self.projects.iter_mut().find(|p| &p.id == id)
+    }
+
+    pub fn active_project_id(&self) -> Option<&ProjectId> {
+        self.active_project_id.as_ref()
+    }
+
+    pub fn active_project(&self) -> Option<&Project> {
+        let id = self.active_project_id.as_ref()?;
+        self.project(id)
+    }
+
+    pub fn active_project_mut(&mut self) -> Option<&mut Project> {
+        let id = self.active_project_id.clone()?;
+        self.project_mut(&id)
+    }
+
+    pub fn active_stage(&self) -> ProjectStage {
+        self.active_stage
+    }
+
+    /// Creates a project from `draft`, activates it, and opens the list entry stage (PRJ-02).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MissingProjectName`] when the draft name is blank, preserving draft and space.
+    pub fn create_project(
+        &mut self,
+        draft: &ProjectDraft,
+    ) -> Result<ProjectId, MissingProjectName> {
+        let project = draft.confirm()?;
+        let id = project.id.clone();
+        self.projects.push(project);
+        self.active_project_id = Some(id.clone());
+        self.active_stage = ProjectStage::List;
+        Ok(id)
+    }
+
+    /// Registers an existing standalone [`Project`] without changing the active project.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProjectError::DuplicateProjectId`] if a project with the same ID already exists.
+    pub fn insert_project(&mut self, project: Project) -> Result<ProjectId, ProjectError> {
+        if self.projects.iter().any(|p| p.id == project.id) {
+            return Err(ProjectError::DuplicateProjectId);
+        }
+        let id = project.id.clone();
+        self.projects.push(project);
+        Ok(id)
+    }
+
+    /// Filters saved projects by partial name, ignoring case, diacritics, and term order (PRJ-01).
+    ///
+    /// A blank query returns all saved projects in insertion order.
+    pub fn search_projects(&self, query: &str) -> Vec<&Project> {
+        let normalized_query = normalize_key(query);
+        let terms: Vec<_> = normalized_query.split_whitespace().collect();
+        self.projects
+            .iter()
+            .filter(|project| {
+                if terms.is_empty() {
+                    return true;
+                }
+                let name = normalize_key(&project.name);
+                terms.iter().all(|term| name.contains(term))
+            })
+            .collect()
+    }
+
+    /// Switches to a saved project, restoring its list and context on the list stage (PRJ-01).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProjectError::UnknownProject`] without changing active project or stage.
+    pub fn open_project(&mut self, id: &ProjectId) -> Result<&Project, ProjectError> {
+        let index = self
+            .projects
+            .iter()
+            .position(|p| &p.id == id)
+            .ok_or(ProjectError::UnknownProject)?;
+        self.active_project_id = Some(id.clone());
+        self.active_stage = ProjectStage::List;
+        Ok(&self.projects[index])
+    }
+
+    /// Renames a saved project while keeping its identity, records, and settings (PRJ-01).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProjectError::UnknownProject`] or [`ProjectError::EmptyName`].
+    pub fn rename_project(
+        &mut self,
+        id: &ProjectId,
+        new_name: impl Into<String>,
+    ) -> Result<(), ProjectError> {
+        let Some(project) = self.project_mut(id) else {
+            return Err(ProjectError::UnknownProject);
+        };
+        project.rename(new_name)?;
+        Ok(())
+    }
+
+    /// Renames the active project while keeping its identity, records, and settings (PRJ-01).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProjectError::NoActiveProject`] or [`ProjectError::EmptyName`].
+    pub fn rename_active_project(
+        &mut self,
+        new_name: impl Into<String>,
+    ) -> Result<(), ProjectError> {
+        let Some(id) = self.active_project_id.clone() else {
+            return Err(ProjectError::NoActiveProject);
+        };
+        self.rename_project(&id, new_name)
+    }
+
+    /// Navigates in the screen map respecting PRJ-03 entry rules without resolving issues (PRJ-03, PRJ-04).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProjectError::NoActiveProject`] when a project-scoped stage has no open project.
+    pub fn navigate_to(&mut self, stage: ProjectStage) -> Result<NavigationOutcome, ProjectError> {
+        if let Some(project) = self.active_project() {
+            let outcome = project.navigate_to(stage);
+            self.active_stage = outcome.destination;
+            return Ok(outcome);
+        }
+        if stage.requires_active_project() {
+            return Err(ProjectError::NoActiveProject);
+        }
+        let outcome = NavigationOutcome {
+            requested: stage,
+            destination: stage,
+            redirect_reason: None,
+        };
+        self.active_stage = outcome.destination;
+        Ok(outcome)
+    }
+
+    /// Opens the current correction stage and returns the precise record to focus.
+    /// A link from an obsolete summary cannot select a row in another project.
+    pub fn open_issue(
+        &mut self,
+        catalog: &Catalog,
+        project_id: &ProjectId,
+        record_id: &RecordId,
+        issue: &RecordIssue,
+    ) -> Result<&ProductionRecord, ProjectError> {
+        if self.active_project_id.as_ref() != Some(project_id) {
+            return Err(ProjectError::StaleIssue);
+        }
+        let project = self
+            .projects
+            .iter()
+            .find(|p| &p.id == project_id)
+            .ok_or(ProjectError::UnknownProject)?;
+        let record = project.record(record_id).ok_or(ProjectError::StaleIssue)?;
+        if !project
+            .compute_record_issues(catalog, record)
+            .contains(issue)
+        {
+            return Err(ProjectError::StaleIssue);
+        }
+        self.active_stage = project
+            .navigate_to(review_destination_for_issue(catalog, record, issue))
+            .destination;
+        Ok(record)
+    }
+
+    /// Computes the dynamic summary for the currently active project (PRJ-04).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ProjectError::NoActiveProject`] when no project is currently open.
+    pub fn active_project_summary(
+        &self,
+        catalog: &Catalog,
+    ) -> Result<ProjectSummary, ProjectError> {
+        let Some(project) = self.active_project() else {
+            return Err(ProjectError::NoActiveProject);
+        };
+        Ok(project.summary(catalog))
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct Project {
+    id: ProjectId,
     name: String,
+    metadata: ProjectMetadata,
     garments: Vec<GarmentId>,
     variations: HashMap<GarmentId, Vec<Variation>>,
     records: Vec<ProductionRecord>,
@@ -105,8 +589,167 @@ pub struct Project {
 }
 
 impl Project {
+    pub fn id(&self) -> &ProjectId {
+        &self.id
+    }
+
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    pub fn client_reference(&self) -> Option<&str> {
+        self.metadata.client_reference()
+    }
+
+    pub fn set_client_reference(&mut self, value: Option<&str>) {
+        self.metadata.set_client_reference(value);
+    }
+
+    pub fn description(&self) -> Option<&str> {
+        self.metadata.description()
+    }
+
+    pub fn set_description(&mut self, value: Option<&str>) {
+        self.metadata.set_description(value);
+    }
+
+    pub fn editor_preference(&self) -> Option<EditorPreference> {
+        self.metadata.editor_preference()
+    }
+
+    pub fn set_editor_preference(&mut self, preference: Option<EditorPreference>) {
+        self.metadata.set_editor_preference(preference);
+    }
+
+    pub fn metadata(&self) -> &ProjectMetadata {
+        &self.metadata
+    }
+
+    /// Renames the project while keeping its identity, records, and settings intact (PRJ-01).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MissingProjectName`] when `new_name` is blank, keeping the current name unchanged.
+    pub fn rename(&mut self, new_name: impl Into<String>) -> Result<(), MissingProjectName> {
+        let name = normalize_project_name(&new_name.into())?;
+        self.name = name;
+        Ok(())
+    }
+
+    /// Returns `true` when at least one record has a filled size label, unlocking technical stages (PRJ-03).
+    ///
+    /// Unlocking technical navigation does not validate records or authorize production.
+    pub fn has_sized_records(&self) -> bool {
+        self.records.iter().any(record_has_size_label)
+    }
+
+    /// Returns `true` when `stage` can be opened directly in the current project state (PRJ-03).
+    pub fn can_access_stage(&self, stage: ProjectStage) -> bool {
+        !stage.requires_sized_record() || self.has_sized_records()
+    }
+
+    /// Resolves navigation to `stage`, redirecting list-dependent technical stages back to `List` (PRJ-03, PRJ-04).
+    ///
+    /// Navigation never resolves pending record issues.
+    pub fn navigate_to(&self, stage: ProjectStage) -> NavigationOutcome {
+        if stage.requires_sized_record() && !self.has_sized_records() {
+            NavigationOutcome {
+                requested: stage,
+                destination: ProjectStage::List,
+                redirect_reason: Some(NavigationRedirectReason::RequiresRecordWithSize),
+            }
+        } else {
+            NavigationOutcome {
+                requested: stage,
+                destination: stage,
+                redirect_reason: None,
+            }
+        }
+    }
+
+    /// Computes a dynamic project overview in a single linear pass over project records (PRJ-04).
+    ///
+    /// Calls [`Self::compute_record_issues`] directly per record to avoid quadratic lookups and
+    /// accumulates unit counts with saturating arithmetic so totals never overflow.
+    pub fn summary(&self, catalog: &Catalog) -> ProjectSummary {
+        let mut ready_record_count = 0usize;
+        let mut pending_record_count = 0usize;
+        let mut total_units = 0u64;
+        let mut ready_units = 0u64;
+        let mut pending_units = 0u64;
+        let mut technical_context_unlocked = false;
+        let mut identified_sizes: Vec<IdentifiedSizeSummary> = Vec::new();
+        let mut size_index: HashMap<IdentifiedSizeKey, usize> = HashMap::new();
+        let mut pending_records = Vec::new();
+
+        for record in &self.records {
+            let qty = record.quantity.map_or(0, NonZeroU64::get);
+            total_units = total_units.saturating_add(qty);
+            if record_has_size_label(record) {
+                technical_context_unlocked = true;
+            }
+
+            if let Some((display_label, status)) = resolve_summary_size(catalog, record) {
+                let key = IdentifiedSizeKey {
+                    garment_id: record.garment_id.clone(),
+                    group_id: record.group_id.clone(),
+                    normalized_size: normalize_key(&display_label),
+                };
+                if let Some(&idx) = size_index.get(&key) {
+                    let entry = &mut identified_sizes[idx];
+                    entry.record_count = entry.record_count.saturating_add(1);
+                    entry.total_units = entry.total_units.saturating_add(qty);
+                } else {
+                    let idx = identified_sizes.len();
+                    size_index.insert(key, idx);
+                    identified_sizes.push(IdentifiedSizeSummary {
+                        garment_id: record.garment_id.clone(),
+                        group_id: record.group_id.clone(),
+                        size_label: display_label,
+                        record_count: 1,
+                        total_units: qty,
+                        status,
+                    });
+                }
+            }
+
+            let issues = self.compute_record_issues(catalog, record);
+            if issues.is_empty() {
+                ready_record_count += 1;
+                ready_units = ready_units.saturating_add(qty);
+            } else {
+                pending_record_count += 1;
+                pending_units = pending_units.saturating_add(qty);
+                let pending_issues = issues
+                    .into_iter()
+                    .map(|issue| PendingRecordIssue {
+                        destination: review_destination_for_issue(catalog, record, &issue),
+                        issue,
+                    })
+                    .collect();
+                pending_records.push(RecordPendingReview {
+                    record_id: record.id.clone(),
+                    garment_id: record.garment_id.clone(),
+                    group_id: record.group_id.clone(),
+                    issues: pending_issues,
+                });
+            }
+        }
+
+        ProjectSummary {
+            project_id: self.id.clone(),
+            project_name: self.name.clone(),
+            garment_count: self.garments.len(),
+            record_count: self.records.len(),
+            ready_record_count,
+            pending_record_count,
+            total_units,
+            ready_units,
+            pending_units,
+            technical_context_unlocked,
+            identified_sizes,
+            pending_records,
+        }
     }
 
     pub fn garments(&self) -> &[GarmentId] {
@@ -768,6 +1411,78 @@ impl Project {
             });
         }
 
+        let (staged_records, added_project_garments, next_seq) =
+            self.stage_import(catalog, session)?;
+        if policy == Some(ImportConflictPolicy::Replace) {
+            self.records.clear();
+        }
+        for gid in &added_project_garments {
+            if !self.garments.contains(gid) {
+                self.garments.push(gid.clone());
+            }
+        }
+        self.next_record_seq = next_seq;
+        let imported_records: Vec<_> = staged_records.iter().map(|r| r.id.clone()).collect();
+        self.records.extend(staged_records);
+
+        let records_needing_review = self
+            .records
+            .iter()
+            .filter(|r| !self.compute_record_issues(catalog, r).is_empty())
+            .count();
+        let demand = self.infer_demand(catalog);
+
+        Ok(ImportOutcome {
+            imported_records,
+            added_project_garments,
+            records_needing_review,
+            demand,
+            cancelled: false,
+        })
+    }
+
+    /// Previews duplicate candidates without applying changes (IMP-04).
+    /// D06 provisional rule: compare personalization and context, ignoring quantity.
+    /// No match is inferred from size alone. Resolved IDs and raw labels stay distinct.
+    pub fn suspected_duplicates(
+        &self,
+        catalog: &Catalog,
+        session: &ImportSession,
+        policy: ImportConflictPolicy,
+    ) -> Result<Vec<crate::import::DuplicateSuspect>, ImportError> {
+        if policy == ImportConflictPolicy::Cancel {
+            return Ok(Vec::new());
+        }
+        session.validate_mapping()?;
+        let (incoming, _, _) = self.stage_import(catalog, session)?;
+        let mut groups = HashMap::<_, crate::import::DuplicateSuspect>::new();
+        for (index, record) in incoming.iter().enumerate() {
+            if let Some(key) = duplicate_key(record) {
+                groups.entry(key).or_default().incoming_rows.push(index);
+            }
+        }
+        if policy == ImportConflictPolicy::Append {
+            for record in &self.records {
+                if let Some(key) = duplicate_key(record)
+                    && let Some(group) = groups.get_mut(&key)
+                {
+                    group.existing_records.push(record.id.clone());
+                }
+            }
+        }
+        let mut suspects: Vec<_> = groups
+            .into_values()
+            .filter(|g| g.incoming_rows.len() > 1 || !g.existing_records.is_empty())
+            .collect();
+        suspects.sort_unstable_by_key(|g| g.incoming_rows[0]);
+        Ok(suspects)
+    }
+
+    fn stage_import(
+        &self,
+        catalog: &Catalog,
+        session: &ImportSession,
+    ) -> Result<(Vec<ProductionRecord>, Vec<GarmentId>, u64), ImportError> {
         let col_name = session.column_for(ColumnTarget::Name);
         let col_number = session.column_for(ColumnTarget::Number);
         let col_garment = session.column_for(ColumnTarget::Garment);
@@ -787,17 +1502,11 @@ impl Project {
             };
 
         for row in session.active_rows() {
-            let id = loop {
-                let candidate = RecordId::new(format!("record-{next_seq}"));
-                next_seq = next_seq.saturating_add(1);
-                if !self.records.iter().any(|r| r.id == candidate)
-                    && !staged_records
-                        .iter()
-                        .any(|r: &ProductionRecord| r.id == candidate)
-                {
-                    break candidate;
-                }
-            };
+            // Both manual and imported records use the same monotonic sequence.
+            let id = RecordId::new(format!("record-{next_seq}"));
+            next_seq = next_seq
+                .checked_add(1)
+                .ok_or(ImportError::RecordIdExhausted)?;
 
             let name = cell_text(row, col_name);
             let number = cell_text(row, col_number);
@@ -884,32 +1593,7 @@ impl Project {
             });
         }
 
-        if policy == Some(ImportConflictPolicy::Replace) {
-            self.records.clear();
-        }
-        for gid in &added_project_garments {
-            if !self.garments.contains(gid) {
-                self.garments.push(gid.clone());
-            }
-        }
-        self.next_record_seq = next_seq;
-        let imported_records: Vec<_> = staged_records.iter().map(|r| r.id.clone()).collect();
-        self.records.extend(staged_records);
-
-        let records_needing_review = self
-            .records
-            .iter()
-            .filter(|r| !self.compute_record_issues(catalog, r).is_empty())
-            .count();
-        let demand = self.infer_demand(catalog);
-
-        Ok(ImportOutcome {
-            imported_records,
-            added_project_garments,
-            records_needing_review,
-            demand,
-            cancelled: false,
-        })
+        Ok((staged_records, added_project_garments, next_seq))
     }
 
     /// Converts project records with garment, size label, and valid quantity into contextual demand lines (TAM-04).
@@ -1053,4 +1737,165 @@ impl Project {
             }
         }
     }
+}
+
+#[derive(Eq, Hash, PartialEq)]
+struct IdentifiedSizeKey {
+    garment_id: Option<GarmentId>,
+    group_id: Option<SizeGroupId>,
+    normalized_size: String,
+}
+
+fn next_project_id() -> ProjectId {
+    let seq = NEXT_PROJECT_SEQ.fetch_add(1, Ordering::Relaxed);
+    ProjectId::new(format!("project-{seq}"))
+}
+
+fn normalize_project_name(raw: &str) -> Result<String, MissingProjectName> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(MissingProjectName);
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn normalize_optional_text(raw: Option<&str>) -> Option<String> {
+    let trimmed = raw?.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn record_has_size_label(record: &ProductionRecord) -> bool {
+    record.size_id.is_some()
+        || record
+            .source_size
+            .as_deref()
+            .is_some_and(|label| !label.trim().is_empty())
+}
+
+fn resolve_summary_size(
+    catalog: &Catalog,
+    record: &ProductionRecord,
+) -> Option<(String, DemandStatus)> {
+    let garment_id = record.garment_id.as_ref();
+    let group = garment_id
+        .zip(record.group_id.as_ref())
+        .and_then(|(gid, grpid)| catalog.size_group(gid, grpid));
+
+    if let Some(grp) = group
+        && let Some(sid) = record.size_id.as_ref()
+        && let Some(size) = grp.size(sid)
+    {
+        return Some((
+            size.label.clone(),
+            DemandStatus::Resolved {
+                size_id: size.id.clone(),
+            },
+        ));
+    }
+
+    let label = record
+        .source_size
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+
+    let status = match garment_id.and_then(|gid| catalog.garment(gid)) {
+        None => DemandStatus::NeedsReview(DemandReviewReason::UnknownGarment),
+        Some(_) => match group {
+            None => DemandStatus::NeedsReview(DemandReviewReason::MissingOrUnknownGroup),
+            Some(grp) => match grp.find_size_by_label(label) {
+                None => DemandStatus::NeedsReview(DemandReviewReason::UnknownSizeInGroup),
+                Some(size) => {
+                    return Some((
+                        size.label.clone(),
+                        DemandStatus::Resolved {
+                            size_id: size.id.clone(),
+                        },
+                    ));
+                }
+            },
+        },
+    };
+    Some((label.to_owned(), status))
+}
+
+fn review_destination_for_issue(
+    catalog: &Catalog,
+    record: &ProductionRecord,
+    issue: &RecordIssue,
+) -> ProjectStage {
+    match issue {
+        RecordIssue::UnresolvedGarment => ProjectStage::RecordReview,
+        RecordIssue::GarmentNotInProject => ProjectStage::List,
+        RecordIssue::UnresolvedGroup => {
+            let no_groups = record
+                .garment_id
+                .as_ref()
+                .and_then(|gid| catalog.garment(gid))
+                .is_some_and(|garment| garment.size_groups.is_empty());
+            if no_groups {
+                ProjectStage::SizesAndGroups
+            } else {
+                ProjectStage::RecordReview
+            }
+        }
+        RecordIssue::UnresolvedSize => {
+            let group = record
+                .garment_id
+                .as_ref()
+                .zip(record.group_id.as_ref())
+                .and_then(|(gid, grpid)| catalog.size_group(gid, grpid));
+            let label = record
+                .source_size
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let unknown_in_group = label
+                .zip(group)
+                .is_some_and(|(lbl, grp)| grp.find_size_by_label(lbl).is_none());
+            if unknown_in_group {
+                ProjectStage::SizesAndGroups
+            } else {
+                ProjectStage::List
+            }
+        }
+        RecordIssue::UnresolvedVariation | RecordIssue::InvalidOrMissingQuantity => {
+            ProjectStage::List
+        }
+    }
+}
+
+#[derive(Hash, Eq, PartialEq)]
+enum MatchValue {
+    Id(String),
+    Label(String),
+}
+
+fn duplicate_key(r: &ProductionRecord) -> Option<[MatchValue; 6]> {
+    fn value(id: Option<&str>, raw: &Option<String>) -> MatchValue {
+        match id {
+            Some(id) => MatchValue::Id(id.to_owned()),
+            None => MatchValue::Label(normalize_key(raw.as_deref().unwrap_or_default().trim())),
+        }
+    }
+    if r.name.is_none() && r.number.is_none() {
+        return None;
+    }
+    Some([
+        value(None, &r.name),
+        value(None, &r.number),
+        value(
+            r.garment_id.as_ref().map(GarmentId::as_str),
+            &r.source_garment,
+        ),
+        value(
+            r.group_id.as_ref().map(SizeGroupId::as_str),
+            &r.source_group,
+        ),
+        value(r.size_id.as_ref().map(SizeId::as_str), &r.source_size),
+        value(
+            r.variation_id.as_ref().map(VariationId::as_str),
+            &r.source_variation,
+        ),
+    ])
 }

@@ -35,6 +35,9 @@ pub enum ImportError {
     MissingSizeColumn,
     DuplicateTarget(ColumnTarget),
     ExistingRecordsRequireDecision,
+    EmptyClient,
+    AmbiguousHeader(String),
+    RecordIdExhausted,
 }
 
 /// One cell from a CSV or spreadsheet sheet, retaining optional Excel number formatting (IMP-02).
@@ -412,4 +415,93 @@ fn parse_csv_rows(content: &str, delimiter: char) -> Result<Vec<Vec<String>>, Im
         rows.push(row);
     }
     Ok(rows)
+}
+
+/// Client preferences are session-local until D01 defines persistence.
+#[derive(Default)]
+pub struct ClientMappingStore {
+    clients: std::collections::HashMap<String, Vec<(String, ColumnTarget)>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct MappingPreview {
+    pub mapping: Vec<ColumnTarget>,
+    pub missing_headers: Vec<String>,
+    pub ambiguous_columns: Vec<usize>,
+    pub new_columns: Vec<usize>,
+}
+
+fn mapping_key(label: &str) -> String {
+    normalize_key(&label.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
+impl ClientMappingStore {
+    /// Saves only explicitly reviewed, valid mappings, including ignored columns.
+    pub fn save(&mut self, client: &str, session: &ImportSession) -> Result<(), ImportError> {
+        let client = mapping_key(client);
+        if client.is_empty() {
+            return Err(ImportError::EmptyClient);
+        }
+        session.validate_mapping()?;
+        let mut seen = HashSet::new();
+        let mut columns = Vec::new();
+        for (header, &target) in session.headers().iter().zip(session.mapping()) {
+            let key = mapping_key(header);
+            if key.is_empty() && target == ColumnTarget::Ignore {
+                continue;
+            }
+            if key.is_empty() || !seen.insert(key) {
+                return Err(ImportError::AmbiguousHeader(header.clone()));
+            }
+            columns.push((header.clone(), target));
+        }
+        self.clients.insert(client, columns);
+        Ok(())
+    }
+
+    /// Matches the active sheet by header, never by position. New or ambiguous
+    /// columns require an explicit choice. The sample remains available on the session.
+    pub fn preview(&self, client: &str, session: &ImportSession) -> Option<MappingPreview> {
+        let saved = self.clients.get(&mapping_key(client))?;
+        let mut positions = std::collections::HashMap::<_, Vec<usize>>::new();
+        for (i, h) in session.headers().iter().enumerate() {
+            positions.entry(mapping_key(h)).or_default().push(i);
+        }
+        let mut report = MappingPreview {
+            mapping: vec![ColumnTarget::Ignore; session.headers().len()],
+            missing_headers: Vec::new(),
+            ambiguous_columns: Vec::new(),
+            new_columns: Vec::new(),
+        };
+        for (header, target) in saved {
+            match positions.remove(&mapping_key(header)) {
+                None => report.missing_headers.push(header.clone()),
+                Some(indices) if indices.len() == 1 => report.mapping[indices[0]] = *target,
+                Some(indices) => report.ambiguous_columns.extend(indices),
+            }
+        }
+        for indices in positions.into_values() {
+            if indices.len() > 1 {
+                report.ambiguous_columns.extend(indices);
+            } else {
+                report.new_columns.extend(indices);
+            }
+        }
+        report.new_columns.sort_unstable();
+        report.ambiguous_columns.sort_unstable();
+        Some(report)
+    }
+
+    pub fn apply(&self, client: &str, session: &mut ImportSession) -> Option<MappingPreview> {
+        let report = self.preview(client, session)?;
+        session.mapping.clone_from(&report.mapping);
+        Some(report)
+    }
+}
+
+/// Zero-based positions in the active data rows, excluding blank rows and the header.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DuplicateSuspect {
+    pub incoming_rows: Vec<usize>,
+    pub existing_records: Vec<RecordId>,
 }

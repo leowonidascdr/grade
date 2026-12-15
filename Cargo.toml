@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/grade-core",
+    "crates/grade-xlsx",
     "crates/grade-connector-ipc",
     "crates/grade-connector-tracedraw",
 ]

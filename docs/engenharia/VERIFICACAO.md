@@ -232,3 +232,25 @@ Em 9 de dezembro de 2026, na branch `docs/eng-001-aceite` a partir de `adccc21`,
 | Integração do registro de aceite | Em 9 de dezembro de 2026, `gh pr view 4` confirmou o merge de `8f84a1b` em `3768725` e os três checks `Verify` aprovados no PR. `git diff --exit-code 8f84a1b 3768725` retornou 0. `gh run view 48279743035` confirmou os três jobs e a etapa `Verify workspace` de cada runner em `main`. O responsável confirmou nesta sessão, após o merge, que revisou o diff final `8f84a1b` do PR #4. [PR #4](https://github.com/leowonidascdr/grade/pull/4) · [CI do PR](https://github.com/leowonidascdr/grade/actions/runs/48276118329) · [CI em `main`](https://github.com/leowonidascdr/grade/actions/runs/48279743035). |
 
 Enquanto o repositório privado estiver no plano atual, o procedimento aceito aplica o [fluxo vigente](FLUXO.md) por conferência do mantenedor. Integrar mudanças por PR, após registro de revisão humana e sucesso dos três jobs `Verify` no SHA do PR. Proibir push direto, force push e reescrita de `main` pelo procedimento e conferir a CI no SHA integrado. Esse controle é manual. Antes da distribuição crítica, habilitar proteção no provedor com PR obrigatório, os três checks `Verify` e bloqueio de force push, ou migrar para um remoto privado com controles equivalentes, conforme o roteiro §8.
+
+## ENG-003 — Projetos, planilhas e cadastros
+
+Em 15/12/2026, na branch `feat/eng-003-projetos-planilhas` sobre `502949c`, o núcleo recebeu gestão de projetos e revisão de pendências (`PRJ-01–04`), mapeamentos por cliente e prévia de duplicados (`IMP-04`). O adaptador `grade-xlsx` lê o disco e entrega a mesma sessão usada pelo CSV. Reutiliza `zip` e `roxmltree`, já presentes no arquivo de versões, sem levar acesso ao disco para o núcleo.
+
+### Remoção deliberada de `CAT-08` (grupos legados)
+
+Em 15/12/2026, por solicitação expressa do responsável pelo produto, a implementação inicial de `CAT-08` (“Sem vestimenta (revisar)”) em `crates/grade-core/src/catalog.rs` e os dois testes exclusivos em `crates/grade-core/tests/legacy_groups.rs` foram removidos desta branch. Motivo: o software ainda não foi lançado e parte do zero sem dados antigos de protótipo a migrar, evitando código sem uso e retrabalho futuro em interface e persistência. O requisito permanece dispensado e não deve ser reimplementado sem nova autorização explícita do responsável.
+
+### Evidências locais
+
+- Os testes de projetos, importação inteligente e leitura XLSX falharam inicialmente pela ausência das APIs. A troca entre projetos revelou colisão de identidades. A criação avulsa e a criação pela lista agora usam a mesma sequência em memória.
+- O teste de preenchimento de colunas esparsas falhou quando apenas células explícitas entravam na conta. O leitor passou a limitar também o retângulo materializado e o texto expandido de células.
+- `cargo test -p grade-core --test projects`, `cargo test -p grade-core --test smart_import` e `cargo test -p grade-xlsx` passaram. O teste externo com XLSX sintético produzido pelo LibreOffice abriu a segunda aba, Equipe, após Vazia e importou João, número 007 (valor 7 com formato 000), tamanho M.
+- Após a remoção de `CAT-08`, passaram `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --offline --locked`, `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`, `cargo test --workspace --offline --locked` (**74/74 testes** aprovados) e `cargo deny --offline check` (`advisories ok, bans ok, licenses ok, sources ok`). Os 16 avisos de versões múltiplas já apareciam antes do adaptador. A verificação de dependências precisou de acesso à trava da base local do Cargo.
+
+### Limites e retomada
+
+- Projetos e mapeamentos vivem na sessão. D01 permanece aberta. Não há migração de arquivo nem interface gráfica neste recorte.
+- D06 provisória. O cliente é localizado por texto sem distinção de caixa, acentos ou espaços repetidos. O usuário pode revisar e ajustar a proposta. Duplicados com nome ou número comparam ambos os campos, vestimenta, grupo, tamanho e variação. Quantidade não distingue linhas. A prévia compara com a lista anterior só ao acrescentar. Nunca mescla ou exclui. Homônimos sem vínculo único permanecem para revisão. Campos extras continuam pendentes.
+- O leitor trata XML em UTF-8 e formatos simples de zeros. Não calcula fórmulas. Limites iniciais de 32 MiB de arquivo, 64 abas, 100 mil linhas por aba, 256 colunas e um milhão de células no total. Rever limites com amostras representativas.
+- Aguardam revisão humana, CI multiplataforma e integração autorizada das branches anteriores.
