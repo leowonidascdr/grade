@@ -854,6 +854,37 @@ fn phase2_text_personalization_accents_leading_zero_overflow_fit_and_invalidatio
         state_hash
     );
 
+    // D05: an optional field must clear the placeholder in the copy only.
+    let cleared = session
+        .apply_plan(
+            &ws,
+            &state_path,
+            &state_hash,
+            vec![PlanOperation::SetText {
+                target: ObjectTarget::Name {
+                    name: "player_number".into(),
+                },
+                new_text: String::new(),
+                overflow_policy: TextOverflowPolicy::ReportOnly,
+            }],
+            Some(&state_path),
+        )
+        .expect("clear optional number");
+    let copy = tracedraw_io::load_native(Path::new(&cleared.result.working_copy_path)).unwrap();
+    let number = copy.pages[0].layers[0]
+        .shapes
+        .iter()
+        .find(|s| s.name.as_deref() == Some("player_number"))
+        .unwrap();
+    let ShapeKind::Text { spans, .. } = &number.kind else {
+        panic!("expected editable text")
+    };
+    assert!(spans.iter().all(|s| s.text.is_empty()));
+    assert_eq!(
+        sha256_hex(&fs::read(&master).unwrap()),
+        ws.master_revision_sha256()
+    );
+
     assert!(session.close().expect("close").closed);
 }
 

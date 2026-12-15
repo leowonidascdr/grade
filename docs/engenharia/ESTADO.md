@@ -18,7 +18,7 @@
 - Marco 3, ENG-004 — Núcleo de moldes e arte em revisão local na branch `feat/eng-004-moldes-arte`. [Evidências e limites](VERIFICACAO.md#eng-004--moldes-geometria-e-personalização). O trabalho inclui a base local de projetos e planilhas ainda sem commit. A etapa seguinte é a revisão humana seguida da validação de seleções, calibração, texto e recorte no editor.
 - A `main` inclui também a validação de quantidade de LIS-01 e o plugin de prova TraceDraw isolado do workspace Rust. [Testes de LIS-01](../../crates/grade-core/tests/quantity.rs) · [Roteiro do plugin](../../connectors/tracedraw/eng-002/README.md).
 
-Os [originais preservados 1.0, revisões textuais vigentes 1.1 e hashes](../especificacoes/MANIFESTO.md) estão na árvore. A preparação e a operação do workspace constam em [AMBIENTE.md](AMBIENTE.md) e [FLUXO.md](FLUXO.md). As [evidências e pendências](VERIFICACAO.md) registram o que foi possível conferir.
+Os [originais preservados 1.0, revisões textuais vigentes e hashes](../especificacoes/MANIFESTO.md) estão na árvore. A preparação e a operação do workspace constam em [AMBIENTE.md](AMBIENTE.md) e [FLUXO.md](FLUXO.md). As [evidências e pendências](VERIFICACAO.md) registram o que foi possível conferir.
 
 ## Consolidação em 15 de dezembro de 2026
 
@@ -26,7 +26,11 @@ Os registros por branch acima descrevem os recortes originais. Com revisão huma
 
 ## ENG-004 — Pré-voo local
 
-Em revisão na branch `feat/eng-004-preflight`, sobre `195fc29`. O núcleo calcula a demanda física e aponta bloqueios da lista e da preparação das peças. Repetir a consulta após edições. Ainda faltam avisos com decisão do usuário, prévia, verificações externas e controle de aprovação. [Evidências](VERIFICACAO.md#eng-004--pré-voo-local).
+O [PR #17](https://github.com/leowonidascdr/grade/pull/17) integrou o cálculo de demanda física e os bloqueios da lista e das peças em `95621b6`. A [CI em main](https://github.com/leowonidascdr/grade/actions/runs/49601890477) passou em Ubuntu e Windows. Repetir a consulta após edições.
+
+## ENG-004 — Revisão local de texto
+
+Em revisão na branch `feat/eng-004-text-review`, base `95621b6`. O plano de peça permite conferir separadamente os resultados de personalização com objetos e métricas fornecidos pelo chamador. A decisão vale apenas para aquela medição. O resumo geral da lista não dispõe dessas entradas e continua sem verificar textos. A revisão funcional 1.2 registra a aprovação de D05 em 15/12/2026. A prévia renderizada vinculada à decisão, a verificação de fidelidade gráfica e a autorização de produção permanecem pendentes. [Evidências](VERIFICACAO.md#eng-004--revisão-local-de-texto).
 
 ## Retomada
 
@@ -39,4 +43,4 @@ Em 15 de dezembro de 2026, o responsável decidiu manter apenas Ubuntu e Windows
 
 ## Decisões em aberto
 
-D01–D10 continuam abertas na [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt), seção “Decisões que exigem revisão humana”. A arquitetura detalhada, enquadramento IPC, esquema e durabilidade, configuração de renderização/desempenho, servidor/pagamentos, autorização e cadeia de atualização seguem as pendências do [registro tecnológico §12](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt). O provedor e a matriz para CI constam como proposta na [ADR-0001](../adr/0001-ambiente-de-verificacao.md).
+D01–D04 e D06–D10 continuam abertas na [especificação funcional](../especificacoes/Grade_Especificacao_Funcional.txt), seção “Decisões que exigem revisão humana”. A arquitetura detalhada, enquadramento IPC, esquema e durabilidade, configuração de renderização/desempenho, servidor/pagamentos, autorização e cadeia de atualização seguem as pendências do [registro tecnológico §12](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt). O provedor e a matriz para CI constam como proposta na [ADR-0001](../adr/0001-ambiente-de-verificacao.md).

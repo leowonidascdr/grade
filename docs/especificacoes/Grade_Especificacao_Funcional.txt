@@ -1,6 +1,6 @@
 Grade — Especificação funcional de interação
 
-Versão de revisão 1.1   /   11 de dezembro de 2026
+Versão de revisão 1.2   /   15 de dezembro de 2026
 
 O designer transforma uma lista de produção em peças personalizadas por vestimenta, tamanho e registro. O automatizador administra os dados e as regras. Um editor vetorial, comandado por um plugin, executa a geometria e devolve resultados verificáveis.
 
@@ -482,7 +482,7 @@ Entrada e ação.  Associar campos de nome e número a objetos de texto editáve
 
 Efeito.  Atribuir o texto da linha a cada unidade correspondente, preservando acentos e zeros à esquerda. O campo “07” continua “07”. Manter os elementos que não recebem dados e permitir peças sem nome ou número.
 
-Condições e desvios.  Quando fonte ou objeto editável está ausente, sinalizar a causa. A política para texto convertido em curvas requer decisão explícita. A amostra do protótipo é ilustrativa, sem aplicação de texto no documento mestre.
+Condições e desvios.  Fonte ausente bloqueia o campo até restaurar a fonte ou escolher explicitamente uma substituta e medir novamente. Texto convertido em curvas exige reassociação a texto editável. Para campo opcional vazio, limpar o conteúdo variável apenas na cópia de trabalho, sem imprimir o marcador ou alterar o mestre. A amostra do protótipo é ilustrativa, sem aplicação de texto no documento mestre.
 
 ELE-04   Tratar nome longo e conflito de espaço   [Previsto]
 
@@ -490,7 +490,7 @@ Entrada e ação.  Definir largura máxima disponível, altura mínima e políti
 
 Efeito.  Quando cabe, manter a regra de alinhamento e seguir. Se precisar ajustar, aplicar somente mudanças de espaçamento ou tamanho autorizadas. Apresentar o resultado para aprovação no contexto da peça e do jogador.
 
-Condições e desvios.  Se os limites forem atingidos e ainda houver transbordamento, identificar a linha e solicitar decisão. Um ajuste nunca pode reduzir o texto indefinidamente nem ser aceito como conferido sem prévia.
+Condições e desvios.  Se os limites forem atingidos e ainda houver transbordamento, identificar a linha e solicitar decisão. Todo ajuste deve respeitar os limites configurados e exige conferência da prévia. Uma nova medição não herda essa decisão.
 
 13 Sessão de editor, capacidades e preferências
 
@@ -508,7 +508,7 @@ Entrada e ação.  Para uma ação autorizada, enviar ao plugin o contexto, as r
 
 Efeito.  O plugin lê páginas, camadas, grupos, seleção e limites, fornece prévia calibrada, cria cópias, duplica, escala, alinha, posiciona, substitui textos, recorta, exporta ou limpa temporários conforme a intenção. Devolve progresso, sucesso verificável ou falha identificada.
 
-Condições e desvios.  Limitação ou erro deve indicar operação e unidade afetadas. Não simular sucesso por equivalência presumida. O núcleo mantém estado e dados do projeto. O editor executa transformações vetoriais.
+Condições e desvios.  Limitação ou erro deve indicar operação e unidade afetadas. Preservar cores e perfis ICC originais salvo conversão explicitamente solicitada. Preservar a aparência de transparências e efeitos e sinalizar incompatibilidades. Exigir equivalência visual dentro de tolerâncias homologadas entre editores. Não simular sucesso por equivalência presumida. O núcleo mantém estado e dados do projeto. O editor executa transformações vetoriais.
 
 PLG-03   Aplicar preferências de trabalho   [Local + previsto]
 
@@ -690,7 +690,7 @@ F   Área inteligente.  Definir área Brasão sobre prévia calibrada, ajustar c
 
 G   Planilha flexível.  Mapear Jogador, Nº, Tam. e Qtd. Importar Gabriel/10/M/2, Lucas/07/G/1 e Rafael/9/GG/3. Após resolver vestimenta e grupo, conferir três registros, seis unidades e número 07 intacto. IMP-01–03.
 
-H   Nome longo.  Aplicar texto que ultrapassa a largura máxima. Ajustar somente dentro dos limites permitidos. Se ainda não couber, identificar registro e impedir aprovação silenciosa. ELE-04, VAL-01–02.
+H   Nome longo.  Aplicar texto que ultrapassa a largura máxima. Ajustar somente dentro dos limites permitidos. Se ainda não couber, identificar registro e impedir aprovação silenciosa. Testar também fonte ausente, reassociação de curvas e campo opcional sem marcador impresso, preservando o mestre. ELE-03–04, VAL-01–02.
 
 Aceite do produto integrado · I a O
 
@@ -700,7 +700,7 @@ J   Interrupção.  Solicitar pausa durante um comando, retomar após ponto segu
 
 K   Falha de exportação.  Forçar falha entre a escrita provisória e a confirmação. A unidade permanece não concluída. Após corrigir a causa, reprocessar somente o necessário e verificar a saída antes da limpeza. LOT-02, REC-03.
 
-L   Equivalência entre plugins.  Executar a mesma intenção de recorte em dois editores homologados e comparar contorno, conteúdo e medidas. Em plugin sem recorte, verificar a explicação da indisponibilidade e o bloqueio. COB-04, PLG-02.
+L   Equivalência entre plugins.  Executar a mesma intenção de recorte em dois editores homologados e comparar contorno, conteúdo e medidas. Em plugin sem recorte, verificar a explicação da indisponibilidade e o bloqueio. Conferir preservação de perfis sem conversão solicitada e comparar cores, transparências e efeitos com as tolerâncias homologadas. Sem tolerância homologada, registrar equivalência não verificada. COB-04, PLG-02.
 
 M   Objeto ausente.  Após vincular um brasão, remover ou substituir o objeto na origem. Reabrir o projeto e atualizar. Esperado: vínculo em revisão e reassociação explícita, seguida de nova prévia. MOD-04, VAL-03.
 
@@ -710,7 +710,7 @@ O   Frente e costas mistas.  No mesmo projeto, produzir frente como retângulo i
 
 Decisões que exigem revisão humana
 
-Registrar a escolha, o escopo afetado e o critério mensurável na ficha indicada antes de implementar o comportamento dependente. Estes itens não são padrões de interface já aprovados.
+Registrar a escolha, o escopo afetado e o critério mensurável na ficha indicada antes de implementar o comportamento dependente. As decisões aprovadas são identificadas pela data de deliberação.
 
 D01   Identidade e persistência  Definir formato e migração de projetos, retenção de revisões, referência ou incorporação de arquivos e recuperação de vínculos quebrados. PRJ-01, MOD-01 e MOD-04.
 
@@ -720,7 +720,7 @@ D03   Coordenadas e sangria  Definir origem por página, rotação, calibragem d
 
 D04   Graduação construtiva  Homologar tabelas por cliente, regiões anatômicas, transformação da base e tolerância de medidas por peça antes de disponibilizar geração avançada. GEO-03.
 
-D05   Texto e fidelidade  Definir fontes ausentes, textos em curvas, política para campos opcionais vazios, cores, perfis, transparências, efeitos e limites de equivalência gráfica entre editores. ELE-03–04, PLG-02.
+D05   Texto e fidelidade  Diretrizes aprovadas pelo responsável em 15/12/2026. Aplicar bloqueio por fonte ausente, reassociação de curvas, limpeza de campos opcionais, limites e conferência de nomes longos, preservação de cores e perfis, fidelidade de efeitos e equivalência visual homologada. Os valores de tolerância serão estabelecidos na homologação. ELE-03–04, PLG-02.
 
 D06   Reconciliação de dados  Definir como distinguir vestimentas homônimas na importação, confirmar duplicados suspeitos, mapear campos adicionais por cliente e detectar alteração de arte depois da aprovação. IMP-04, VAL-03.
 

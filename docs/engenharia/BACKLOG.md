@@ -81,9 +81,20 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Limites — Núcleo em memória. Persistência entre sessões (D01), política definitiva de reconciliação e campos extras (D06), interface e aprovação de produção permanecem em aberto.
 - Reversão — Retomar a branch de lista e importação. O recorte não migra arquivos existentes.
 
+## ENG-004 — Revisão local de texto por peça
+
+- Em revisão local na branch `feat/eng-004-text-review` sobre `95621b6`. ELE-03–04, VAL-02–03, aceite H. Usar as políticas configuradas e métricas fornecidas ao núcleo.
+- Aceite — Distinguir bloqueio, aviso e ajuste que exige prévia. Exigir decisão explícita no contexto da peça, registro e objeto. Nova medição começa sem decisão. D05 — Fonte ausente bloqueia até correção explícita e nova medição. Exigir texto editável e limpar variáveis vazias somente na cópia. Não aplicar personalização na operação exclusiva de adaptação.
+- Limites — Dados sintéticos e ensaio de limpeza no TraceDraw, sem atestar renderização, persistir aprovação ou autorizar produção. Reversão pela retirada da revisão local e seus testes.
+
+## ENG-004 — Fidelidade gráfica de D05
+
+- Backlog, sem implementação paralela. Aplicar PLG-02 e aceite L à prévia e saída. Preservar cores e perfis ICC por padrão, exigir solicitação explícita para conversão, conferir aparência de transparências e efeitos e sinalizar incompatibilidades.
+- Comparar com referências de editores homologados e registrar equivalência somente com tolerâncias homologadas. Até lá, manter o resultado como não verificado.
+
 ## ENG-004 — Pré-voo local da lista e das peças
 
-- Em revisão local na branch `feat/eng-004-preflight`, base `195fc29`. VAL-02, recálculo de VAL-03, LIS-02 e GEO-01–02.
+- Integrado pelo PR #17 em `95621b6`, revisão humana e CI aprovadas no recorte local. VAL-02, recálculo de VAL-03, LIS-02 e GEO-01–02.
 - Aceite — Em projeto sintético, separar linhas, unidades e peças físicas. Localizar quantidade inválida, tamanho pendente, falta de peça ou molde e falhas de preparação. Recalcular após correção. Bloquear lista vazia e estouro sem divulgar totais parciais como completos.
 - Limites — Sem aprovação, editor, perfil de saída ou produção. A ausência de bloqueios locais não verifica esses itens. Reverter o recorte no núcleo e seus testes sem alterar dados.
 

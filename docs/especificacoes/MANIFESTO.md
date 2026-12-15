@@ -1,13 +1,17 @@
 # Manifesto de referências vigentes
 
-Os três documentos originais 1.0 e o roteiro 1.0 formam a linha de base histórica desta fundação e permanecem preservados sem modificação em `docs/referencias/`. Em **11 de dezembro de 2026**, a Deliberação Oficial sobre a [ADR-0002 v2](../adr/0002-integracao-producao-tracedraw.md) autorizou emendas formais nos três documentos textuais vigentes (`Revisão 1.1` / `Versão 1.1`) em `docs/especificacoes/`. Nos pontos não emendados, as revisões textuais reproduzem fielmente os originais 1.0; nos pontos expressamente emendados abaixo, prevalecem as revisões textuais 1.1 aprovadas pelo responsável até eventual reexportação dos arquivos `.odt`.
+Os três documentos originais 1.0 e o roteiro 1.0 formam a linha de base histórica desta fundação e permanecem preservados sem modificação em `docs/referencias/`. Em **11 de dezembro de 2026**, a Deliberação Oficial sobre a [ADR-0002 v2](../adr/0002-integracao-producao-tracedraw.md) autorizou emendas formais nos três documentos textuais vigentes (`Revisão 1.1` / `Versão 1.1`) em `docs/especificacoes/`. Nos pontos não emendados, as revisões textuais reproduzem fielmente os originais 1.0; nos pontos expressamente emendados abaixo, prevalecem as revisões textuais vigentes aprovadas pelo responsável até eventual reexportação dos arquivos `.odt`.
 
 | Original preservado (linha de base 1.0) | Título | Revisão vigente em texto | Data da revisão | Texto UTF-8 vigente | SHA-256 do original 1.0 preservado |
 |---|---|---|---|---|---|
-| [Grade_Especificacao_Funcional.odt](../referencias/Grade_Especificacao_Funcional.odt) | Grade — Especificação funcional de interação | Revisão 1.1 (base 1.0 + emenda 2026-12-11) | 2026-12-11 | [Texto vigente](Grade_Especificacao_Funcional.txt) | `7e74d0e19463897bcdf57a8b832f73c7dbffbce45dd59b8be13cda4027ce6b33` |
+| [Grade_Especificacao_Funcional.odt](../referencias/Grade_Especificacao_Funcional.odt) | Grade — Especificação funcional de interação | Revisão 1.2 (emendas de 11 e 15/12/2026) | 2026-12-15 | [Texto vigente](Grade_Especificacao_Funcional.txt) | `7e74d0e19463897bcdf57a8b832f73c7dbffbce45dd59b8be13cda4027ce6b33` |
 | [decisoes_tecnologicas_e_licenciamento.odt](../referencias/decisoes_tecnologicas_e_licenciamento.odt) | Decisões tecnológicas e de licenciamento | Versão 1.1 (base 1.0 + emenda 2026-12-11) | 2026-12-11 | [Texto vigente](decisoes_tecnologicas_e_licenciamento.txt) | `858a95f9a533ec25cffb456e5708dedd7ba54d46be3423eec7b21b35fdaa6284` |
 | [Grade_Diretrizes_Engenharia_de_Software.odt](../referencias/Grade_Diretrizes_Engenharia_de_Software.odt) | Diretrizes de engenharia de software | Versão 1.1 (base 1.0 + emenda 2026-12-11) | 2026-12-11 | [Texto vigente](Grade_Diretrizes_Engenharia_de_Software.txt) | `f155b9915fd62b81d1d73d8424310e9b30157059fc2e33791c2ad22fba823257` |
 | [Grade_Roteiro_de_Inicializacao_e_Operacao.txt](../referencias/Grade_Roteiro_de_Inicializacao_e_Operacao.txt) | Grade — Roteiro de inicialização e operação do projeto com IA | Versão 1.0 | 2026-12-07 | [Texto original](../referencias/Grade_Roteiro_de_Inicializacao_e_Operacao.txt) | `4d6dc416778624c3317127534c0677b4b316ee502a51b7fdab96c48bd23a50b2` |
+
+## Emenda funcional 1.2 (2026-12-15)
+
+O responsável aprovou as sete diretrizes de D05 sobre texto e fidelidade. A [especificação funcional](Grade_Especificacao_Funcional.txt) registra a decisão em ELE-03–04, PLG-02 e nos aceites H e L. A homologação das tolerâncias entre editores segue pendente. Os outros documentos e os originais permanecem inalterados.
 
 ## Emendas formalizadas na revisão 1.1 (2026-12-11)
 

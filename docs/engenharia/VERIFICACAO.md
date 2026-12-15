@@ -956,3 +956,21 @@ As execuções locais não cobrem homologação nativa, RIP real, revisão comer
 - `cargo test --locked -p grade-core --test preflight` — falha inicial por API ausente. Dois defeitos reproduzidos durante o desenvolvimento foram corrigidos. Uma linha incompleta ocultava o estouro de valores conhecidos e uma quantidade inválida ocultava a falta de peças. Após as correções, sete testes passaram, incluindo a ordem das linhas, correção, localização e destinos de revisão.
 - `sh scripts/verify.sh` — saída 0 nos cinco gates com 148 testes aprovados, nenhum ignorado e avisos de versões duplicadas preservados. Sem novas dependências. Registros documentais finalizados após a execução.
 - A preparação detalhada aguarda a resolução das pendências da linha. Cada peça informa a primeira falha de preparação. O relatório é uma consulta local e não constitui aprovação. Avisos de texto, editor, perfil de saída e invalidação de aprovações persistentes ficam fora deste recorte. Revisão humana e CI remota pendentes.
+
+O responsável deu parecer favorável ao diff do pré-voo local. O commit `0b5a0f5` passou nos cinco gates locais com 148 testes e na [CI do PR #17](https://github.com/leowonidascdr/grade/actions/runs/49600009948). A árvore integrada em `95621b6` é idêntica à revisada, com [CI pós-merge](https://github.com/leowonidascdr/grade/actions/runs/49601890477) aprovada nos dois sistemas.
+
+## ENG-004 — Revisão local de texto
+
+Linux, branch `feat/eng-004-text-review`, diff local sobre `95621b6`. ELE-03–04, VAL-02–03 e aceite H no núcleo. A consulta por plano de peça usa a política já escolhida para cada campo. O resultado distingue aviso de transbordamento, ajuste que requer prévia e falha impeditiva. O usuário pode indicar correção ou registrar aceite local da prévia. Cada nova medição começa sem decisão. A operação exclusiva de adaptação dispensa a consulta de texto.
+
+- `cargo test --locked -p grade-core --test preflight` falhou inicialmente pela ausência de `TextReviewState` e `review_text`. Após implementação, `cargo test --locked -p grade-core --test preflight --test art` passou nos 14 testes. Exercitados dois registros, frente e costas, objetos distintos, correção, nova medição, fonte e objeto ausentes, transbordamento e métrica inválida.
+- `sh scripts/verify.sh` passou nos cinco gates com 151 testes, nenhum ignorado e avisos de versões duplicadas preservados. Sem novas dependências. Registros documentais finalizados após a verificação.
+- Os testes usam métricas sintéticas. A consulta registra uma decisão informada pelo chamador, sem comprovar renderização, persistir aprovação ou liberar produção. Nenhum limiar de proximidade da margem foi presumido. Na primeira verificação, D05, ensaio no editor, revisão humana e CI ainda estavam pendentes.
+
+### D05 — Deliberação de 15/12/2026 e verificação do texto
+
+O responsável aprovou as sete diretrizes registradas na revisão funcional 1.2. Na mesma branch, sobre `95621b6`, a primeira execução de `cargo test --locked -p grade-core --test preflight` falhou pela ausência de `reviewed_content`. Implementada a consulta, passaram os 16 testes de `cargo test --locked -p grade-core --test preflight --test art`. Conteúdo pendente, recusado ou bloqueado não é entregue pela consulta. A substituição explícita de fonte exige nova medição. O objeto vetorial não editável permanece bloqueado mesmo para campo vazio.
+
+Com `cargo test --locked -p grade-connector-tracedraw --test phase2_equivalence phase2_text_personalization`, o worker de laboratório gravou texto vazio na cópia nativa. A reabertura confirmou o objeto editável sem conteúdo e o SHA-256 do mestre permaneceu igual. A consulta do núcleo e o comando do worker foram exercitados separadamente. A integração ponta a ponta da prévia e a homologação gráfica ainda não foram realizadas.
+
+`sh scripts/verify.sh` passou nos cinco gates em Linux com 153 testes, zero falhas e zero ignorados. Avisos de versões duplicadas preservados. Sem alterações nos ODT, nas dependências ou no contrato IPC. A decisão de produto não substitui a revisão humana do diff.
