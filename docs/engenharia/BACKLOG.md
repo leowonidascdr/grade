@@ -81,9 +81,15 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Limites — Núcleo em memória. Persistência entre sessões (D01), política definitiva de reconciliação e campos extras (D06), interface e aprovação de produção permanecem em aberto.
 - Reversão — Retomar a branch de lista e importação. O recorte não migra arquivos existentes.
 
+## ENG-004 — Prévia de personalização no TraceDraw
+
+- Em revisão em `feat/eng-004-render-preview` sobre `ebc7ec4`, VAL-01, ELE-03–04, PLG-02 e D05. Ensaio da ADR-0002 v2 com uma peça em documento nativo de página única no tamanho final, campos identificados por UID e tipografia do mestre.
+- Aceite — Renderizar em PNG calibrado dois registros e repetir o primeiro sem contaminação. Conferir contexto de vestimenta, peça, grupo, tamanho, registro e variação. Recusar mestre divergente, tamanho incompatível, alvo inválido ou capacidade indisponível. Preservar mestre e cópia inicial.
+- Limites — Não interpretar variação de cadastro como alteração automática da arte. Sem aprovação, exportação, GUI ou mudanças no contrato IPC. Reverter o adaptador e testes, sem migração.
+
 ## ENG-004 — Revisão local de texto por peça
 
-- Em revisão local na branch `feat/eng-004-text-review` sobre `95621b6`. ELE-03–04, VAL-02–03, aceite H. Usar as políticas configuradas e métricas fornecidas ao núcleo.
+- Integrado pelo PR #18 em `ebc7ec4`, com revisão humana e CI aprovadas. ELE-03–04, VAL-02–03, aceite H. Usar as políticas configuradas e métricas fornecidas ao núcleo.
 - Aceite — Distinguir bloqueio, aviso e ajuste que exige prévia. Exigir decisão explícita no contexto da peça, registro e objeto. Nova medição começa sem decisão. D05 — Fonte ausente bloqueia até correção explícita e nova medição. Exigir texto editável e limpar variáveis vazias somente na cópia. Não aplicar personalização na operação exclusiva de adaptação.
 - Limites — Dados sintéticos e ensaio de limpeza no TraceDraw, sem atestar renderização, persistir aprovação ou autorizar produção. Reversão pela retirada da revisão local e seus testes.
 
