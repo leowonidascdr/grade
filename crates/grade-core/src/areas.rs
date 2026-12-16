@@ -2,6 +2,30 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::art::SizeKey;
 use crate::geometry::{Align, Insets, Point, Rect, Size};
+use crate::sizing::MeasurementUnit;
+
+/// Default fine arrow-key step in millimetres (0.1 cm, ARE-01).
+pub const ARROW_STEP_MM: f64 = 1.0;
+/// Default coarse Shift+arrow-key step in millimetres (1.0 cm, ARE-01).
+pub const SHIFT_ARROW_STEP_MM: f64 = 10.0;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ArrowDirection {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Converts a canonical millimetre rectangle into `(x, y, width, height)` in `unit` (ARE-02, F).
+pub fn rect_in_unit(rect: Rect, unit: MeasurementUnit) -> (f64, f64, f64, f64) {
+    (
+        unit.from_mm(rect.origin.x),
+        unit.from_mm(rect.origin.y),
+        unit.from_mm(rect.size.width),
+        unit.from_mm(rect.size.height),
+    )
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AreaError {
@@ -186,6 +210,115 @@ impl PreviewCalibration {
     }
 }
 
+/// Per-axis calibrated mapping between piece-local millimetres (Y-up) and screen pixels (Y-down)
+/// matching rasterized preview pixel grids (`px_per_mm_x`, `px_per_mm_y`) without rotation (ARE-02, D03).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AxisCalibration {
+    pub page_height_mm: f64,
+    pub target_origin_mm: Point,
+    pub px_per_mm_x: f64,
+    pub px_per_mm_y: f64,
+    pub zoom: f64,
+    pub screen_origin_px: Point,
+}
+
+impl AxisCalibration {
+    /// Creates a calibrated per-axis mapping at `zoom = 1.0` and viewport origin `(0, 0)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AreaError::InvalidCalibration`] if any parameter is non-finite or non-positive.
+    pub fn new(
+        page_height_mm: f64,
+        target_origin_mm: Point,
+        px_per_mm_x: f64,
+        px_per_mm_y: f64,
+    ) -> Result<Self, AreaError> {
+        let cal = Self {
+            page_height_mm,
+            target_origin_mm,
+            px_per_mm_x,
+            px_per_mm_y,
+            zoom: 1.0,
+            screen_origin_px: Point::default(),
+        };
+        cal.validate()?;
+        Ok(cal)
+    }
+
+    fn validate(self) -> Result<(f64, f64), AreaError> {
+        check_pt(self.target_origin_mm, AreaError::InvalidCalibration)?;
+        check_pt(self.screen_origin_px, AreaError::InvalidCalibration)?;
+        let ok = self.page_height_mm.is_finite()
+            && self.page_height_mm > 0.0
+            && self.px_per_mm_x.is_finite()
+            && self.px_per_mm_x > 0.0
+            && self.px_per_mm_y.is_finite()
+            && self.px_per_mm_y > 0.0
+            && self.zoom.is_finite()
+            && self.zoom > 0.0;
+        if !ok {
+            return Err(AreaError::InvalidCalibration);
+        }
+        let (sx, sy) = (self.px_per_mm_x * self.zoom, self.px_per_mm_y * self.zoom);
+        if !sx.is_finite() || sx <= 0.0 || !sy.is_finite() || sy <= 0.0 {
+            return Err(AreaError::NumericOverflow);
+        }
+        Ok((sx, sy))
+    }
+
+    pub fn piece_mm_to_screen_px(self, piece_pt: Point) -> Result<Point, AreaError> {
+        let (sx, sy) = self.validate()?;
+        let p = check_pt(piece_pt, AreaError::InvalidGeometry)?;
+        let page_x = self.target_origin_mm.x + p.x;
+        let page_y = self.target_origin_mm.y + p.y;
+        let out = pt(
+            self.screen_origin_px.x + page_x * sx,
+            self.screen_origin_px.y + (self.page_height_mm - page_y) * sy,
+        );
+        check_pt(out, AreaError::NumericOverflow)
+    }
+
+    pub fn screen_px_to_piece_mm(self, screen_pt: Point) -> Result<Point, AreaError> {
+        let (sx, sy) = self.validate()?;
+        let p = check_pt(screen_pt, AreaError::InvalidGeometry)?;
+        let page_x = (p.x - self.screen_origin_px.x) / sx;
+        let page_y = self.page_height_mm - (p.y - self.screen_origin_px.y) / sy;
+        check_pt(
+            pt(
+                page_x - self.target_origin_mm.x,
+                page_y - self.target_origin_mm.y,
+            ),
+            AreaError::NumericOverflow,
+        )
+    }
+
+    pub fn screen_delta_to_piece_mm(self, dx_px: f64, dy_px: f64) -> Result<Point, AreaError> {
+        let (sx, sy) = self.validate()?;
+        if !dx_px.is_finite() || !dy_px.is_finite() {
+            return Err(AreaError::InvalidGeometry);
+        }
+        check_pt(pt(dx_px / sx, -dy_px / sy), AreaError::NumericOverflow)
+    }
+
+    pub fn zoom_at(self, new_zoom: f64, pivot_px: Point) -> Result<Self, AreaError> {
+        let phys = self.screen_px_to_piece_mm(pivot_px)?;
+        let mut next = Self {
+            zoom: new_zoom,
+            ..self
+        };
+        let mapped = next.piece_mm_to_screen_px(phys)?;
+        next.screen_origin_px = check_pt(
+            pt(
+                next.screen_origin_px.x + (pivot_px.x - mapped.x),
+                next.screen_origin_px.y + (pivot_px.y - mapped.y),
+            ),
+            AreaError::NumericOverflow,
+        )?;
+        Ok(next)
+    }
+}
+
 /// Piece-scoped collection of smart areas and anchors (ARE-01–04).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct AreaSet {
@@ -299,12 +432,90 @@ impl AreaSet {
         a.rect = rect;
         Ok(rect)
     }
-    pub fn attach_object(&mut self, id: &str, object: &str) -> Result<(), AreaError> {
+
+    /// Moves an area by one fine (`0.1 cm`) or coarse (`1 cm`) arrow step in millimetres (ARE-01, F).
+    pub fn nudge_area(
+        &mut self,
+        id: &str,
+        direction: ArrowDirection,
+        coarse: bool,
+    ) -> Result<Rect, AreaError> {
+        let step = if coarse {
+            SHIFT_ARROW_STEP_MM
+        } else {
+            ARROW_STEP_MM
+        };
+        let (dx, dy) = match direction {
+            ArrowDirection::Left => (-step, 0.0),
+            ArrowDirection::Right => (step, 0.0),
+            ArrowDirection::Up => (0.0, step),
+            ArrowDirection::Down => (0.0, -step),
+        };
+        self.move_area(id, dx, dy)
+    }
+
+    /// Updates an area rectangle from physical coordinates in `unit`, storing canonical millimetres (ARE-01, ARE-02, F).
+    ///
+    /// For anchored or proportional areas, editing the size while preserving the current origin is
+    /// allowed, whereas changing absolute `(origin_x, origin_y)` requires a manual placement or
+    /// per-size override so anchor offsets are never silently discarded.
+    pub fn set_area_rect_in_unit(
+        &mut self,
+        id: &str,
+        origin_x: f64,
+        origin_y: f64,
+        width: f64,
+        height: f64,
+        unit: MeasurementUnit,
+    ) -> Result<Rect, AreaError> {
+        if !origin_x.is_finite()
+            || !origin_y.is_finite()
+            || !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+        {
+            return Err(AreaError::InvalidGeometry);
+        }
+        let factor = match unit {
+            MeasurementUnit::Centimeters => 10.0,
+            MeasurementUnit::Millimeters => 1.0,
+        };
+        let (x, y, w, h) = (
+            origin_x * factor,
+            origin_y * factor,
+            width * factor,
+            height * factor,
+        );
+        if ![x, y, w, h].into_iter().all(f64::is_finite) {
+            return Err(AreaError::NumericOverflow);
+        }
+        let rect = check_rect(Rect::new(x, y, w, h), AreaError::NumericOverflow)?;
         let a = self.areas.get_mut(&key(id)).ok_or(AreaError::NotFound)?;
+        let origin_changed =
+            (a.rect.origin.x - x).abs() > 1e-9 || (a.rect.origin.y - y).abs() > 1e-9;
+        if a.placement != Placement::Manual && origin_changed {
+            return Err(AreaError::MissingReference);
+        }
+        usable_rect(rect, a.margin)?;
+        a.rect = rect;
+        Ok(rect)
+    }
+
+    pub fn attach_object(&mut self, id: &str, object: &str) -> Result<(), AreaError> {
+        let k = key(id);
+        if !self.areas.contains_key(&k) {
+            return Err(AreaError::NotFound);
+        }
         let object = clean_id(object)?;
-        if a.vector_objects.contains(&object) {
+        if self
+            .areas
+            .values()
+            .any(|area| area.vector_objects.contains(&object))
+        {
             return Err(AreaError::DuplicateId);
         }
+        let a = self.areas.get_mut(&k).ok_or(AreaError::NotFound)?;
         a.vector_objects.push(object);
         Ok(())
     }
@@ -454,6 +665,13 @@ impl AreaSet {
         for o in &mut area.vector_objects {
             *o = clean_id(o)?;
             if !seen.insert(o.clone()) {
+                return Err(AreaError::DuplicateId);
+            }
+            if self
+                .areas
+                .iter()
+                .any(|(other_k, other)| other_k != &k && other.vector_objects.contains(o))
+            {
                 return Err(AreaError::DuplicateId);
             }
         }

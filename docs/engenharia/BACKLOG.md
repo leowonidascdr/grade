@@ -83,10 +83,17 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 
 ## ENG-004 — Tolerâncias geométricas de D03
 
-- Em revisão local na branch `test/eng-004-d03-tolerancias` sobre `5a9e51b`. COB-01–04, ARE-02, ELE-01–02, VAL-01, aceites C–E, D03 (revisão funcional 1.4), ADR-0002 v2.
+- Integrada pelo PR #22 em `17e9a27` (commit revisado `5178048`), com revisão humana e CI aprovada em Ubuntu e Windows. COB-01–04, ARE-02, ELE-01–02, VAL-01, aceites C–E, D03 (revisão funcional 1.4), ADR-0002 v2.
 - Homologação pelo responsável em 15/12/2026: dimensões vetoriais (molde, arte-base e elementos protegidos) ±0,01 mm; posicionamento, alinhamento e referência de sangria ±0,05 mm por eixo; nenhuma insuficiência real de cobertura permitida (mesmo com posição dentro do limite); prévia rasterizada até 1 pixel por borda sem relaxar o vetor.
 - Implementação verificada — constantes e validações puras de geometria vetorial e de borda rasterizada (estruturalmente separadas) em `grade-core`, validação automática pós-`apply_plan` e de calibração/bordas rasterizadas em `grade-connector-tracedraw`, e preservação do UID do molde recortado em `ClipToMold`, sem alterar o contrato IPC nem dependências.
-- Fora do escopo — rotação (adiada pelo responsável), homologação de impressão física, equivalência entre outros editores e autorização comercial (bloco próprio de licenciamento). Reversão pela retirada do commit/PR desta branch sem migração. Pendentes revisão humana do diff e CI remota. [Evidências](VERIFICACAO.md#eng-004--tolerâncias-geométricas-de-d03).
+- Fora do escopo — rotação (adiada pelo responsável), homologação de impressão física, equivalência entre outros editores e autorização comercial (bloco próprio de licenciamento). Reversão pela retirada do commit/PR desta branch sem migração. [Evidências](VERIFICACAO.md#eng-004--tolerâncias-geométricas-de-d03).
+
+## ENG-004 — Fechamento das validações do Marco 3
+
+- Em revisão local na branch `feat/eng-004-marco3-fechamento` sobre `17e9a27`. VAL-01–03, MOD-04, ARE-01–04, ELE-03–04, GEO-01, GEO-02 e GEO-04, aceites F, M e O.
+- Aceite — A aprovação de prévia só vale para o estado exato renderizado (registro, tamanho, catálogo, modelo, layout, áreas, regras, mestre e vínculos). Qualquer mudança nesse escopo invalida somente a peça e o registro afetados, e só uma nova prévia aprovada restaura a aprovação. Prévia obsoleta não pode ser aprovada. Texto com aviso ou ajuste exige aceite explícito e coerente com a regra vigente. Frente em retângulo e costas em molde pronto são acompanhadas sob a mesma unidade. Áreas inteligentes calibradas inserem o vetor em dois tamanhos e recusam preenchimento com recorte, medida exata acima do espaço útil, fundo anexado a área e grupos aninhados com dupla transformação.
+- Limites — Aprovação local e em memória. Não verifica perfil de saída (SAI-01), não autoriza produção (VAL-04) e não persiste entre sessões (D01). Recorte retangular de `Fill` em área inteligente permanece recusado explicitamente. Fidelidade gráfica de D05 e lotes seguem em cartões próprios.
+- Reversão — Retirar o commit/PR da branch, sem migração e sem alteração do contrato IPC ou das dependências. [Evidências](VERIFICACAO.md#eng-004--fechamento-das-validações-do-marco-3).
 
 ## ENG-004 — Prévia de cobertura e recorte
 

@@ -488,6 +488,8 @@ fn d03_white_piece_over_white_background_uses_alpha_and_containment_without_fals
         png_sha256: String::new(),
         calibration: cal,
         measurements: Vec::new(),
+        text_object_uids: Vec::new(),
+        rendered_state: None,
         warnings: Vec::new(),
         png: Vec::new(),
     };

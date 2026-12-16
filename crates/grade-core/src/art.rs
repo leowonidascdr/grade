@@ -67,9 +67,10 @@ pub enum ArtError {
     UnresolvedSource,
     Area(crate::areas::AreaError),
     AreaNeedsReview,
+    Element(crate::elements::ElementError),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PieceId(usize);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Piece {
@@ -343,6 +344,21 @@ impl Artwork {
             return Err(ArtError::UnresolvedSource);
         }
         let target = piece.target(&key)?;
+        if !piece.areas.areas().is_empty() {
+            let bounds = Some(crate::geometry::Rect {
+                origin: Point::default(),
+                size: target,
+            });
+            for id in piece.areas.areas().keys() {
+                let resolved = piece
+                    .areas
+                    .resolve_area(id, &key, bounds)
+                    .map_err(ArtError::Area)?;
+                if resolved.needs_review {
+                    return Err(ArtError::AreaNeedsReview);
+                }
+            }
+        }
         let coverage = if piece.operation == Operation::Personalize {
             None
         } else {
@@ -378,7 +394,174 @@ impl Artwork {
     }
 }
 
+/// Rectangular clip needed when a smart area uses `FitMode::Fill` and the fitted object overflows
+/// the area's usable rectangle (ARE-04).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AreaClipRequirement {
+    pub area_id: String,
+    pub object_id: String,
+    pub clip_rect: crate::geometry::Rect,
+}
+
+/// Complete physical transform plan combining `ElementSet` rules and `SmartArea` insertions (ARE-04, ELE-01–02).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CompositionPlan {
+    pub transforms: Vec<crate::elements::PlannedTransform>,
+    pub alerts: Vec<crate::elements::ElementAlert>,
+    pub area_clips: Vec<AreaClipRequirement>,
+}
+
 impl PiecePlan<'_> {
+    /// Plans physical transforms for both element rules and objects attached to smart areas (ARE-04, F).
+    pub fn plan_composition(
+        &self,
+        objects: &[crate::elements::SceneObject],
+    ) -> Result<CompositionPlan, ArtError> {
+        use crate::elements::{ElementAlert, ElementError, ObjectKind, PlannedTransform};
+        use std::collections::{HashMap, HashSet};
+
+        let ctx = self.transform_context()?;
+        let mut by_id: HashMap<&str, &crate::elements::SceneObject> =
+            HashMap::with_capacity(objects.len());
+        for obj in objects {
+            if obj.id.trim().is_empty() {
+                return Err(ArtError::Element(ElementError::EmptyId));
+            }
+            if !obj.bounds.is_valid() {
+                return Err(ArtError::Element(ElementError::InvalidGeometry));
+            }
+            if by_id.insert(obj.id.as_str(), obj).is_some() {
+                return Err(ArtError::Element(ElementError::DuplicateObjectId));
+            }
+        }
+
+        let bounds = Some(crate::geometry::Rect {
+            origin: Point::default(),
+            size: self.target,
+        });
+        let bg_id = self
+            .piece
+            .bindings
+            .valid_binding(&self.key, BindingRole::Background)
+            .ok()
+            .map(|b| b.object.object_id.as_str());
+        let mut area_owner: HashMap<&str, &str> = HashMap::new();
+        let mut area_owned_set: HashSet<&str> = HashSet::new();
+        let mut area_alerts = Vec::new();
+        let mut pending_area_items: Vec<(
+            &crate::areas::SmartArea,
+            crate::areas::ResolvedArea,
+            &str,
+        )> = Vec::new();
+
+        for area in self.piece.areas.areas().values() {
+            if area.vector_objects.is_empty() {
+                continue;
+            }
+            let resolved = self
+                .piece
+                .areas
+                .resolve_area(&area.id, &self.key, bounds)
+                .map_err(ArtError::Area)?;
+            if resolved.needs_review {
+                return Err(ArtError::AreaNeedsReview);
+            }
+            for obj_id in &area.vector_objects {
+                if let Some(first_area) = area_owner.insert(obj_id.as_str(), area.id.as_str()) {
+                    area_alerts.push(ElementAlert::NestedRuleConflict {
+                        ancestor_id: first_area.to_owned(),
+                        object_id: obj_id.clone(),
+                    });
+                    continue;
+                }
+                if bg_id == Some(obj_id.as_str()) {
+                    area_alerts.push(ElementAlert::NestedRuleConflict {
+                        ancestor_id: area.id.clone(),
+                        object_id: obj_id.clone(),
+                    });
+                    continue;
+                }
+                area_owned_set.insert(obj_id.as_str());
+                if !self.piece.elements.is_base_art(obj_id) {
+                    area_alerts.push(ElementAlert::NestedRuleConflict {
+                        ancestor_id: area.id.clone(),
+                        object_id: obj_id.clone(),
+                    });
+                    continue;
+                }
+                pending_area_items.push((area, resolved, obj_id.as_str()));
+            }
+        }
+
+        let mut plan = self
+            .piece
+            .elements
+            .plan_transforms_with_external(objects, &ctx, &area_owned_set)
+            .map_err(ArtError::Element)?;
+
+        let mut area_transforms = Vec::new();
+        let mut area_clips = Vec::new();
+        for (area, resolved, obj_id) in pending_area_items {
+            let Some(scene_obj) = by_id.get(obj_id) else {
+                area_alerts.push(ElementAlert::MissingObject {
+                    object_id: obj_id.to_owned(),
+                });
+                continue;
+            };
+            // Suppress child area transform/clip if any ancestor is non-base (already flagged as NestedRuleConflict).
+            let mut cur = scene_obj.parent_id.as_deref();
+            let mut owned_by_ancestor = false;
+            while let Some(pid) = cur {
+                if !self.piece.elements.is_base_art(pid) || area_owned_set.contains(pid) {
+                    owned_by_ancestor = true;
+                    break;
+                }
+                cur = by_id.get(pid).and_then(|p| p.parent_id.as_deref());
+            }
+            if owned_by_ancestor {
+                continue;
+            }
+            if scene_obj.kind == ObjectKind::FlattenedRaster {
+                area_alerts.push(ElementAlert::FlattenedRasterNotSeparable {
+                    object_id: obj_id.to_owned(),
+                });
+                continue;
+            }
+            let fit = self
+                .piece
+                .areas
+                .resolve_fit(&area.id, &self.key, bounds, scene_obj.bounds.size)
+                .map_err(ArtError::Area)?;
+            if fit.exceeds_usable {
+                area_alerts.push(ElementAlert::UsableAreaConflict {
+                    object_id: obj_id.to_owned(),
+                    anchor_id: area.id.clone(),
+                });
+                continue;
+            }
+            if fit.clipped {
+                area_clips.push(AreaClipRequirement {
+                    area_id: area.id.clone(),
+                    object_id: obj_id.to_owned(),
+                    clip_rect: resolved.usable_rect,
+                });
+            }
+            area_transforms.push(PlannedTransform {
+                object_id: obj_id.to_owned(),
+                target_bounds: fit.rect,
+                uniform_scale: fit.scale,
+            });
+        }
+
+        plan.transforms.extend(area_transforms);
+        plan.alerts.extend(area_alerts);
+        Ok(CompositionPlan {
+            transforms: plan.transforms,
+            alerts: plan.alerts,
+            area_clips,
+        })
+    }
+
     /// Resolve anchored and proportional areas against this size before placing protected objects.
     pub fn transform_context(&self) -> Result<crate::elements::TransformContext, ArtError> {
         use crate::elements::{AnchorTarget, GlobalTransform, TransformContext};

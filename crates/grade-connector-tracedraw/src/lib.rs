@@ -3,7 +3,7 @@
 //! The returned pixels are for inspection only. They never authorize production.
 
 mod coverage;
-pub use coverage::{Adaptation, verify_adaptation_bounds};
+pub use coverage::{Adaptation, editor_objects_from_document, verify_adaptation_bounds};
 
 use grade_connector_ipc::{
     CapabilityStatus, ConnectorError, ConnectorSession, DocumentInspection, METHOD_APPLY_PLAN,
@@ -11,13 +11,18 @@ use grade_connector_ipc::{
     PreviewCalibration, SessionWorkspace, TextMeasurement, TextOverflowPolicy, sha256_hex,
 };
 use grade_core::{
+    approval::{
+        AdaptationMode, ApprovalError, PreviewEvidence, RenderedPieceState, TextDecisionEvidence,
+    },
+    areas::AxisCalibration,
     art::{ArtError, PieceId, SizeKey},
     catalog::Catalog,
-    elements::{ElementRule, OverflowPolicy, VariableRule},
+    elements::{ElementRule, ObjectKind as SceneKind, OverflowPolicy, SceneObject, VariableRule},
     geometry::{
-        Align, D03_TOLERANCES, PreviewEdgeViolation, PreviewEdgesPx, Rect, Size, VectorViolation,
-        validate_preview_containment, validate_preview_edges,
+        Align, D03_TOLERANCES, Point, PreviewEdgeViolation, PreviewEdgesPx, Rect, Size,
+        VectorViolation, validate_preview_containment, validate_preview_edges,
     },
+    preflight::TextReview,
     project::{Project, ProjectId},
     records::{ProductionRecord, RecordId},
 };
@@ -33,6 +38,7 @@ pub enum PreviewError {
     OutsidePage,
     Element(grade_core::elements::ElementError),
     ElementAlerts(Vec<grade_core::elements::ElementAlert>),
+    AreaClipUnsupported { area_id: String, object_id: String },
     UnsupportedTemplate,
     SizeMismatch,
     InvalidResolution,
@@ -66,8 +72,162 @@ pub struct PiecePreview {
     pub png_sha256: String,
     pub calibration: PreviewCalibration,
     pub measurements: Vec<TextMeasurement>,
+    pub text_object_uids: Vec<String>,
+    pub rendered_state: Option<RenderedPieceState>,
     pub warnings: Vec<String>,
     pub png: Vec<u8>,
+}
+
+impl PiecePreview {
+    /// Returns the lower-left origin of the nominal piece target in page millimetres (Y-up).
+    /// Returns `None` if `ClipToMold` metadata is missing `expected_visible_mm`.
+    pub fn target_origin_mm(&self) -> Option<Point> {
+        match self.adaptation {
+            Some(Adaptation::Full { origin }) => Some(origin),
+            Some(Adaptation::ClipToMold) => self.expected_visible_mm.map(|r| r.origin),
+            None => Some(Point::default()),
+        }
+    }
+
+    /// Returns the calibrated per-axis mapping between screen preview pixels and piece-local mm (ARE-02, F).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PreviewError::InvalidArtifact`] if calibration metadata or target origin is invalid.
+    pub fn calibration_grid(&self) -> Result<AxisCalibration, PreviewError> {
+        let origin = self
+            .target_origin_mm()
+            .ok_or(PreviewError::InvalidArtifact)?;
+        AxisCalibration::new(
+            self.calibration.page_height_mm,
+            origin,
+            self.calibration.px_per_mm_x,
+            self.calibration.px_per_mm_y,
+        )
+        .map_err(|_| PreviewError::InvalidArtifact)
+    }
+
+    /// Reviews variable text objects against real widths measured by TraceDraw during this preview (ELE-04, VAL-01).
+    ///
+    /// # Errors
+    ///
+    /// Rejects stale previews whose rendered project, record, layout, area, rule, or master state
+    /// no longer matches live data.
+    pub fn review_texts<'a>(
+        &self,
+        project: &'a Project,
+        catalog: &Catalog,
+    ) -> Result<Option<Vec<TextReview<'a>>>, PreviewError> {
+        if &self.project_id != project.id()
+            || self.measurements.len() != self.text_object_uids.len()
+        {
+            return Err(PreviewError::InvalidArtifact);
+        }
+        let Some(rendered_state) = &self.rendered_state else {
+            return Err(PreviewError::InvalidArtifact);
+        };
+        if rendered_state.project_id() != &self.project_id
+            || rendered_state.record_id() != &self.record.id
+            || rendered_state.piece_id() != self.piece_id
+            || !rendered_state.is_current(project, catalog)
+        {
+            return Err(PreviewError::InvalidArtifact);
+        }
+        let plan = project
+            .prepare_piece(catalog, &self.record.id, self.piece_id)
+            .map_err(PreviewError::Preparation)?;
+        if plan
+            .piece
+            .bindings
+            .master()
+            .is_none_or(|m| m.fingerprint != self.master_sha256)
+        {
+            return Err(PreviewError::MasterMismatch);
+        }
+        if plan.variables.is_none() {
+            if !self.text_object_uids.is_empty() {
+                return Err(PreviewError::InvalidArtifact);
+            }
+            return Ok(None);
+        }
+        let mut by_uid = std::collections::HashMap::with_capacity(self.measurements.len());
+        let mut objects = Vec::with_capacity(self.measurements.len());
+        for (uid, meas) in self.text_object_uids.iter().zip(&self.measurements) {
+            if by_uid.insert(uid.as_str(), meas).is_some() {
+                return Err(PreviewError::InvalidArtifact);
+            }
+            objects.push(SceneObject {
+                id: uid.clone(),
+                parent_id: None,
+                kind: SceneKind::Text,
+                bounds: Rect::new(
+                    0.0,
+                    0.0,
+                    meas.bounds_mm.width_mm().max(1.0),
+                    meas.bounds_mm.height_mm().max(1.0),
+                ),
+            });
+        }
+        let elements = &plan.piece.elements;
+        plan.review_text_by_object(&objects, |uid, font, text, height_mm, tracking_mm| {
+            let meas = by_uid.get(uid)?;
+            let Some(ElementRule::Variable(rule)) = elements.rule(uid) else {
+                return None;
+            };
+            if meas.missing_font
+                || meas.content != text
+                || rule.font_family != font
+                || (height_mm - rule.height_mm).abs() > 1e-6
+                || (tracking_mm - rule.tracking_mm).abs() > 1e-6
+            {
+                return None;
+            }
+            let width = meas.bounds_mm.width_mm();
+            if meas.paragraph_overflow {
+                let over = rule.max_width_mm.next_up();
+                over.is_finite().then(|| width.max(over))
+            } else {
+                Some(width)
+            }
+        })
+        .map_err(PreviewError::Element)
+    }
+
+    /// Converts this rendered preview and its explicit text decisions into editor-agnostic approval
+    /// evidence for [`grade_core::approval::ApprovalBook::approve_piece`] (VAL-01, VAL-03).
+    ///
+    /// # Errors
+    ///
+    /// Fails if rendered-state metadata is missing or if any [`TextReview`] is still blocked,
+    /// pending, or awaiting correction.
+    pub fn to_approval_evidence(
+        &self,
+        text_reviews: &[TextReview<'_>],
+    ) -> Result<PreviewEvidence, ApprovalError> {
+        let rendered_state = self
+            .rendered_state
+            .clone()
+            .ok_or(ApprovalError::InvalidEvidence)?;
+        let text_decisions: Result<Vec<_>, _> = text_reviews
+            .iter()
+            .map(TextDecisionEvidence::from_review)
+            .collect();
+        Ok(PreviewEvidence {
+            project_id: self.project_id.clone(),
+            record_id: self.record.id.clone(),
+            piece_id: self.piece_id,
+            rendered_state,
+            adaptation: self.adaptation.map(|mode| match mode {
+                Adaptation::Full { origin } => AdaptationMode::Full { origin },
+                Adaptation::ClipToMold => AdaptationMode::ClipToMold,
+            }),
+            master_sha256: self.master_sha256.clone(),
+            composition_sha256: self.composition_sha256.clone(),
+            preview_sha256: self.png_sha256.clone(),
+            dpi: self.calibration.dpi_requested,
+            text_decisions: text_decisions?,
+        })
+    }
 }
 
 fn check_page(document: &DocumentInspection, target: Size) -> Result<(), PreviewError> {
@@ -185,8 +345,17 @@ pub fn render_piece_with_options(
     let plan = project
         .prepare_piece(catalog, row, id)
         .map_err(PreviewError::Preparation)?;
+    let rendered_state = RenderedPieceState::capture(project, catalog, row, id)
+        .map_err(PreviewError::Preparation)?;
     if plan.coverage.is_some() != adaptation.is_some()
         || (adaptation.is_some() && plan.graded.is_some())
+        || (adaptation.is_none()
+            && plan
+                .piece
+                .areas
+                .areas()
+                .values()
+                .any(|a| !a.vector_objects.is_empty()))
     {
         return Err(PreviewError::UnsupportedTemplate);
     }
@@ -234,6 +403,7 @@ pub fn render_piece_with_options(
         None => (Vec::new(), None),
     };
     let mut expected = Vec::new();
+    let mut text_object_uids = Vec::new();
     for (uid, rule) in plan.piece.elements.rules() {
         let variable = match rule {
             ElementRule::BaseArt => continue,
@@ -256,6 +426,7 @@ pub fn render_piece_with_options(
             }
         };
         expected.push((local_id, variable));
+        text_object_uids.push(uid.to_owned());
         operations.push(PlanOperation::SetText {
             target: ObjectTarget::PersistentUid {
                 persistent_uid: uid.into(),
@@ -319,6 +490,8 @@ pub fn render_piece_with_options(
         png_sha256: result.output_sha256,
         calibration: result.calibration,
         measurements,
+        text_object_uids,
+        rendered_state: Some(rendered_state),
         warnings,
         png,
     })
