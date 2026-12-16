@@ -81,9 +81,16 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Limites — Núcleo em memória. Persistência entre sessões (D01), política definitiva de reconciliação e campos extras (D06), interface e aprovação de produção permanecem em aberto.
 - Reversão — Retomar a branch de lista e importação. O recorte não migra arquivos existentes.
 
+## ENG-004 — Tolerâncias geométricas de D03
+
+- Em revisão local na branch `test/eng-004-d03-tolerancias` sobre `5a9e51b`. COB-01–04, ARE-02, ELE-01–02, VAL-01, aceites C–E, D03 (revisão funcional 1.4), ADR-0002 v2.
+- Homologação pelo responsável em 15/12/2026: dimensões vetoriais (molde, arte-base e elementos protegidos) ±0,01 mm; posicionamento, alinhamento e referência de sangria ±0,05 mm por eixo; nenhuma insuficiência real de cobertura permitida (mesmo com posição dentro do limite); prévia rasterizada até 1 pixel por borda sem relaxar o vetor.
+- Implementação verificada — constantes e validações puras de geometria vetorial e de borda rasterizada (estruturalmente separadas) em `grade-core`, validação automática pós-`apply_plan` e de calibração/bordas rasterizadas em `grade-connector-tracedraw`, e preservação do UID do molde recortado em `ClipToMold`, sem alterar o contrato IPC nem dependências.
+- Fora do escopo — rotação (adiada pelo responsável), homologação de impressão física, equivalência entre outros editores e autorização comercial (bloco próprio de licenciamento). Reversão pela retirada do commit/PR desta branch sem migração. Pendentes revisão humana do diff e CI remota. [Evidências](VERIFICACAO.md#eng-004--tolerâncias-geométricas-de-d03).
+
 ## ENG-004 — Prévia de cobertura e recorte
 
-- Ensaio local em `feat/eng-004-coverage-preview` sobre `1732296`. D03 aprovada no escopo demonstrado, com rotação e tolerâncias pendentes. VAL-01, COB-01–04, ELE-01–02 e aceites C, D e E. Uma página nativa com fundo e molde identificados. Reutilizar cálculos físicos do núcleo e operações verificadas do conector.
+- Integrada pelo PR #20 em `ef8ec01`, com revisão humana e CI aprovadas. D03 aprovada no escopo demonstrado, com rotação e tolerâncias pendentes. VAL-01, COB-01–04, ELE-01–02 e aceites C, D e E. Uma página nativa com fundo e molde identificados. Reutilizar cálculos físicos do núcleo e operações verificadas do conector.
 - Aceite — Conferir 500 × 700 para 580 × 840 mm, sangrias distintas, alinhamento inferior, proteção individual e amostras internas e externas ao recorte. Recusar saída cortada inadvertidamente, ausência de molde e vínculo incompatível. Preservar mestre e estado editável.
 - Limites — Ensaio da ADR-0002 v2, sem exportação, aprovação ou novo protocolo. Reverter adaptador e testes sem migração.
 

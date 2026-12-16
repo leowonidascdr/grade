@@ -32,9 +32,11 @@ O [PR #17](https://github.com/leowonidascdr/grade/pull/17) integrou o cálculo d
 
 Integrada pelo [PR #18](https://github.com/leowonidascdr/grade/pull/18) em `ebc7ec4`, com [CI de main aprovada](https://github.com/leowonidascdr/grade/actions/runs/49628750600). O plano de peça permite conferir separadamente os resultados de personalização com objetos e métricas fornecidos pelo chamador. A decisão vale apenas para aquela medição. O resumo geral da lista não dispõe dessas entradas e continua sem verificar textos. A revisão funcional 1.2 registra a aprovação de D05 em 15/12/2026. A prévia renderizada vinculada à decisão, a verificação de fidelidade gráfica e a autorização de produção permanecem pendentes. [Evidências](VERIFICACAO.md#eng-004--revisão-local-de-texto).
 
-## ENG-004 — Prévia de cobertura e recorte
+## ENG-004 — Prévia de cobertura, recorte e tolerâncias de D03
 
-Ensaio local em `feat/eng-004-coverage-preview`. O responsável aprovou a origem, o alinhamento pela sangria inferior e a conversão para pixels demonstrados com 40 contornos reais (D03, revisão funcional 1.3). Rotação e tolerâncias seguem abertas. [Evidências](VERIFICACAO.md#eng-004--prévia-de-cobertura-e-recorte).
+Prévia de cobertura e recorte integrada em `ef8ec01` pelo [PR #20](https://github.com/leowonidascdr/grade/pull/20). O método de trabalho dos agentes em `AGENTS.md` (ENG-001) foi integrado em `5a9e51b` pelo [PR #21](https://github.com/leowonidascdr/grade/pull/21) com CI verde em Ubuntu e Windows ([run 49662089561](https://github.com/leowonidascdr/grade/actions/runs/49662089561)).
+
+Em 15/12/2026, o responsável homologou as tolerâncias geométricas finais de D03 para alvos sem rotação (revisão funcional 1.4): ±0,01 mm em dimensões vetoriais, ±0,05 mm por eixo em posição, alinhamento e sangria, nenhuma insuficiência real de cobertura e até 1 pixel por borda na prévia rasterizada sem flexibilizar o vetor. As validações em `grade-core` e `grade-connector-tracedraw` estão implementadas e verificadas localmente na branch `test/eng-004-d03-tolerancias` sobre `5a9e51b` (168 testes no workspace + 160 composições reais nos 40 moldes), aguardando revisão humana do diff e CI remota. Rotação permanece adiada; autorização comercial segue no bloco de licenciamento. [Evidências](VERIFICACAO.md#eng-004--tolerâncias-geométricas-de-d03).
 
 ## ENG-004 — Prévia de personalização no TraceDraw
 

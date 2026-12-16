@@ -66,6 +66,7 @@ pub fn apply_plan(
     let mut existing_uids = collect_all_uids(engine.document());
     let mut uid_state = fresh_uid_state();
     let mut text_measurements: Vec<TextMeasurement> = Vec::new();
+    let mut clipped_mold_uids: Vec<(ShapeId, Uid)> = Vec::new();
 
     for op in &params.operations {
         match op {
@@ -165,6 +166,7 @@ pub fn apply_plan(
                     .ok_or_else(|| {
                         WorkerError::new(RPC_ERR_TARGET_NOT_FOUND, "mold shape not found")
                     })?;
+                let mold_uid = mold_shape.uid;
                 if mold_shape.kind.is_open_curve() {
                     return Err(WorkerError::new(
                         RPC_ERR_CLIP_FAILED,
@@ -210,6 +212,9 @@ pub fn apply_plan(
                     .map_err(|e| {
                         WorkerError::new(RPC_ERR_CLIP_FAILED, format!("clip_to_mold failed: {e}"))
                     })?;
+                if let Some(uid) = mold_uid {
+                    clipped_mold_uids.push((resolved_mold.shape_id, uid));
+                }
             }
             PlanOperation::SetText {
                 target,
@@ -224,6 +229,9 @@ pub fn apply_plan(
     }
 
     let mut final_doc = engine.document().clone();
+    for (mold_shape_id, uid) in clipped_mold_uids {
+        transfer_clipped_mold_uid(&mut final_doc, mold_shape_id, uid);
+    }
     let mut warnings = loaded.warnings;
     prepare_loaded_document(&mut final_doc, &mut warnings);
 
@@ -1000,5 +1008,38 @@ fn rekey_shape_tree(
             }
         }
         _ => {}
+    }
+}
+
+/// Transfers the original mold UID onto the `ClipFrame` wrapper created by `PlaceInside`,
+/// preserving D02 mold traceability without duplicating UIDs or altering pre-existing clip groups.
+fn transfer_clipped_mold_uid(doc: &mut Document, mold_shape_id: ShapeId, uid: Uid) {
+    fn walk(shape: &mut Shape, mold_shape_id: ShapeId, uid: Uid) -> bool {
+        match &mut shape.kind {
+            ShapeKind::ClipFrame { frame, contents } => {
+                if frame.uid == Some(uid) || frame.id == mold_shape_id || shape.id == mold_shape_id
+                {
+                    shape.uid = Some(uid);
+                    frame.uid = None;
+                    return true;
+                }
+                contents
+                    .iter_mut()
+                    .any(|child| walk(child, mold_shape_id, uid))
+            }
+            ShapeKind::Group { children } => children
+                .iter_mut()
+                .any(|child| walk(child, mold_shape_id, uid)),
+            _ => false,
+        }
+    }
+    for page in &mut doc.pages {
+        for layer in &mut page.layers {
+            for shape in &mut layer.shapes {
+                if walk(shape, mold_shape_id, uid) {
+                    return;
+                }
+            }
+        }
     }
 }

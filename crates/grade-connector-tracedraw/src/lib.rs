@@ -3,7 +3,7 @@
 //! The returned pixels are for inspection only. They never authorize production.
 
 mod coverage;
-pub use coverage::Adaptation;
+pub use coverage::{Adaptation, verify_adaptation_bounds};
 
 use grade_connector_ipc::{
     CapabilityStatus, ConnectorError, ConnectorSession, DocumentInspection, METHOD_APPLY_PLAN,
@@ -14,7 +14,10 @@ use grade_core::{
     art::{ArtError, PieceId, SizeKey},
     catalog::Catalog,
     elements::{ElementRule, OverflowPolicy, VariableRule},
-    geometry::{Align, Size},
+    geometry::{
+        Align, D03_TOLERANCES, PreviewEdgeViolation, PreviewEdgesPx, Rect, Size, VectorViolation,
+        validate_preview_containment, validate_preview_edges,
+    },
     project::{Project, ProjectId},
     records::{ProductionRecord, RecordId},
 };
@@ -36,6 +39,8 @@ pub enum PreviewError {
     MissingFont(String),
     InvalidTarget(String),
     UnsupportedStyle(String),
+    GeometricTolerance(Vec<VectorViolation>),
+    PreviewEdgeTolerance(Vec<PreviewEdgeViolation>),
     InvalidArtifact,
     Read(std::io::Error),
 }
@@ -55,6 +60,7 @@ pub struct PiecePreview {
     pub size: SizeKey,
     pub coverage: Option<grade_core::geometry::Coverage>,
     pub adaptation: Option<Adaptation>,
+    pub expected_visible_mm: Option<Rect>,
     pub master_sha256: String,
     pub composition_sha256: String,
     pub png_sha256: String,
@@ -218,8 +224,13 @@ pub fn render_piece_with_options(
     {
         return Err(PreviewError::InvalidResolution);
     }
-    let (mut operations, clip) = match adaptation {
-        Some(mode) => coverage::adaptation_ops(page, &plan, mode)?,
+    let adaptation_plan = match adaptation {
+        Some(mode) => Some(coverage::adaptation_ops(page, &plan, mode)?),
+        None => None,
+    };
+    let expected_visible_mm = adaptation_plan.as_ref().map(|p| p.expected_visible_mm);
+    let (mut operations, clip) = match &adaptation_plan {
+        Some(p) => (p.ops.clone(), p.clip.clone()),
         None => (Vec::new(), None),
     };
     let mut expected = Vec::new();
@@ -265,6 +276,9 @@ pub fn render_piece_with_options(
             .apply_plan(workspace, &source, hash, operations, Some(&preview_copy))?
             .result;
         check_page(&applied.document, page_size)?;
+        if let Some(check) = &adaptation_plan {
+            coverage::verify_adaptation_document(&applied.document, check)?;
+        }
         if applied.text_measurements.len() != expected.len() {
             return Err(PreviewError::InvalidArtifact);
         }
@@ -299,6 +313,7 @@ pub fn render_piece_with_options(
         size: plan.key,
         coverage: plan.coverage,
         adaptation,
+        expected_visible_mm,
         master_sha256: hash.into(),
         composition_sha256: revision,
         png_sha256: result.output_sha256,
@@ -318,17 +333,165 @@ fn verified_pixels(
 ) -> Result<Vec<u8>, PreviewError> {
     let png = std::fs::read(workspace.validate_worker_path(Path::new(&result.output_path))?)
         .map_err(PreviewError::Read)?;
+    let ideal_w_px = (target.width * dpi / 25.4).max(1.0);
+    let ideal_h_px = (target.height * dpi / 25.4).max(1.0);
+    let expected_sx = f64::from(result.calibration.width_px) / target.width;
+    let expected_sy = f64::from(result.calibration.height_px) / target.height;
     if result.revision_sha256 != revision
         || result.output_bytes != png.len()
         || sha256_hex(&png) != result.output_sha256
         || !png.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
+        || result.calibration.width_px == 0
+        || result.calibration.height_px == 0
+        || (f64::from(result.calibration.width_px) - ideal_w_px).abs() > 1.0 + 1e-9
+        || (f64::from(result.calibration.height_px) - ideal_h_px).abs() > 1.0 + 1e-9
         || png.get(16..20) != Some(&result.calibration.width_px.to_be_bytes()[..])
         || png.get(20..24) != Some(&result.calibration.height_px.to_be_bytes()[..])
         || result.calibration.dpi_requested != dpi
         || result.calibration.page_width_mm != target.width
         || result.calibration.page_height_mm != target.height
+        || !result.calibration.px_per_mm_x.is_finite()
+        || !result.calibration.px_per_mm_y.is_finite()
+        || (result.calibration.px_per_mm_x - expected_sx).abs() > 1e-9
+        || (result.calibration.px_per_mm_y - expected_sy).abs() > 1e-9
     {
         return Err(PreviewError::InvalidArtifact);
     }
     Ok(png)
+}
+
+/// Projects a physical page rectangle (mm, Y-up) into top-down preview pixel bounds (ARE-02, D03).
+///
+/// # Errors
+///
+/// Returns [`PreviewError::InvalidArtifact`] if the rectangle or calibration metadata is invalid.
+pub fn project_rect_to_preview_px(
+    calibration: &PreviewCalibration,
+    rect_mm: Rect,
+) -> Result<PreviewEdgesPx, PreviewError> {
+    if !rect_mm.is_valid()
+        || !calibration.page_height_mm.is_finite()
+        || calibration.page_height_mm <= 0.0
+        || !calibration.px_per_mm_x.is_finite()
+        || calibration.px_per_mm_x <= 0.0
+        || !calibration.px_per_mm_y.is_finite()
+        || calibration.px_per_mm_y <= 0.0
+    {
+        return Err(PreviewError::InvalidArtifact);
+    }
+    let edges = PreviewEdgesPx {
+        left: rect_mm.origin.x * calibration.px_per_mm_x,
+        top: (calibration.page_height_mm - rect_mm.max_y()) * calibration.px_per_mm_y,
+        right: rect_mm.max_x() * calibration.px_per_mm_x,
+        bottom: (calibration.page_height_mm - rect_mm.origin.y) * calibration.px_per_mm_y,
+    };
+    if !edges.is_valid() {
+        return Err(PreviewError::InvalidArtifact);
+    }
+    Ok(edges)
+}
+
+/// Measures the outer pixel bounding box (`[min_x, min_y, max_x + 1, max_y + 1]`) of pixels that
+/// differ from a solid opaque background color.
+///
+/// # Errors
+///
+/// Returns [`PreviewError::InvalidArtifact`] if dimensions or buffer length are invalid.
+pub fn measure_rgba_edges_px(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    background_rgb: [u8; 3],
+) -> Result<Option<PreviewEdgesPx>, PreviewError> {
+    measure_rgba_matching_px(width, height, rgba, |px| {
+        px[3] > 0 && [px[0], px[1], px[2]] != background_rgb
+    })
+}
+
+/// Measures the outer pixel bounding box (`[min_x, min_y, max_x + 1, max_y + 1]`) of pixels whose
+/// alpha meets or exceeds `min_alpha`, avoiding white-on-white luminance blind spots.
+///
+/// # Errors
+///
+/// Returns [`PreviewError::InvalidArtifact`] if `min_alpha` is zero or buffer dimensions are invalid.
+pub fn measure_rgba_alpha_edges_px(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    min_alpha: u8,
+) -> Result<Option<PreviewEdgesPx>, PreviewError> {
+    if min_alpha == 0 {
+        return Err(PreviewError::InvalidArtifact);
+    }
+    measure_rgba_matching_px(width, height, rgba, |px| px[3] >= min_alpha)
+}
+
+fn measure_rgba_matching_px(
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+    predicate: impl Fn(&[u8; 4]) -> bool,
+) -> Result<Option<PreviewEdgesPx>, PreviewError> {
+    let expected_len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or(PreviewError::InvalidArtifact)?;
+    if width == 0 || height == 0 || rgba.len() != expected_len {
+        return Err(PreviewError::InvalidArtifact);
+    }
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut found = false;
+    let (pixels, _) = rgba.as_chunks::<4>();
+    for y in 0..height {
+        let row_start = (y as usize) * (width as usize);
+        for x in 0..width {
+            if predicate(&pixels[row_start + (x as usize)]) {
+                found = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    Ok(found.then_some(PreviewEdgesPx {
+        left: f64::from(min_x),
+        top: f64::from(min_y),
+        right: f64::from(max_x) + 1.0,
+        bottom: f64::from(max_y) + 1.0,
+    }))
+}
+
+/// Validates all four visible preview edges against the calibrated physical box (`<= 1 px` per edge).
+///
+/// # Errors
+///
+/// Returns [`PreviewError::PreviewEdgeTolerance`] if any edge deviates by more than 1 pixel.
+pub fn verify_preview_raster_edges(
+    preview: &PiecePreview,
+    expected_mm: Rect,
+    observed_px: PreviewEdgesPx,
+) -> Result<(), PreviewError> {
+    let expected_px = project_rect_to_preview_px(&preview.calibration, expected_mm)?;
+    validate_preview_edges(expected_px, observed_px, D03_TOLERANCES)
+        .map_err(PreviewError::PreviewEdgeTolerance)
+}
+
+/// Validates that visible preview pixels do not leak outside the calibrated physical box by more
+/// than 1 pixel per edge (safe for white/light artwork rendered over white page background).
+///
+/// # Errors
+///
+/// Returns [`PreviewError::PreviewEdgeTolerance`] if any outward leak exceeds 1 pixel.
+pub fn verify_preview_raster_containment(
+    preview: &PiecePreview,
+    expected_mm: Rect,
+    observed_px: PreviewEdgesPx,
+) -> Result<(), PreviewError> {
+    let expected_px = project_rect_to_preview_px(&preview.calibration, expected_mm)?;
+    validate_preview_containment(expected_px, observed_px, D03_TOLERANCES)
+        .map_err(PreviewError::PreviewEdgeTolerance)
 }
