@@ -52,6 +52,18 @@ impl Rect {
             && (self.origin.x + self.size.width).is_finite()
             && (self.origin.y + self.size.height).is_finite()
     }
+    pub fn max_x(self) -> f64 {
+        self.origin.x + self.size.width
+    }
+    pub fn max_y(self) -> f64 {
+        self.origin.y + self.size.height
+    }
+    pub fn center(self) -> Point {
+        Point {
+            x: self.origin.x + self.size.width * 0.5,
+            y: self.origin.y + self.size.height * 0.5,
+        }
+    }
 }
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct Insets {
@@ -104,6 +116,7 @@ pub struct Coverage {
     scale: f64,
     art: Rect,
     target: Size,
+    bleed: Insets,
     excess: Insets,
 }
 
@@ -152,6 +165,7 @@ impl Placement {
             scale,
             art,
             target: self.target,
+            bleed: b,
             excess,
         })
     }
@@ -163,6 +177,20 @@ impl Coverage {
     }
     pub fn art(self) -> Rect {
         self.art
+    }
+    pub fn target(self) -> Size {
+        self.target
+    }
+    pub fn bleed(self) -> Insets {
+        self.bleed
+    }
+    pub fn required_area(self) -> Rect {
+        Rect::new(
+            -self.bleed.left,
+            -self.bleed.bottom,
+            self.target.width + self.bleed.left + self.bleed.right,
+            self.target.height + self.bleed.top + self.bleed.bottom,
+        )
     }
     pub fn excess(self) -> Insets {
         self.excess
@@ -295,5 +323,518 @@ impl ClipMask {
             .filter(|w| self.contains(at((w[0] + w[1]) / 2.)))
             .map(|w| (at(w[0]), at(w[1])))
             .collect())
+    }
+}
+
+/// Approved D03 geometric tolerances for non-rotated targets (2026-12-15).
+/// Raster preview tolerance is structurally separate and must never relax vector checks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeometricTolerances {
+    /// Maximum absolute width/height error for molds, base artwork, and protected elements (mm).
+    pub dimension_mm: f64,
+    /// Maximum absolute error per axis for positioning, alignment, and bleed reference (mm).
+    pub position_mm: f64,
+    /// Maximum absolute edge deviation in rasterized previews (px per edge).
+    pub preview_edge_px: f64,
+}
+
+impl GeometricTolerances {
+    pub fn is_valid(self) -> bool {
+        [self.dimension_mm, self.position_mm, self.preview_edge_px]
+            .iter()
+            .all(|v| v.is_finite() && *v >= 0.0)
+    }
+}
+
+/// Official D03 tolerances approved on 2026-12-15.
+pub const D03_TOLERANCES: GeometricTolerances = GeometricTolerances {
+    dimension_mm: 0.01,
+    position_mm: 0.05,
+    preview_edge_px: 1.0,
+};
+
+/// Numerical floor strictly for IEEE 754 floating-point roundoff in affine coverage checks (1 nm).
+/// This is NOT a geometric tolerance; real coverage deficits always fail.
+pub const COVERAGE_NUMERIC_EPS_MM: f64 = 1e-9;
+
+const BOUND_NUMERIC_EPS: f64 = 1e-12;
+
+fn numeric_eps(scale: f64, floor: f64) -> f64 {
+    let mag = scale.abs().max(1.0);
+    (64.0 * (mag.next_up() - mag)).max(floor)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CoordAxis {
+    X,
+    Y,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Edge {
+    Left,
+    Right,
+    Bottom,
+    Top,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum VectorTarget {
+    Mold,
+    BaseArt,
+    Element(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum VectorViolation {
+    InvalidGeometry {
+        target: VectorTarget,
+    },
+    MissingObject {
+        target: VectorTarget,
+    },
+    DuplicateObject {
+        target: VectorTarget,
+    },
+    DimensionExceeded {
+        target: VectorTarget,
+        axis: CoordAxis,
+        expected_mm: f64,
+        observed_mm: f64,
+        error_mm: f64,
+        limit_mm: f64,
+    },
+    PositionExceeded {
+        target: VectorTarget,
+        axis: CoordAxis,
+        expected_mm: f64,
+        observed_mm: f64,
+        error_mm: f64,
+        limit_mm: f64,
+    },
+    AlignmentExceeded {
+        axis: CoordAxis,
+        expected_mm: f64,
+        observed_mm: f64,
+        error_mm: f64,
+        limit_mm: f64,
+    },
+    BleedReferenceExceeded {
+        axis: CoordAxis,
+        expected_mm: f64,
+        observed_mm: f64,
+        error_mm: f64,
+        limit_mm: f64,
+    },
+    CoverageDeficit {
+        edge: Edge,
+        deficit_mm: f64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExpectedElement {
+    pub id: String,
+    pub expected_bounds: Rect,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObservedElement {
+    pub id: String,
+    pub observed_bounds: Rect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ExpectedComposition {
+    /// Lower-left origin of the nominal target in page coordinates (mm, Y-up).
+    pub target_origin: Point,
+    pub coverage: Coverage,
+    pub horizontal: Align,
+    pub vertical: Align,
+    /// Expected mold box in page coordinates when a vector mold is bound.
+    pub mold: Option<Rect>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObservedComposition {
+    pub mold: Option<Rect>,
+    pub base_art: Rect,
+    pub elements: Vec<ObservedElement>,
+}
+
+/// Validates post-mutation vector geometry against D03 tolerances (COB-01–04, ELE-01–02, D03).
+/// Raster preview tolerances are intentionally ignored here.
+///
+/// # Errors
+///
+/// Returns every geometric violation detected across mold, base artwork, coverage, and elements.
+pub fn validate_vector_composition(
+    expected: &ExpectedComposition,
+    expected_elements: &[ExpectedElement],
+    observed: &ObservedComposition,
+    tolerances: GeometricTolerances,
+) -> Result<(), Vec<VectorViolation>> {
+    let mut violations = Vec::new();
+    if !tolerances.is_valid()
+        || !expected.target_origin.is_valid()
+        || !expected.coverage.art().is_valid()
+        || !expected.coverage.bleed().is_valid()
+        || !expected.coverage.required_area().is_valid()
+    {
+        return Err(vec![VectorViolation::InvalidGeometry {
+            target: VectorTarget::BaseArt,
+        }]);
+    }
+    let exp_art = shift_rect(expected.coverage.art(), expected.target_origin);
+    let req_area = shift_rect(expected.coverage.required_area(), expected.target_origin);
+    if !exp_art.is_valid() || !req_area.is_valid() {
+        return Err(vec![VectorViolation::InvalidGeometry {
+            target: VectorTarget::BaseArt,
+        }]);
+    }
+
+    if let Some(exp_mold) = expected.mold {
+        match observed.mold {
+            Some(obs_mold) => {
+                check_rect_tolerances(
+                    &VectorTarget::Mold,
+                    exp_mold,
+                    obs_mold,
+                    tolerances,
+                    &mut violations,
+                );
+            }
+            None => violations.push(VectorViolation::MissingObject {
+                target: VectorTarget::Mold,
+            }),
+        }
+    }
+
+    check_rect_tolerances(
+        &VectorTarget::BaseArt,
+        exp_art,
+        observed.base_art,
+        tolerances,
+        &mut violations,
+    );
+
+    if observed.base_art.is_valid() {
+        let bleed = expected.coverage.bleed();
+        check_aligned_reference(
+            CoordAxis::X,
+            aligned_x(exp_art, expected.horizontal),
+            aligned_x(observed.base_art, expected.horizontal),
+            bleed.left > 0.0 || bleed.right > 0.0,
+            tolerances.position_mm,
+            &mut violations,
+        );
+        check_aligned_reference(
+            CoordAxis::Y,
+            aligned_y(exp_art, expected.vertical),
+            aligned_y(observed.base_art, expected.vertical),
+            bleed.bottom > 0.0 || bleed.top > 0.0,
+            tolerances.position_mm,
+            &mut violations,
+        );
+
+        let cov_scale = [
+            req_area.origin.x,
+            req_area.origin.y,
+            req_area.max_x(),
+            req_area.max_y(),
+            observed.base_art.origin.x,
+            observed.base_art.origin.y,
+            observed.base_art.max_x(),
+            observed.base_art.max_y(),
+        ]
+        .into_iter()
+        .map(f64::abs)
+        .fold(1.0_f64, f64::max);
+        let cov_eps = numeric_eps(cov_scale, COVERAGE_NUMERIC_EPS_MM);
+
+        for (edge, deficit) in [
+            (Edge::Left, observed.base_art.origin.x - req_area.origin.x),
+            (Edge::Right, req_area.max_x() - observed.base_art.max_x()),
+            (Edge::Bottom, observed.base_art.origin.y - req_area.origin.y),
+            (Edge::Top, req_area.max_y() - observed.base_art.max_y()),
+        ] {
+            if !deficit.is_finite() || deficit > cov_eps {
+                violations.push(VectorViolation::CoverageDeficit {
+                    edge,
+                    deficit_mm: deficit,
+                });
+            }
+        }
+    }
+
+    for exp_el in expected_elements {
+        let target = VectorTarget::Element(exp_el.id.clone());
+        let mut matches = observed.elements.iter().filter(|obs| obs.id == exp_el.id);
+        match (matches.next(), matches.next()) {
+            (None, _) => violations.push(VectorViolation::MissingObject { target }),
+            (Some(_), Some(_)) => violations.push(VectorViolation::DuplicateObject { target }),
+            (Some(obs_el), None) => check_rect_tolerances(
+                &target,
+                exp_el.expected_bounds,
+                obs_el.observed_bounds,
+                tolerances,
+                &mut violations,
+            ),
+        }
+    }
+
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
+    }
+}
+
+fn shift_rect(rect: Rect, origin: Point) -> Rect {
+    Rect::new(
+        origin.x + rect.origin.x,
+        origin.y + rect.origin.y,
+        rect.size.width,
+        rect.size.height,
+    )
+}
+
+fn aligned_x(rect: Rect, align: Align) -> f64 {
+    match align {
+        Align::Start => rect.origin.x,
+        Align::Center => rect.center().x,
+        Align::End => rect.max_x(),
+    }
+}
+
+fn aligned_y(rect: Rect, align: Align) -> f64 {
+    match align {
+        Align::Start => rect.origin.y,
+        Align::Center => rect.center().y,
+        Align::End => rect.max_y(),
+    }
+}
+
+fn check_rect_tolerances(
+    target: &VectorTarget,
+    exp: Rect,
+    obs: Rect,
+    tolerances: GeometricTolerances,
+    out: &mut Vec<VectorViolation>,
+) {
+    if !exp.is_valid() || !obs.is_valid() {
+        out.push(VectorViolation::InvalidGeometry {
+            target: target.clone(),
+        });
+        return;
+    }
+    for (axis, exp_dim, obs_dim) in [
+        (CoordAxis::X, exp.size.width, obs.size.width),
+        (CoordAxis::Y, exp.size.height, obs.size.height),
+    ] {
+        let err = (obs_dim - exp_dim).abs();
+        let eps = numeric_eps(exp_dim.max(obs_dim), BOUND_NUMERIC_EPS);
+        if !err.is_finite() || err > tolerances.dimension_mm + eps {
+            out.push(VectorViolation::DimensionExceeded {
+                target: target.clone(),
+                axis,
+                expected_mm: exp_dim,
+                observed_mm: obs_dim,
+                error_mm: err,
+                limit_mm: tolerances.dimension_mm,
+            });
+        }
+    }
+    let exp_c = exp.center();
+    let obs_c = obs.center();
+    for (axis, exp_pos, obs_pos, span) in [
+        (
+            CoordAxis::X,
+            exp_c.x,
+            obs_c.x,
+            exp.max_x().abs().max(obs.max_x().abs()),
+        ),
+        (
+            CoordAxis::Y,
+            exp_c.y,
+            obs_c.y,
+            exp.max_y().abs().max(obs.max_y().abs()),
+        ),
+    ] {
+        let err = (obs_pos - exp_pos).abs();
+        let eps = numeric_eps(
+            exp_pos.abs().max(obs_pos.abs()).max(span),
+            BOUND_NUMERIC_EPS,
+        );
+        if !err.is_finite() || err > tolerances.position_mm + eps {
+            out.push(VectorViolation::PositionExceeded {
+                target: target.clone(),
+                axis,
+                expected_mm: exp_pos,
+                observed_mm: obs_pos,
+                error_mm: err,
+                limit_mm: tolerances.position_mm,
+            });
+        }
+    }
+}
+
+fn check_aligned_reference(
+    axis: CoordAxis,
+    expected_mm: f64,
+    observed_mm: f64,
+    has_bleed: bool,
+    limit_mm: f64,
+    out: &mut Vec<VectorViolation>,
+) {
+    let error_mm = (observed_mm - expected_mm).abs();
+    let eps = numeric_eps(expected_mm.abs().max(observed_mm.abs()), BOUND_NUMERIC_EPS);
+    if !error_mm.is_finite() || error_mm > limit_mm + eps {
+        if has_bleed {
+            out.push(VectorViolation::BleedReferenceExceeded {
+                axis,
+                expected_mm,
+                observed_mm,
+                error_mm,
+                limit_mm,
+            });
+        } else {
+            out.push(VectorViolation::AlignmentExceeded {
+                axis,
+                expected_mm,
+                observed_mm,
+                error_mm,
+                limit_mm,
+            });
+        }
+    }
+}
+
+/// Axis-aligned visible bounding box in top-down raster preview pixels (ARE-02, D03).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PreviewEdgesPx {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+}
+
+impl PreviewEdgesPx {
+    pub fn is_valid(self) -> bool {
+        [self.left, self.top, self.right, self.bottom]
+            .iter()
+            .all(|v| v.is_finite())
+            && self.left <= self.right
+            && self.top <= self.bottom
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PreviewEdgeViolation {
+    InvalidBounds,
+    EdgeExceeded {
+        edge: Edge,
+        expected_px: f64,
+        observed_px: f64,
+        error_px: f64,
+        limit_px: f64,
+    },
+}
+
+/// Validates all four visible edges of a rasterized preview against its calibrated projection.
+///
+/// # Errors
+///
+/// Returns [`PreviewEdgeViolation`] for invalid bounds or any edge exceeding `preview_edge_px`.
+pub fn validate_preview_edges(
+    expected: PreviewEdgesPx,
+    observed: PreviewEdgesPx,
+    tolerances: GeometricTolerances,
+) -> Result<(), Vec<PreviewEdgeViolation>> {
+    if !tolerances.is_valid() || !expected.is_valid() || !observed.is_valid() {
+        return Err(vec![PreviewEdgeViolation::InvalidBounds]);
+    }
+    let mut violations = Vec::new();
+    for (edge, exp, obs) in [
+        (Edge::Left, expected.left, observed.left),
+        (Edge::Top, expected.top, observed.top),
+        (Edge::Right, expected.right, observed.right),
+        (Edge::Bottom, expected.bottom, observed.bottom),
+    ] {
+        let error_px = (obs - exp).abs();
+        let eps = numeric_eps(exp.abs().max(obs.abs()), BOUND_NUMERIC_EPS);
+        if !error_px.is_finite() || error_px > tolerances.preview_edge_px + eps {
+            violations.push(PreviewEdgeViolation::EdgeExceeded {
+                edge,
+                expected_px: exp,
+                observed_px: obs,
+                error_px,
+                limit_px: tolerances.preview_edge_px,
+            });
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
+    }
+}
+
+/// Validates that visible preview pixels do not leak outside the calibrated projection by more
+/// than `preview_edge_px` per edge (safe for light/white artwork on a white preview background).
+///
+/// # Errors
+///
+/// Returns [`PreviewEdgeViolation`] for invalid bounds or any outward leak exceeding `preview_edge_px`.
+pub fn validate_preview_containment(
+    expected: PreviewEdgesPx,
+    observed: PreviewEdgesPx,
+    tolerances: GeometricTolerances,
+) -> Result<(), Vec<PreviewEdgeViolation>> {
+    if !tolerances.is_valid() || !expected.is_valid() || !observed.is_valid() {
+        return Err(vec![PreviewEdgeViolation::InvalidBounds]);
+    }
+    let mut violations = Vec::new();
+    for (edge, exp, obs, overflow) in [
+        (
+            Edge::Left,
+            expected.left,
+            observed.left,
+            expected.left - observed.left,
+        ),
+        (
+            Edge::Top,
+            expected.top,
+            observed.top,
+            expected.top - observed.top,
+        ),
+        (
+            Edge::Right,
+            expected.right,
+            observed.right,
+            observed.right - expected.right,
+        ),
+        (
+            Edge::Bottom,
+            expected.bottom,
+            observed.bottom,
+            observed.bottom - expected.bottom,
+        ),
+    ] {
+        let eps = numeric_eps(exp.abs().max(obs.abs()), BOUND_NUMERIC_EPS);
+        if !overflow.is_finite() || overflow > tolerances.preview_edge_px + eps {
+            violations.push(PreviewEdgeViolation::EdgeExceeded {
+                edge,
+                expected_px: exp,
+                observed_px: obs,
+                error_px: overflow,
+                limit_px: tolerances.preview_edge_px,
+            });
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
     }
 }
