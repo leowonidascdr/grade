@@ -14,7 +14,7 @@ pub enum CountError {
 }
 
 /// Each variant identifies the source to correct before repeating the check.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Blocker {
     EmptyList,
     Record(RecordId, PendingRecordIssue),
@@ -39,13 +39,14 @@ impl Blocker {
                 | ArtError::ClipUnsupported
                 | ArtError::NoAdaptation => ProjectStage::CoverageAndCrop,
                 ArtError::Area(_) | ArtError::AreaNeedsReview => ProjectStage::SmartAreas,
+                ArtError::Element(_) => ProjectStage::Personalization,
                 _ => ProjectStage::PiecesAndSizes,
             },
         }
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalPreflight {
     pub project_id: ProjectId,
     pub records: usize,
@@ -217,20 +218,32 @@ impl TextReview<'_> {
     }
 }
 
-impl PiecePlan<'_> {
+impl<'a> PiecePlan<'a> {
     /// Each measurement starts a fresh review. Adaptation-only pieces have no variables.
     pub fn review_text<F: Fn(&str, &str, f64, f64) -> Option<f64>>(
         &self,
         objects: &[SceneObject],
         measure_width_mm: F,
-    ) -> Result<Option<Vec<TextReview<'_>>>, ElementError> {
+    ) -> Result<Option<Vec<TextReview<'a>>>, ElementError> {
+        self.review_text_by_object(objects, |_, font, text, h, t| {
+            measure_width_mm(font, text, h, t)
+        })
+    }
+
+    /// Reviews variable text objects using per-object measurements keyed by `object_id`.
+    pub fn review_text_by_object<F: Fn(&str, &str, &str, f64, f64) -> Option<f64>>(
+        &self,
+        objects: &[SceneObject],
+        measure_width_mm: F,
+    ) -> Result<Option<Vec<TextReview<'a>>>, ElementError> {
         let Some(record) = self.variables else {
             return Ok(None);
         };
-        let measured =
-            self.piece
-                .elements
-                .resolve_personalization(objects, record, measure_width_mm)?;
+        let measured = self.piece.elements.resolve_personalization_by_object(
+            objects,
+            record,
+            measure_width_mm,
+        )?;
         Ok(Some(
             measured
                 .into_iter()

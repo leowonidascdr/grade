@@ -72,10 +72,14 @@ impl MeasurementUnit {
         if !value.is_finite() || value <= 0.0 {
             return Err(SizingError::InvalidPhysicalValue);
         }
-        Ok(match self {
+        let mm = match self {
             Self::Centimeters => value * 10.0,
             Self::Millimeters => value,
-        })
+        };
+        if !mm.is_finite() || mm <= 0.0 {
+            return Err(SizingError::InvalidPhysicalValue);
+        }
+        Ok(mm)
     }
 
     /// Converts a canonical millimeter length into this display unit.

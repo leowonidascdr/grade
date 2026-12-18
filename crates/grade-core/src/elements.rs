@@ -273,10 +273,20 @@ impl ElementSet {
         objects: &[SceneObject],
         ctx: &TransformContext,
     ) -> Result<TransformPlan, ElementError> {
+        self.plan_transforms_with_external(objects, ctx, &HashSet::new())
+    }
+
+    pub(crate) fn plan_transforms_with_external(
+        &self,
+        objects: &[SceneObject],
+        ctx: &TransformContext,
+        external_owned: &HashSet<&str>,
+    ) -> Result<TransformPlan, ElementError> {
         validate_ctx(ctx)?;
         let by_id = index_objects(objects)?;
+        let is_non_base = |id: &str| !self.is_base_art(id) || external_owned.contains(id);
         let mut non_base_anc: HashSet<&str> = HashSet::new();
-        // A base group with a protected descendant must be split. Walk each
+        // A base group with a protected or area-owned descendant must be split. Walk each
         // chain without retaining every ancestor list for the entire scene.
         for o in objects {
             let mut cur = o.parent_id.as_deref();
@@ -286,7 +296,7 @@ impl ElementSet {
                     return Err(ElementError::HierarchyCycle);
                 }
                 let parent = by_id.get(pid).ok_or(ElementError::UnknownParent)?;
-                if !self.is_base_art(&o.id) {
+                if is_non_base(&o.id) {
                     non_base_anc.insert(pid);
                 }
                 cur = parent.parent_id.as_deref();
@@ -295,13 +305,16 @@ impl ElementSet {
         }
         let mut plan = TransformPlan::default();
         for id in self.rules.keys() {
-            if !by_id.contains_key(id.as_str()) && !self.is_base_art(id) {
+            if !by_id.contains_key(id.as_str())
+                && !self.is_base_art(id)
+                && !external_owned.contains(id.as_str())
+            {
                 plan.alerts.push(ElementAlert::MissingObject {
                     object_id: id.clone(),
                 });
             }
         }
-        let pass = |id: &str| self.is_base_art(id) && non_base_anc.contains(id);
+        let pass = |id: &str| !is_non_base(id) && non_base_anc.contains(id);
         let mut ancs = Vec::new();
         for o in objects {
             ancs.clear();
@@ -313,9 +326,9 @@ impl ElementSet {
             }
             ancs.reverse();
             if let Some(owner) = ancs.iter().find(|a| !pass(&a.id)) {
-                if self.rules.contains_key(&o.id)
-                    && !(self.is_base_art(&owner.id) && self.is_base_art(&o.id))
-                {
+                let owned_child =
+                    self.rules.contains_key(&o.id) || external_owned.contains(o.id.as_str());
+                if owned_child && !(!is_non_base(&owner.id) && !is_non_base(&o.id)) {
                     plan.alerts.push(ElementAlert::NestedRuleConflict {
                         ancestor_id: owner.id.clone(),
                         object_id: o.id.clone(),
@@ -324,6 +337,15 @@ impl ElementSet {
                 continue;
             }
             if pass(&o.id) {
+                continue;
+            }
+            if external_owned.contains(o.id.as_str()) {
+                for a in ancs.iter().filter(|a| self.rules.contains_key(&a.id)) {
+                    plan.alerts.push(ElementAlert::NestedRuleConflict {
+                        ancestor_id: a.id.clone(),
+                        object_id: o.id.clone(),
+                    });
+                }
                 continue;
             }
             if !self.is_base_art(&o.id) {
@@ -343,6 +365,19 @@ impl ElementSet {
 
     /// Resolves name/number personalization and long-name limits using caller physical font metrics (ELE-03–04, H).
     pub fn resolve_personalization<F: Fn(&str, &str, f64, f64) -> Option<f64>>(
+        &self,
+        objects: &[SceneObject],
+        record: &ProductionRecord,
+        measure_width_mm: F,
+    ) -> Result<Vec<ResolvedText>, ElementError> {
+        self.resolve_personalization_by_object(objects, record, |_, font, text, h, t| {
+            measure_width_mm(font, text, h, t)
+        })
+    }
+
+    /// Resolves personalization with per-object width measurements so distinct objects sharing font
+    /// and size never collide (ELE-03–04, H).
+    pub fn resolve_personalization_by_object<F: Fn(&str, &str, &str, f64, f64) -> Option<f64>>(
         &self,
         objects: &[SceneObject],
         record: &ProductionRecord,
@@ -374,7 +409,10 @@ impl ElementSet {
                 Some(ObjectKind::Text) => {
                     let txt = v.content(record);
                     if !txt.is_empty() {
-                        fit_text(&mut res, v, &txt, &measure_width_mm)?;
+                        let obj_measure = |font: &str, text: &str, h: f64, t: f64| {
+                            measure_width_mm(id.as_str(), font, text, h, t)
+                        };
+                        fit_text(&mut res, v, &txt, &obj_measure)?;
                         res.text = Some(txt);
                     }
                 }

@@ -38,6 +38,38 @@ fn bounds(object: &ObjectInspection) -> Rect {
     Rect::new(b.x0_mm, b.y0_mm, b.x1_mm - b.x0_mm, b.y1_mm - b.y0_mm)
 }
 
+/// Extracts top-level visible, unlocked objects with non-empty persistent UIDs from a single-page
+/// inspection so callers can reconcile bindings against live editor state (MOD-03, MOD-04, M).
+pub fn editor_objects_from_document(document: &DocumentInspection) -> Vec<EditorObject> {
+    let [page] = document.pages.as_slice() else {
+        return Vec::new();
+    };
+    let page_id = page.local_id.to_string();
+    let mut out = Vec::new();
+    for layer in page.layers.iter().filter(|l| l.visible && !l.locked) {
+        let layer_id = layer.local_id.to_string();
+        for object in layer.objects.iter().filter(|o| o.visible && !o.locked) {
+            let Some(uid) = object
+                .persistent_uid
+                .as_deref()
+                .filter(|u| !u.trim().is_empty())
+            else {
+                continue;
+            };
+            let size = bounds(object).size;
+            if size.is_valid() {
+                out.push(EditorObject {
+                    page_id: page_id.clone(),
+                    layer_id: layer_id.clone(),
+                    object_id: uid.to_owned(),
+                    dimensions: size,
+                });
+            }
+        }
+    }
+    out
+}
+
 fn check_binding<'a>(
     page: &'a PageInspection,
     binding: &EditorObject,
@@ -158,19 +190,27 @@ pub(crate) fn adaptation_ops(
         .piece
         .elements
         .is_base_art(&background.object.object_id)
+        || plan
+            .piece
+            .areas
+            .areas()
+            .values()
+            .any(|area| area.vector_objects.contains(&background.object.object_id))
     {
         return Err(PreviewError::UnsupportedTemplate);
     }
-    let ctx = plan
-        .transform_context()
-        .map_err(PreviewError::Preparation)?;
-    let transforms = plan
-        .piece
-        .elements
-        .plan_transforms(&objects, &ctx)
-        .map_err(PreviewError::Element)?;
-    if !transforms.alerts.is_empty() {
-        return Err(PreviewError::ElementAlerts(transforms.alerts));
+    let composition = plan.plan_composition(&objects).map_err(|err| match err {
+        ArtError::Element(e) => PreviewError::Element(e),
+        other => PreviewError::Preparation(other),
+    })?;
+    if !composition.alerts.is_empty() {
+        return Err(PreviewError::ElementAlerts(composition.alerts));
+    }
+    if let Some(clip_req) = composition.area_clips.into_iter().next() {
+        return Err(PreviewError::AreaClipUnsupported {
+            area_id: clip_req.area_id,
+            object_id: clip_req.object_id,
+        });
     }
     let mut ops = Vec::new();
     let mut contents = Vec::new();
@@ -190,7 +230,7 @@ pub(crate) fn adaptation_ops(
             .persistent_uid
             .as_deref()
             .ok_or(PreviewError::UnsupportedTemplate)?;
-        let t = transforms
+        let t = composition
             .transforms
             .iter()
             .find(|t| t.object_id == uid)
