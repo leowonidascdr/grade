@@ -642,6 +642,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "grade-batch-store"
+version = "0.1.0"
+dependencies = [
+ "grade-core",
+ "rusqlite",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "grade-connector-ipc"
 version = "0.1.0"
 dependencies = [

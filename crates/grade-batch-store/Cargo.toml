@@ -1,0 +1,10 @@
+[package]
+name = "grade-batch-store"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+grade-core = { path = "../grade-core" }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
+sha2 = "0.11"
