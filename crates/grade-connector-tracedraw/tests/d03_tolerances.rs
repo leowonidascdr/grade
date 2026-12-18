@@ -490,6 +490,7 @@ fn d03_white_piece_over_white_background_uses_alpha_and_containment_without_fals
         measurements: Vec::new(),
         text_object_uids: Vec::new(),
         rendered_state: None,
+        fidelity: grade_core::fidelity::evaluate_preview_fidelity(&Default::default()),
         warnings: Vec::new(),
         png: Vec::new(),
     };

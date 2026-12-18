@@ -16,6 +16,7 @@ use crate::{
         AdaptiveSizing, ElementRule, ElementSet, FixedSize, OverflowPolicy, PlacementRule,
         TextFitStatus, VariableRule,
     },
+    fidelity::{FidelityContext, FidelityFinding, FidelityReport, FidelityStatus},
     geometry::{Align, Coverage, Insets, Point, Rect, Size},
     grading::GradedPattern,
     preflight::{Blocker, LocalPreflight, TextReview, TextReviewState},
@@ -192,6 +193,7 @@ pub enum ApprovalError {
     StaleTextDecision {
         object_id: String,
     },
+    FidelityBlocked(Vec<FidelityFinding>),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -334,6 +336,7 @@ struct PieceStateSnapshot {
 struct ApprovedEntry {
     evidence: PreviewEvidence,
     snapshot: PieceStateSnapshot,
+    fidelity: Option<FidelityReport>,
 }
 
 /// In-memory registry of preview approvals with automatic structural invalidation (VAL-01, VAL-03).
@@ -359,6 +362,67 @@ impl ApprovalBook {
         project: &Project,
         catalog: &Catalog,
         evidence: PreviewEvidence,
+    ) -> Result<PieceApprovalKey, ApprovalError> {
+        self.approve_piece_inner(project, catalog, evidence, None)
+    }
+
+    /// Records a user-confirmed preview approval bound to both the rendered state and a verified
+    /// preview graphical-fidelity report (VAL-01, VAL-03, PLG-02, D05).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ApprovalError::InvalidEvidence`] if `fidelity` is not a preview report,
+    /// [`ApprovalError::FidelityBlocked`] if `fidelity` contains any blocking finding, or any
+    /// standard [`ApprovalError`] from state/text validation.
+    pub fn approve_piece_with_fidelity(
+        &mut self,
+        project: &Project,
+        catalog: &Catalog,
+        evidence: PreviewEvidence,
+        fidelity: FidelityReport,
+    ) -> Result<PieceApprovalKey, ApprovalError> {
+        if fidelity.context != FidelityContext::Preview {
+            return Err(ApprovalError::InvalidEvidence);
+        }
+        if fidelity.is_blocked() {
+            return Err(ApprovalError::FidelityBlocked(fidelity.blocking_findings()));
+        }
+        if fidelity.status != FidelityStatus::Preserved
+            || !fidelity.icc_preserved
+            || !fidelity.applied_conversions.is_empty()
+        {
+            return Err(ApprovalError::InvalidEvidence);
+        }
+        self.approve_piece_inner(project, catalog, evidence, Some(fidelity))
+    }
+
+    /// Returns the graphical fidelity report stored with a currently valid approved
+    /// `(project, record, piece)` — returning `None` if the approval has been invalidated (VAL-03).
+    pub fn approved_fidelity(
+        &self,
+        project: &Project,
+        catalog: &Catalog,
+        record_id: &RecordId,
+        piece_id: PieceId,
+    ) -> Option<&FidelityReport> {
+        let key = PieceApprovalKey {
+            project_id: project.id().clone(),
+            record_id: record_id.clone(),
+            piece_id,
+        };
+        let entry = self.entries.get(&key)?;
+        if !diff_reasons(project, catalog, &key, &entry.snapshot).is_empty() {
+            return None;
+        }
+        entry.fidelity.as_ref()
+    }
+
+    fn approve_piece_inner(
+        &mut self,
+        project: &Project,
+        catalog: &Catalog,
+        evidence: PreviewEvidence,
+        fidelity: Option<FidelityReport>,
     ) -> Result<PieceApprovalKey, ApprovalError> {
         if &evidence.project_id != project.id() {
             return Err(ApprovalError::ProjectMismatch);
@@ -423,8 +487,14 @@ impl ApprovalBook {
 
         let key = evidence.rendered_state.key.clone();
         let snapshot = evidence.rendered_state.snapshot.clone();
-        self.entries
-            .insert(key.clone(), ApprovedEntry { evidence, snapshot });
+        self.entries.insert(
+            key.clone(),
+            ApprovedEntry {
+                evidence,
+                snapshot,
+                fidelity,
+            },
+        );
         Ok(key)
     }
 
