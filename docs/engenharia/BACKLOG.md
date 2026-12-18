@@ -113,6 +113,13 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Aceite — Distinguir bloqueio, aviso e ajuste que exige prévia. Exigir decisão explícita no contexto da peça, registro e objeto. Nova medição começa sem decisão. D05 — Fonte ausente bloqueia até correção explícita e nova medição. Exigir texto editável e limpar variáveis vazias somente na cópia. Não aplicar personalização na operação exclusiva de adaptação.
 - Limites — Dados sintéticos e ensaio de limpeza no TraceDraw, sem atestar renderização, persistir aprovação ou autorizar produção. Reversão pela retirada da revisão local e seus testes.
 
+## ENG-005 — Núcleo de saída, fila e estados de lote
+
+- Em revisão local na branch `feat/eng-005-lote-nucleo` sobre `b4cf870`. SAI-01, LOT-01, LOT-03, REC-01, REC-03 e REC-04.
+- Aceite — Configurar destino, formato suportado pelo plugin, organização de pastas, composição de nomes (preservando zeros à esquerda e sanitizando caracteres de travessia) e política de colisão (`Bloquear`, `Nome único` ou `Substituir com autorização` não vazia, sempre recusando colisão interna no mesmo lote); expandir registros pela quantidade em unidades rastreáveis separando contagem de unidades e de arquivos; pausar, retomar e cancelar somente em ponto seguro (cancelamento exige confirmação); impedir confirmação de unidade multi-peça com falha ou pendência parcial; isolar falhas com política configurável (`Continuar` ou `Suspender`) e reprocessar seletivamente apenas unidades falhas/pendentes sem tocar nas já confirmadas.
+- Limites — Núcleo puro em memória no `grade-core`, sem novas dependências e sem I/O em disco ou editor. Persistência durável em SQLite e reconciliação pós-queda (`REC-02`/`D09`), executor real em cópia temporária no TraceDraw (`LOT-02`/`D08`) e autorização comercial (`VAL-04`) seguem nos incrementos seguintes.
+- Reversão — Retirar o commit/PR da branch, sem migração e sem alteração do contrato IPC. [Evidências](VERIFICACAO.md#eng-005--núcleo-de-saída-fila-e-estados-de-lote).
+
 ## ENG-004 — Fidelidade gráfica de D05
 
 - Integrado pelo [PR #24](https://github.com/leowonidascdr/grade/pull/24) em `e346175` (commit revisado `faa8128`), com revisão humana e CI aprovada em Ubuntu e Windows ([PR](https://github.com/leowonidascdr/grade/actions/runs/50380458989) e [main](https://github.com/leowonidascdr/grade/actions/runs/50385820520)). PLG-02, D05, VAL-01, VAL-03, aceite L e ADR-0002 v2.

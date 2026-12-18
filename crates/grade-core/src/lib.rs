@@ -4,6 +4,7 @@ pub mod approval;
 pub mod areas;
 pub mod art;
 pub mod authorization;
+pub mod batch;
 pub mod bindings;
 pub mod catalog;
 pub mod dimension_expr;

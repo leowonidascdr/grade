@@ -50,6 +50,10 @@ Integrado pelo [PR #24](https://github.com/leowonidascdr/grade/pull/24) em `e346
 
 Integrada pelo [PR #19](https://github.com/leowonidascdr/grade/pull/19) em `1732296`. O conector renderiza em laboratório uma página nativa com as dimensões da peça e os dados da linha. A imagem inclui metadados de calibração e identificação da composição no resultado. Ainda faltam a ligação com a aprovação, a interface e a homologação de fidelidade. [Evidências](VERIFICACAO.md#eng-004--prévia-de-personalização-no-tracedraw).
 
+## ENG-005 — Núcleo de saída, fila e estados de lote
+
+Implementado e verificado localmente na branch `feat/eng-005-lote-nucleo` sobre `b4cf870` (198 testes aprovados no workspace, sem novas dependências e sem alteração do contrato IPC `0.3.0-phase3`), aguardando revisão humana do diff, commit, PR e CI remota. Modela no `grade-core::batch` o perfil de saída (`SAI-01` com validação de formato, sanitização contra path traversal e políticas de colisão), a expansão da fila em unidades rastreáveis separando contagem de unidades e de arquivos (`LOT-01`), perfis de carga e ajuste adaptativo (`LOT-03`), pausa/retomada e cancelamento confirmado em ponto seguro (`REC-01`), isolamento de falhas multi-peça e reprocessamento seletivo (`REC-03`/`REC-04`). Checkpoints SQLite (`REC-02`/`D09`) e executor real no TraceDraw (`LOT-02`/`D08`) seguem nos incrementos seguintes. [Cartão](BACKLOG.md#eng-005--núcleo-de-saída-fila-e-estados-de-lote) · [Evidências](VERIFICACAO.md#eng-005--núcleo-de-saída-fila-e-estados-de-lote).
+
 ## Retomada
 
 1. Considerar o crescimento de RSS e os valores extremos de latência no lote de 3.200 unidades ao planejar o ciclo de vida do worker.
