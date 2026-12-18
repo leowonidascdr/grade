@@ -8,6 +8,7 @@ pub mod bindings;
 pub mod catalog;
 pub mod dimension_expr;
 pub mod elements;
+pub mod fidelity;
 pub mod geometry;
 pub mod grading;
 pub mod import;

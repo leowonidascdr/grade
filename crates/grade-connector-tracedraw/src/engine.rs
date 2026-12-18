@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -47,6 +47,7 @@ pub struct LoadedDocument {
     pub doc: Document,
     pub revision_sha256: String,
     pub format: String,
+    pub import_warnings: Vec<String>,
     pub warnings: Vec<String>,
     pub skipped_objects: usize,
 }
@@ -153,13 +154,15 @@ pub fn load_verified_document(
         .unwrap_or("document")
         .to_string();
 
-    let (mut doc, format, mut warnings, skipped_objects) = load_document(&ext, &title, &bytes)?;
+    let (mut doc, format, import_warnings, skipped_objects) = load_document(&ext, &title, &bytes)?;
+    let mut warnings = import_warnings.clone();
     prepare_loaded_document(&mut doc, &mut warnings);
 
     Ok(LoadedDocument {
         doc,
         revision_sha256: actual_revision_sha256,
         format,
+        import_warnings,
         warnings,
         skipped_objects,
     })
@@ -184,8 +187,8 @@ pub(crate) fn prepare_with_black_point_compensation(
     }
     doc.refresh_text_flow();
 
-    if let Some(profile_data) = &doc.cmyk_profile {
-        match tracedraw_core::icc::Profile::parse(&profile_data.data) {
+    match &doc.cmyk_profile {
+        Some(profile_data) => match tracedraw_core::icc::Profile::parse(&profile_data.data) {
             Ok(profile) if profile.color_space() == tracedraw_core::icc::ColorSpace::Cmyk => {
                 tracedraw_core::color::engine::install(tracedraw_core::color::IccEngine::new(
                     None,
@@ -195,12 +198,85 @@ pub(crate) fn prepare_with_black_point_compensation(
                 ));
             }
             _ => {
+                tracedraw_core::color::engine::clear();
                 warnings.push("embedded CMYK ICC profile could not be activated".to_string());
             }
+        },
+        None => {
+            tracedraw_core::color::engine::clear();
         }
     }
 
     tracedraw_render::bitmap_effects::prepare(doc);
+    warn_unprepared_raster_effects(doc, warnings);
+}
+
+fn warn_unprepared_raster_effects(doc: &Document, warnings: &mut Vec<String>) {
+    fn walk(
+        doc: &Document,
+        shape: &Shape,
+        warnings: &mut Vec<String>,
+        visiting_symbols: &mut HashSet<usize>,
+        depth: usize,
+    ) {
+        if !shape.visible {
+            return;
+        }
+        if depth > MAX_SHAPE_NESTING_DEPTH {
+            warnings.push(format!(
+                "bitmap effect inspection reached maximum nesting depth at shape {}",
+                shape.id.raw()
+            ));
+            return;
+        }
+        if let Some(fx) = &shape.raster_fx
+            && (fx.png.is_empty() || fx.source != shape.raster_source())
+        {
+            for item in fx.effects.iter().filter(|e| e.visible) {
+                warnings.push(format!(
+                    "unprepared or stale bitmap effect '{}' on shape {}",
+                    item.id,
+                    shape.id.raw()
+                ));
+            }
+        }
+        match &shape.kind {
+            ShapeKind::Group { children } => {
+                for child in children {
+                    walk(doc, child, warnings, visiting_symbols, depth + 1);
+                }
+            }
+            ShapeKind::ClipFrame { frame, contents } => {
+                walk(doc, frame, warnings, visiting_symbols, depth + 1);
+                for child in contents {
+                    walk(doc, child, warnings, visiting_symbols, depth + 1);
+                }
+            }
+            ShapeKind::SymbolInstance { index } => {
+                if let Some(symbol) = doc.symbols.get(*index)
+                    && visiting_symbols.insert(*index)
+                {
+                    walk(doc, &symbol.shape, warnings, visiting_symbols, depth + 1);
+                    visiting_symbols.remove(index);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut visiting_symbols = HashSet::new();
+    for layer in doc.master.iter().filter(|l| l.visible) {
+        for shape in &layer.shapes {
+            walk(doc, shape, warnings, &mut visiting_symbols, 0);
+        }
+    }
+    for page in &doc.pages {
+        for layer in page.layers.iter().filter(|l| l.visible) {
+            for shape in &layer.shapes {
+                walk(doc, shape, warnings, &mut visiting_symbols, 0);
+            }
+        }
+    }
 }
 
 fn reserve_existing_ids(doc: &mut Document) {
@@ -289,7 +365,14 @@ pub fn inspect_document(
         for layer in &page.layers {
             let mut objects = Vec::with_capacity(layer.shapes.len());
             for shape in &layer.shapes {
-                objects.push(inspect_shape(shape, Affine::IDENTITY, height_mm, fonts, 0)?);
+                objects.push(inspect_shape(
+                    shape,
+                    Affine::IDENTITY,
+                    height_mm,
+                    fonts,
+                    doc,
+                    0,
+                )?);
             }
             layers.push(LayerInspection {
                 local_id: layer.id.raw(),
@@ -381,6 +464,25 @@ fn decode_svg_text(bytes: &[u8]) -> Result<String, WorkerError> {
     }
 }
 
+/// Checks whether `family` is available for `doc` without leaking document-embedded fonts loaded
+/// from earlier documents in the same worker process (D05).
+pub fn font_available_for_document(
+    fonts: &tracedraw_text::FontSystem,
+    doc: &Document,
+    family: &str,
+) -> bool {
+    if !fonts.has_family(family) {
+        return false;
+    }
+    if fonts.is_document_family(family) {
+        return doc
+            .fonts
+            .iter()
+            .any(|f| f.family.eq_ignore_ascii_case(family));
+    }
+    true
+}
+
 /// Collects missing font families referenced by `doc` deterministically.
 pub fn collect_missing_fonts(
     fonts: &tracedraw_text::FontSystem,
@@ -388,7 +490,7 @@ pub fn collect_missing_fonts(
 ) -> Vec<MissingFontInfo> {
     let mut by_family: BTreeMap<String, Option<String>> = BTreeMap::new();
     for family in doc.font_families_used() {
-        if !fonts.has_family(&family) {
+        if !font_available_for_document(fonts, doc, &family) {
             by_family
                 .entry(family.clone())
                 .or_insert_with(|| fonts.substitute(&family));
@@ -418,6 +520,7 @@ fn inspect_shape(
     outer: Affine,
     page_height_mm: f64,
     fonts: &tracedraw_text::FontSystem,
+    doc: &Document,
     depth: usize,
 ) -> Result<ObjectInspection, WorkerError> {
     if depth > MAX_SHAPE_NESTING_DEPTH {
@@ -446,7 +549,7 @@ fn inspect_shape(
     };
 
     let kind = map_shape_kind(&shape.kind);
-    let text = extract_text_inspection(&shape.kind, fonts);
+    let text = extract_text_inspection(&shape.kind, fonts, doc);
 
     let child_outer = outer * shape.transform;
     let children = match &shape.kind {
@@ -458,6 +561,7 @@ fn inspect_shape(
                     child_outer,
                     page_height_mm,
                     fonts,
+                    doc,
                     depth + 1,
                 )?);
             }
@@ -471,6 +575,7 @@ fn inspect_shape(
                     child_outer,
                     page_height_mm,
                     fonts,
+                    doc,
                     depth + 1,
                 )?);
             }
@@ -511,6 +616,7 @@ fn map_shape_kind(kind: &ShapeKind) -> ObjectKind {
 fn extract_text_inspection(
     kind: &ShapeKind,
     fonts: &tracedraw_text::FontSystem,
+    doc: &Document,
 ) -> Option<TextInspection> {
     let ShapeKind::Text { spans, frame, .. } = kind else {
         return None;
@@ -526,7 +632,7 @@ fn extract_text_inspection(
     let first_missing = spans
         .iter()
         .map(|sp| sp.font_family.as_str())
-        .find(|fam| !fam.is_empty() && !fonts.has_family(fam));
+        .find(|fam| !fam.is_empty() && !font_available_for_document(fonts, doc, fam));
     let missing_font = first_missing.is_some();
     let missing_font_substitute = first_missing.and_then(|fam| fonts.substitute(fam));
 

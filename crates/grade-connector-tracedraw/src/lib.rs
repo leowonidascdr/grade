@@ -3,6 +3,7 @@
 //! The returned pixels are for inspection only. They never authorize production.
 
 mod coverage;
+pub mod fidelity;
 pub use coverage::{Adaptation, editor_objects_from_document, verify_adaptation_bounds};
 
 use grade_connector_ipc::{
@@ -18,6 +19,7 @@ use grade_core::{
     art::{ArtError, PieceId, SizeKey},
     catalog::Catalog,
     elements::{ElementRule, ObjectKind as SceneKind, OverflowPolicy, SceneObject, VariableRule},
+    fidelity::{FidelityReport, evaluate_preview_fidelity},
     geometry::{
         Align, D03_TOLERANCES, Point, PreviewEdgeViolation, PreviewEdgesPx, Rect, Size,
         VectorViolation, validate_preview_containment, validate_preview_edges,
@@ -47,6 +49,7 @@ pub enum PreviewError {
     UnsupportedStyle(String),
     GeometricTolerance(Vec<VectorViolation>),
     PreviewEdgeTolerance(Vec<PreviewEdgeViolation>),
+    FidelityBlocked(Box<FidelityReport>),
     InvalidArtifact,
     Read(std::io::Error),
 }
@@ -74,6 +77,7 @@ pub struct PiecePreview {
     pub measurements: Vec<TextMeasurement>,
     pub text_object_uids: Vec<String>,
     pub rendered_state: Option<RenderedPieceState>,
+    pub fidelity: FidelityReport,
     pub warnings: Vec<String>,
     pub png: Vec<u8>,
 }
@@ -469,6 +473,11 @@ pub fn render_piece_with_options(
         revision = applied.revision_sha256;
         measurements = applied.text_measurements;
     }
+    let fidelity_profile = fidelity::inspect_working_copy_fidelity(workspace, &source, &revision)?;
+    let fidelity = evaluate_preview_fidelity(&fidelity_profile);
+    if fidelity.is_blocked() {
+        return Err(PreviewError::FidelityBlocked(Box::new(fidelity)));
+    }
     let path = workspace.staging_path("piece-preview.png")?;
     let result = session
         .render_preview(workspace, &source, &revision, 0, dpi, &path)?
@@ -492,6 +501,7 @@ pub fn render_piece_with_options(
         measurements,
         text_object_uids,
         rendered_state: Some(rendered_state),
+        fidelity,
         warnings,
         png,
     })

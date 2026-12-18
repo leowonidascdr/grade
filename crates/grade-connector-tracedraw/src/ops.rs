@@ -17,12 +17,12 @@ use tracedraw_core::document::{
 };
 use tracedraw_core::id::{LayerId, ShapeId};
 use tracedraw_core::{Affine, Command as TdCommand, Document, Engine};
-use tracedraw_io::pdf::PdfOptions;
+use tracedraw_io::pdf::{PdfOptions, PdfStandard};
 use tracedraw_io::svg::{SvgOptions, SvgText};
 
 use crate::engine::{
-    WorkerError, collect_missing_fonts, inspect_document, load_verified_document,
-    prepare_loaded_document, shape_bounds_in_page_space,
+    WorkerError, collect_missing_fonts, font_available_for_document, inspect_document,
+    load_verified_document, prepare_loaded_document, shape_bounds_in_page_space,
 };
 
 static UID_SEED_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -232,7 +232,7 @@ pub fn apply_plan(
     for (mold_shape_id, uid) in clipped_mold_uids {
         transfer_clipped_mold_uid(&mut final_doc, mold_shape_id, uid);
     }
-    let mut warnings = loaded.warnings;
+    let mut warnings = loaded.import_warnings;
     prepare_loaded_document(&mut final_doc, &mut warnings);
 
     let mut created_objects = BTreeMap::new();
@@ -425,6 +425,14 @@ pub fn export_unit(
         ExportFormat::Pdf => {
             let mut opts = PdfOptions::default();
             opts.text.as_curves = params.text_as_curves;
+            if let Some(profile_data) = &loaded.doc.cmyk_profile
+                && let Ok(profile) = tracedraw_core::icc::Profile::parse(&profile_data.data)
+                && profile.color_space() == tracedraw_core::icc::ColorSpace::Cmyk
+            {
+                // Preserve original CMYK ICC profile in OutputIntents without forcing RGB->CMYK
+                // conversion or flattening live transparencies (PLG-02, D05).
+                opts.standard = PdfStandard::X4;
+            }
             let (pdf_bytes, report) = tracedraw_io::pdf::document_to_pdf_report(&loaded.doc, &opts);
             embedded_fonts = report.embedded;
             restricted_fonts_to_curves = report.restricted;
@@ -552,7 +560,8 @@ fn apply_set_text(
         .map_err(|e| WorkerError::new(RPC_ERR_INTERNAL, format!("set_text failed: {e}")))?;
 
     let fonts = tracedraw_text::fonts();
-    let missing_font = !span_font_family.is_empty() && !fonts.has_family(&span_font_family);
+    let missing_font = !span_font_family.is_empty()
+        && !font_available_for_document(fonts, engine.document(), &span_font_family);
     let missing_font_substitute = if missing_font {
         fonts.substitute(&span_font_family)
     } else {

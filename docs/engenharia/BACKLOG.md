@@ -90,7 +90,7 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 
 ## ENG-004 — Fechamento das validações do Marco 3
 
-- Em revisão local na branch `feat/eng-004-marco3-fechamento` sobre `17e9a27`. VAL-01–03, MOD-04, ARE-01–04, ELE-03–04, GEO-01, GEO-02 e GEO-04, aceites F, M e O.
+- Integrado pelo PR #23 em `5bb3526` (commit revisado `3300b35`), com revisão humana e CI aprovada em Ubuntu e Windows ([PR](https://github.com/leowonidascdr/grade/actions/runs/49842082474) e [main](https://github.com/leowonidascdr/grade/actions/runs/50261278172)). VAL-01–03, MOD-04, ARE-01–04, ELE-03–04, GEO-01, GEO-02 e GEO-04, aceites F, M e O.
 - Aceite — A aprovação de prévia só vale para o estado exato renderizado (registro, tamanho, catálogo, modelo, layout, áreas, regras, mestre e vínculos). Qualquer mudança nesse escopo invalida somente a peça e o registro afetados, e só uma nova prévia aprovada restaura a aprovação. Prévia obsoleta não pode ser aprovada. Texto com aviso ou ajuste exige aceite explícito e coerente com a regra vigente. Frente em retângulo e costas em molde pronto são acompanhadas sob a mesma unidade. Áreas inteligentes calibradas inserem o vetor em dois tamanhos e recusam preenchimento com recorte, medida exata acima do espaço útil, fundo anexado a área e grupos aninhados com dupla transformação.
 - Limites — Aprovação local e em memória. Não verifica perfil de saída (SAI-01), não autoriza produção (VAL-04) e não persiste entre sessões (D01). Recorte retangular de `Fill` em área inteligente permanece recusado explicitamente. Fidelidade gráfica de D05 e lotes seguem em cartões próprios.
 - Reversão — Retirar o commit/PR da branch, sem migração e sem alteração do contrato IPC ou das dependências. [Evidências](VERIFICACAO.md#eng-004--fechamento-das-validações-do-marco-3).
@@ -115,8 +115,10 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 
 ## ENG-004 — Fidelidade gráfica de D05
 
-- Backlog, sem implementação paralela. Aplicar PLG-02 e aceite L à prévia e saída. Preservar cores e perfis ICC por padrão, exigir solicitação explícita para conversão, conferir aparência de transparências e efeitos e sinalizar incompatibilidades.
-- Comparar com referências de editores homologados e registrar equivalência somente com tolerâncias homologadas. Até lá, manter o resultado como não verificado.
+- Em revisão local na branch `feat/eng-004-fidelidade-d05` sobre `5bb3526`. PLG-02, D05, VAL-01, VAL-03, aceite L e ADR-0002 v2.
+- Aceite — Preservar cores e perfis ICC originais por padrão; exigir solicitação explícita com motivo e autorizações granulares para conversão de espaço de cor, descarte de perfil ICC, substituição de tinta spot/registro, achatamento de transparência ou descarte de overprint; bloquear perfil ICC corrompido e efeitos bitmap não preparados/obsoletos na prévia e na saída; sinalizar incompatibilidades de transparências, modos de mesclagem, isolamento de grupo, `BlendIf` e lentes por formato; limpar o estado de perfil CMYK ICC e isolar fontes embutidas entre documentos no mesmo worker; embutir o perfil CMYK ICC em PDF via PDF/X-4 sem achatar transparências nem converter cores; e manter a equivalência entre editores como `não verificada` sem tolerâncias homologadas em D05 (e `indisponível` quando faltar capacidade de recorte em um plugin).
+- Limites — Sem tolerâncias visuais homologadas de D05, sem comparação executada contra CorelDRAW/Illustrator/RIP reais, sem persistência (D01), perfil de saída (SAI-01) ou autorização comercial (VAL-04). A inspeção de fidelidade da cópia confinada permanece no adaptador de biblioteca sem rasterização no host para não alterar o contrato IPC `0.3.0-phase3`; a migração dessa inspeção para dentro da resposta JSON-RPC do worker depende de decisão em D07.
+- Reversão — Retirar o commit/PR da branch, sem migração, sem novas dependências e sem alteração do contrato IPC. [Evidências](VERIFICACAO.md#eng-004--fidelidade-gráfica-de-d05).
 
 ## ENG-004 — Pré-voo local da lista e das peças
 
