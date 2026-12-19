@@ -1,6 +1,6 @@
 # ADR-0003 — Persistência local de catálogo, biblioteca de modelos e projetos (D01)
 
-- Estado — aceita para desenvolvimento (deliberação do responsável em 19/12/2026; Incremento 1 em implementação e revisão)
+- Estado — aceita para desenvolvimento (deliberação do responsável em 19/12/2026; Incremento 1 integrado em `e2cd276` / PR #29; Incremento 2 em revisão local)
 - Data — 2026-12-19
 - Responsável pela revisão — Responsável pelo produto
 - Tarefa — ENG-003 (D01, PRJ-01, CAT-01–07, TAM-01–04, MED-01–04, MOD-01, MOD-04)

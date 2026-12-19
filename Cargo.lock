@@ -705,6 +705,7 @@ dependencies = [
 name = "grade-store"
 version = "0.1.0"
 dependencies = [
+ "grade-batch-store",
  "grade-core",
  "rusqlite",
  "serde",

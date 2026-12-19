@@ -816,3 +816,144 @@ fn rec03_phase_a_crash_and_release_unit_to_pending_never_publish_partial_unit() 
     let reloaded = store.load_job("pa-release").unwrap();
     assert_eq!(reloaded.unit_status(u1_b), Some(&UnitStatus::Pending));
 }
+
+#[test]
+fn open_colocated_rejects_foreign_future_missing_tables_and_symlinks() {
+    let dir = TempDir::new("colocated-guards");
+
+    // 1. Non-existent DB fails without creating a file.
+    let missing = dir.path().join("does-not-exist.sqlite");
+    assert!(BatchStore::open_colocated(&missing).is_err());
+    assert!(!missing.exists());
+
+    // 2. Foreign user_version = 0 DB is rejected AND left byte-for-byte untouched.
+    let foreign = dir.path().join("foreign.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&foreign).unwrap();
+        conn.execute_batch("CREATE TABLE unrelated (x TEXT);")
+            .unwrap();
+    }
+    let foreign_bytes = fs::read(&foreign).unwrap();
+    assert!(matches!(
+        BatchStore::open_colocated(&foreign),
+        Err(StoreError::CorruptedStore(_))
+    ));
+    assert_eq!(fs::read(&foreign).unwrap(), foreign_bytes);
+
+    // 3. Future user_version = 99 DB is rejected AND left byte-for-byte untouched.
+    let future = dir.path().join("future.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&future).unwrap();
+        conn.execute_batch("PRAGMA user_version = 99; CREATE TABLE batch_jobs (id TEXT);")
+            .unwrap();
+    }
+    let future_bytes = fs::read(&future).unwrap();
+    assert!(matches!(
+        BatchStore::open_colocated(&future),
+        Err(StoreError::CorruptedStore(_))
+    ));
+    assert_eq!(fs::read(&future).unwrap(), future_bytes);
+
+    // 4. Wrong application_id ("GRDG" global store) is rejected byte-for-byte untouched.
+    let wrong_app = dir.path().join("global-like.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&wrong_app).unwrap();
+        conn.execute_batch(
+            "PRAGMA application_id = 0x47524447;
+             PRAGMA user_version = 1;
+             CREATE TABLE batch_jobs (id TEXT);
+             CREATE TABLE batch_units (id TEXT);
+             CREATE TABLE batch_files (id TEXT);",
+        )
+        .unwrap();
+    }
+    let wrong_app_bytes = fs::read(&wrong_app).unwrap();
+    assert!(matches!(
+        BatchStore::open_colocated(&wrong_app),
+        Err(StoreError::CorruptedStore(_))
+    ));
+    assert_eq!(fs::read(&wrong_app).unwrap(), wrong_app_bytes);
+
+    // 5. Missing required batch_files table is rejected.
+    let incomplete = dir.path().join("incomplete.sqlite");
+    {
+        let conn = rusqlite::Connection::open(&incomplete).unwrap();
+        conn.execute_batch(
+            "PRAGMA application_id = 0x47524450;
+             PRAGMA user_version = 1;
+             CREATE TABLE batch_jobs (id TEXT);
+             CREATE TABLE batch_units (id TEXT);",
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        BatchStore::open_colocated(&incomplete),
+        Err(StoreError::CorruptedStore(_))
+    ));
+
+    // 6. Valid co-located DB succeeds, and symlink / grandparent / sidecar attacks are blocked.
+    let valid = dir.path().join("valid-colocated.sqlite");
+    let _s = BatchStore::open(&valid).unwrap();
+    drop(_s);
+    assert!(BatchStore::open_colocated(&valid).is_ok());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let link_db = dir.path().join("link-colocated.sqlite");
+        symlink(&valid, &link_db).unwrap();
+        assert!(matches!(
+            BatchStore::open_colocated(&link_db),
+            Err(StoreError::PathConfinement(_))
+        ));
+
+        let real_sub = dir.path().join("real").join("sub");
+        fs::create_dir_all(&real_sub).unwrap();
+        let nested_db = real_sub.join("proj.sqlite");
+        fs::copy(&valid, &nested_db).unwrap();
+        let link_dir = dir.path().join("link-dir");
+        symlink(dir.path().join("real"), &link_dir).unwrap();
+        assert!(matches!(
+            BatchStore::open_colocated(link_dir.join("sub").join("proj.sqlite")),
+            Err(StoreError::PathConfinement(_))
+        ));
+
+        let with_bad_wal = dir.path().join("bad-wal.sqlite");
+        fs::copy(&valid, &with_bad_wal).unwrap();
+        let decoy = dir.path().join("decoy.txt");
+        fs::write(&decoy, b"decoy").unwrap();
+        let mut wal = with_bad_wal.as_os_str().to_os_string();
+        wal.push("-wal");
+        symlink(&decoy, PathBuf::from(wal)).unwrap();
+        assert!(matches!(
+            BatchStore::open_colocated(&with_bad_wal),
+            Err(StoreError::PathConfinement(_))
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        use std::process::Command;
+        let real_sub = dir.path().join("real_win").join("sub");
+        fs::create_dir_all(&real_sub).unwrap();
+        let nested_db = real_sub.join("proj.sqlite");
+        fs::copy(&valid, &nested_db).unwrap();
+        let junction = dir.path().join("junc_win");
+        let status = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                junction.to_str().unwrap(),
+                dir.path().join("real_win").to_str().unwrap(),
+            ])
+            .status()
+            .expect("invoke mklink /J");
+        assert!(status.success());
+        assert!(matches!(
+            BatchStore::open_colocated(junction.join("sub").join("proj.sqlite")),
+            Err(StoreError::PathConfinement(_))
+        ));
+        let _ = fs::remove_dir(&junction);
+    }
+}

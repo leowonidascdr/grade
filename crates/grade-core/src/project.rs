@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -44,6 +44,7 @@ pub enum ProjectError {
     DuplicateProjectId,
     NoActiveProject,
     StaleIssue,
+    InvalidSnapshot,
 }
 
 impl From<MissingProjectName> for ProjectError {
@@ -586,6 +587,20 @@ impl ProjectSpace {
     }
 }
 
+/// Pure serializable snapshot of one [`Project`] (D01, PRJ-01–04, LIS-01–04, MOD-01–04).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectSnapshot {
+    pub id: ProjectId,
+    pub name: String,
+    pub metadata: ProjectMetadata,
+    pub garments: Vec<GarmentId>,
+    pub variations: Vec<(GarmentId, Vec<Variation>)>,
+    pub records: Vec<ProductionRecord>,
+    pub artwork: Vec<(GarmentId, crate::art::ArtworkSnapshot)>,
+    pub next_record_seq: u64,
+    pub next_variation_seq: u64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Project {
     pub(crate) artwork: HashMap<GarmentId, crate::art::Artwork>,
@@ -634,6 +649,238 @@ impl Project {
 
     pub fn metadata(&self) -> &ProjectMetadata {
         &self.metadata
+    }
+
+    /// Captures a complete, deterministic snapshot of this project for persistence (`D01`).
+    pub fn snapshot(&self) -> ProjectSnapshot {
+        let mut variations = Vec::new();
+        for garment_id in &self.garments {
+            if let Some(list) = self.variations.get(garment_id)
+                && !list.is_empty()
+            {
+                variations.push((garment_id.clone(), list.clone()));
+            }
+        }
+        let mut artwork = Vec::new();
+        for garment_id in &self.garments {
+            if let Some(art) = self.artwork.get(garment_id) {
+                artwork.push((garment_id.clone(), art.snapshot()));
+            }
+        }
+        ProjectSnapshot {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            metadata: self.metadata.clone(),
+            garments: self.garments.clone(),
+            variations,
+            records: self.records.clone(),
+            artwork,
+            next_record_seq: self.next_record_seq,
+            next_variation_seq: self.next_variation_seq,
+        }
+    }
+
+    /// Reconstructs a [`Project`] from a persisted snapshot after verifying every invariant (`D01`).
+    ///
+    /// Global sequence allocators (`NEXT_PROJECT_SEQ`, piece IDs) are only advanced after full
+    /// validation succeeds so corrupted snapshots can never pollute live state.
+    pub fn restore(snapshot: ProjectSnapshot) -> Result<Self, ProjectError> {
+        if !is_strict_id(snapshot.id.as_str()) {
+            return Err(ProjectError::InvalidSnapshot);
+        }
+        let project_seq_floor = match snapshot.id.as_str().strip_prefix("project-") {
+            Some(rest) if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) => {
+                let parsed = rest
+                    .parse::<u64>()
+                    .map_err(|_| ProjectError::InvalidSnapshot)?;
+                let next = parsed.checked_add(1).ok_or(ProjectError::InvalidSnapshot)?;
+                Some(next)
+            }
+            _ => None,
+        };
+
+        let trimmed_name = snapshot.name.trim();
+        if trimmed_name.is_empty() || trimmed_name != snapshot.name {
+            return Err(ProjectError::InvalidSnapshot);
+        }
+        if let Some(client) = snapshot.metadata.client_reference()
+            && (client.trim().is_empty() || client.trim() != client)
+        {
+            return Err(ProjectError::InvalidSnapshot);
+        }
+        if let Some(desc) = snapshot.metadata.description()
+            && (desc.trim().is_empty() || desc.trim() != desc)
+        {
+            return Err(ProjectError::InvalidSnapshot);
+        }
+        if snapshot.next_record_seq == 0
+            || snapshot.next_record_seq == u64::MAX
+            || snapshot.next_variation_seq == 0
+            || snapshot.next_variation_seq == u64::MAX
+        {
+            return Err(ProjectError::InvalidSnapshot);
+        }
+
+        let mut garment_set = HashSet::with_capacity(snapshot.garments.len());
+        for garment_id in &snapshot.garments {
+            if !is_strict_id(garment_id.as_str()) || !garment_set.insert(garment_id.clone()) {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+        }
+
+        let mut variations = HashMap::with_capacity(snapshot.variations.len());
+        let mut seen_var_garments = HashSet::with_capacity(snapshot.variations.len());
+        let mut seen_variation_ids = HashSet::new();
+        for (garment_id, list) in snapshot.variations {
+            if !garment_set.contains(&garment_id)
+                || !seen_var_garments.insert(garment_id.clone())
+                || list.is_empty()
+            {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+            let mut seen_names = HashSet::new();
+            for var in &list {
+                if !is_strict_id(var.id.as_str()) || !seen_variation_ids.insert(var.id.clone()) {
+                    return Err(ProjectError::InvalidSnapshot);
+                }
+                if let Some(rest) = var.id.as_str().strip_prefix("variation-")
+                    && !rest.is_empty()
+                    && rest.bytes().all(|b| b.is_ascii_digit())
+                {
+                    let seq = rest
+                        .parse::<u64>()
+                        .map_err(|_| ProjectError::InvalidSnapshot)?;
+                    if snapshot.next_variation_seq <= seq {
+                        return Err(ProjectError::InvalidSnapshot);
+                    }
+                }
+                let vname = var.name.trim();
+                if vname.is_empty() || vname != var.name || !seen_names.insert(normalize_key(vname))
+                {
+                    return Err(ProjectError::InvalidSnapshot);
+                }
+            }
+            variations.insert(garment_id, list);
+        }
+
+        let mut seen_record_ids = HashSet::with_capacity(snapshot.records.len());
+        for record in &snapshot.records {
+            if !is_strict_id(record.id.as_str()) || !seen_record_ids.insert(record.id.clone()) {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+            if let Some(rest) = record.id.as_str().strip_prefix("record-")
+                && !rest.is_empty()
+                && rest.bytes().all(|b| b.is_ascii_digit())
+            {
+                let seq = rest
+                    .parse::<u64>()
+                    .map_err(|_| ProjectError::InvalidSnapshot)?;
+                if snapshot.next_record_seq <= seq {
+                    return Err(ProjectError::InvalidSnapshot);
+                }
+            }
+            if let Some(gid) = &record.garment_id
+                && !is_strict_id(gid.as_str())
+            {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+            if let Some(grpid) = &record.group_id
+                && !is_strict_id(grpid.as_str())
+            {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+            if let Some(sid) = &record.size_id
+                && !is_strict_id(sid.as_str())
+            {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+            if let Some(vid) = &record.variation_id
+                && !is_strict_id(vid.as_str())
+            {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+            // Structural hierarchy invariants: size_id => group_id => garment_id,
+            // and variation_id => garment_id with matching project variation.
+            if record.garment_id.is_none()
+                && (record.group_id.is_some()
+                    || record.size_id.is_some()
+                    || record.variation_id.is_some())
+            {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+            if record.group_id.is_none() && record.size_id.is_some() {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+            if let Some(vid) = &record.variation_id {
+                let Some(gid) = &record.garment_id else {
+                    return Err(ProjectError::InvalidSnapshot);
+                };
+                let valid_variation = variations
+                    .get(gid)
+                    .is_some_and(|list| list.iter().any(|v| &v.id == vid));
+                if !valid_variation {
+                    return Err(ProjectError::InvalidSnapshot);
+                }
+            }
+            if record.quantity.is_some() && record.source_quantity.is_some() {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+            if let Some(name) = &record.name
+                && (name.trim().is_empty() || name.trim() != name)
+            {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+            if let Some(number) = &record.number
+                && (number.trim().is_empty() || number.trim() != number)
+            {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+        }
+
+        let mut artwork = HashMap::with_capacity(snapshot.artwork.len());
+        let mut max_piece_id = 0usize;
+        for (garment_id, art_snap) in snapshot.artwork {
+            if !garment_set.contains(&garment_id) || artwork.contains_key(&garment_id) {
+                return Err(ProjectError::InvalidSnapshot);
+            }
+            let restored_art = crate::art::Artwork::restore_without_advancing(art_snap)
+                .map_err(|_| ProjectError::InvalidSnapshot)?;
+            for piece in restored_art.pieces() {
+                max_piece_id = max_piece_id.max(piece.id().raw());
+            }
+            artwork.insert(garment_id, restored_art);
+        }
+
+        // Validation succeeded completely: now advance global sequence floors safely.
+        crate::art::advance_piece_id_floor(max_piece_id);
+        if let Some(floor) = project_seq_floor {
+            NEXT_PROJECT_SEQ.fetch_max(floor, Ordering::Relaxed);
+        }
+
+        Ok(Self {
+            artwork,
+            id: snapshot.id,
+            name: snapshot.name,
+            metadata: snapshot.metadata,
+            garments: snapshot.garments,
+            variations,
+            records: snapshot.records,
+            next_record_seq: snapshot.next_record_seq,
+            next_variation_seq: snapshot.next_variation_seq,
+        })
+    }
+
+    /// Returns the deduplicated, deterministically ordered set of model revisions currently
+    /// referenced by active garments in this project (`D01` Option 1 guard).
+    pub fn referenced_model_revisions(&self) -> Vec<crate::art::Revision> {
+        let mut revisions: Vec<crate::art::Revision> = self
+            .garments
+            .iter()
+            .filter_map(|g| self.artwork(g).and_then(|a| a.revision()).cloned())
+            .collect();
+        revisions.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.version.cmp(&b.version)));
+        revisions.dedup();
+        revisions
     }
 
     /// Renames the project while keeping its identity, records, and settings intact (PRJ-01).
@@ -1726,6 +1973,10 @@ struct IdentifiedSizeKey {
 fn next_project_id() -> ProjectId {
     let seq = NEXT_PROJECT_SEQ.fetch_add(1, Ordering::Relaxed);
     ProjectId::new(format!("project-{seq}"))
+}
+
+fn is_strict_id(raw: &str) -> bool {
+    !raw.trim().is_empty() && raw.trim() == raw && !raw.chars().any(char::is_control)
 }
 
 fn normalize_project_name(raw: &str) -> Result<String, MissingProjectName> {

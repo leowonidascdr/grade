@@ -78,6 +78,16 @@ impl Pattern {
         pattern.dimensions()?;
         Ok(pattern)
     }
+
+    pub(crate) fn update_master_reference(
+        &mut self,
+        new_reference: &str,
+        expected_fingerprint: &str,
+    ) {
+        if self.master.fingerprint == expected_fingerprint {
+            self.master.reference = new_reference.to_owned();
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct GradedPattern {
