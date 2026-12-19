@@ -123,7 +123,7 @@ impl ProbeDir {
     fn create() -> std::io::Result<Self> {
         static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
         let base = fs::canonicalize(std::env::temp_dir())?;
-        let mut builder = fs::DirBuilder::new();
+        let builder = &mut fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
