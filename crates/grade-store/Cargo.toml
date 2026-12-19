@@ -5,8 +5,9 @@ edition = "2024"
 publish = false
 
 [dependencies]
+grade-batch-store = { path = "../grade-batch-store" }
 grade-core = { path = "../grade-core" }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.11"

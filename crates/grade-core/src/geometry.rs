@@ -111,6 +111,16 @@ pub enum GeometryError {
     InvalidSegment,
 }
 
+/// Pure serializable snapshot of [`Coverage`] (D01).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoverageSnapshot {
+    pub scale: f64,
+    pub art: Rect,
+    pub target: Size,
+    pub bleed: Insets,
+    pub excess: Insets,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Coverage {
     scale: f64,
@@ -194,6 +204,78 @@ impl Coverage {
     }
     pub fn excess(self) -> Insets {
         self.excess
+    }
+
+    pub fn snapshot(self) -> CoverageSnapshot {
+        CoverageSnapshot {
+            scale: self.scale,
+            art: self.art,
+            target: self.target,
+            bleed: self.bleed,
+            excess: self.excess,
+        }
+    }
+
+    /// Reconstructs [`Coverage`] from a persisted snapshot after verifying geometric consistency (D01).
+    pub fn restore(snapshot: CoverageSnapshot) -> Result<Self, GeometryError> {
+        use GeometryError::InvalidDimensions;
+        if !snapshot.scale.is_finite()
+            || snapshot.scale <= 0.
+            || !snapshot.art.is_valid()
+            || !snapshot.target.is_valid()
+            || !snapshot.bleed.is_valid()
+            || !snapshot.excess.is_valid()
+        {
+            return Err(InvalidDimensions);
+        }
+        let req_w = snapshot.target.width + snapshot.bleed.left + snapshot.bleed.right;
+        let req_h = snapshot.target.height + snapshot.bleed.top + snapshot.bleed.bottom;
+        let expected_x = -snapshot.bleed.left - snapshot.excess.left;
+        let expected_y = -snapshot.bleed.bottom - snapshot.excess.bottom;
+        let expected_w = req_w + snapshot.excess.left + snapshot.excess.right;
+        let expected_h = req_h + snapshot.excess.bottom + snapshot.excess.top;
+        if !req_w.is_finite()
+            || !req_h.is_finite()
+            || !expected_x.is_finite()
+            || !expected_y.is_finite()
+            || !expected_w.is_finite()
+            || !expected_h.is_finite()
+        {
+            return Err(InvalidDimensions);
+        }
+        let tol = 1e-9_f64.max(snapshot.art.size.width.max(snapshot.art.size.height) * 1e-12);
+        if (snapshot.art.origin.x - expected_x).abs() > tol
+            || (snapshot.art.origin.y - expected_y).abs() > tol
+            || (snapshot.art.size.width - expected_w).abs() > tol
+            || (snapshot.art.size.height - expected_h).abs() > tol
+        {
+            return Err(InvalidDimensions);
+        }
+        // D03: reject any coverage deficit exceeding IEEE-754 ULP tolerance.
+        let req_right = snapshot.target.width + snapshot.bleed.right;
+        let req_top = snapshot.target.height + snapshot.bleed.top;
+        if snapshot.art.origin.x > -snapshot.bleed.left + tol
+            || snapshot.art.origin.y > -snapshot.bleed.bottom + tol
+            || snapshot.art.max_x() < req_right - tol
+            || snapshot.art.max_y() < req_top - tol
+        {
+            return Err(InvalidDimensions);
+        }
+        // Verify implied source artwork dimensions remain finite and strictly positive.
+        let implied_art = Size::new(
+            snapshot.art.size.width / snapshot.scale,
+            snapshot.art.size.height / snapshot.scale,
+        );
+        if !implied_art.is_valid() {
+            return Err(InvalidDimensions);
+        }
+        Ok(Self {
+            scale: snapshot.scale,
+            art: snapshot.art,
+            target: snapshot.target,
+            bleed: snapshot.bleed,
+            excess: snapshot.excess,
+        })
     }
     /// Validates a single simple polygon in target coordinates. Closure is implicit.
     pub fn clip(&self, vertices: &[Point]) -> Result<ClipMask, GeometryError> {

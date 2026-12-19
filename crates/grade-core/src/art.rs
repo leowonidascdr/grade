@@ -1,6 +1,9 @@
 //! Piece configuration and immutable, session-local model revisions (MOD-01–02, GEO-01–04).
 use crate::areas::{Anchor, AreaSet, SmartArea};
-use crate::bindings::{BindingRole, Bindings, BindingsSnapshot, EditorObject, EditorSession};
+use crate::bindings::{
+    BindingError, BindingRole, Bindings, BindingsSnapshot, EditorObject, EditorSession,
+    MasterRelinkOutcome, MasterSource,
+};
 use crate::catalog::{Catalog, GarmentId};
 use crate::elements::{ElementSet, ElementSetSnapshot};
 use crate::geometry::{Align, Coverage, GeometryError, Insets, Placement, Point, Size};
@@ -87,6 +90,12 @@ impl PieceId {
     /// Reconstructs a [`PieceId`] from a persisted valid raw identifier (`1..usize::MAX`) (D01).
     pub fn from_raw(raw: usize) -> Option<Self> {
         (raw > 0 && raw < usize::MAX).then_some(Self(raw))
+    }
+}
+
+pub(crate) fn advance_piece_id_floor(max_piece_id: usize) {
+    if max_piece_id > 0 && max_piece_id < usize::MAX {
+        NEXT_PIECE.fetch_max(max_piece_id + 1, Ordering::Relaxed);
     }
 }
 
@@ -198,6 +207,29 @@ impl Piece {
         let piece = Self::restore_without_advancing(snapshot)?;
         NEXT_PIECE.fetch_max(piece.id.0 + 1, Ordering::Relaxed);
         Ok(piece)
+    }
+
+    /// Relinks a moved or missing master source strictly by content fingerprint (`MOD-04`, `D01`).
+    ///
+    /// When the candidate's real SHA-256 matches the currently linked master, updates both the
+    /// binding master path and any graded pattern master references bound to that fingerprint.
+    /// When the SHA-256 differs, refuses silent replacement and invalidates bindings/previews.
+    pub fn relink_master_candidate(
+        &mut self,
+        candidate: MasterSource,
+    ) -> Result<MasterRelinkOutcome, BindingError> {
+        let outcome = self.bindings.relink_master_candidate(candidate)?;
+        if let MasterRelinkOutcome::SameContentRelinked {
+            ref updated_reference,
+            ref fingerprint,
+            ..
+        } = outcome
+        {
+            for pattern in self.patterns.values_mut() {
+                pattern.update_master_reference(updated_reference, fingerprint);
+            }
+        }
+        Ok(outcome)
     }
 
     fn restore_without_advancing(snapshot: PieceSnapshot) -> Result<Self, ArtError> {
@@ -331,7 +363,7 @@ impl Artwork {
         Ok(artwork)
     }
 
-    fn restore_without_advancing(snapshot: ArtworkSnapshot) -> Result<Self, ArtError> {
+    pub(crate) fn restore_without_advancing(snapshot: ArtworkSnapshot) -> Result<Self, ArtError> {
         let revision = match snapshot.revision {
             Some(rev) => {
                 let trimmed = rev.name.trim();

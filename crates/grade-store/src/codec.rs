@@ -36,7 +36,7 @@ pub(crate) fn decode_artwork(raw: &str) -> Result<ArtworkSnapshot, StoreError> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct PointDto {
+pub(crate) struct PointDto {
     x: f64,
     y: f64,
 }
@@ -53,7 +53,7 @@ impl From<PointDto> for Point {
 }
 
 #[derive(Serialize, Deserialize)]
-struct SizeDto {
+pub(crate) struct SizeDto {
     width: f64,
     height: f64,
 }
@@ -76,7 +76,7 @@ impl From<SizeDto> for Size {
 }
 
 #[derive(Serialize, Deserialize)]
-struct RectDto {
+pub(crate) struct RectDto {
     origin: PointDto,
     size: SizeDto,
 }
@@ -99,7 +99,7 @@ impl From<RectDto> for Rect {
 }
 
 #[derive(Serialize, Deserialize)]
-struct InsetsDto {
+pub(crate) struct InsetsDto {
     left: f64,
     right: f64,
     top: f64,
@@ -128,7 +128,7 @@ impl From<InsetsDto> for Insets {
 }
 
 #[derive(Serialize, Deserialize)]
-enum AlignDto {
+pub(crate) enum AlignDto {
     Start,
     Center,
     End,
@@ -154,7 +154,7 @@ impl From<AlignDto> for Align {
 }
 
 #[derive(Serialize, Deserialize)]
-struct SizeKeyDto {
+pub(crate) struct SizeKeyDto {
     group: String,
     size: String,
 }
@@ -177,7 +177,7 @@ impl From<SizeKeyDto> for SizeKey {
 }
 
 #[derive(Serialize, Deserialize)]
-struct RevisionDto {
+pub(crate) struct RevisionDto {
     name: String,
     version: usize,
 }
@@ -200,7 +200,7 @@ impl From<RevisionDto> for Revision {
 }
 
 #[derive(Serialize, Deserialize)]
-enum OriginDto {
+pub(crate) enum OriginDto {
     ReadyMold,
     Rectangle,
     BaseGrading,
@@ -226,7 +226,7 @@ impl From<OriginDto> for Origin {
 }
 
 #[derive(Serialize, Deserialize)]
-enum OperationDto {
+pub(crate) enum OperationDto {
     Personalize,
     Adapt,
     Both,
@@ -252,7 +252,7 @@ impl From<OperationDto> for Operation {
 }
 
 #[derive(Serialize, Deserialize)]
-struct MasterSourceDto {
+pub(crate) struct MasterSourceDto {
     reference: String,
     fingerprint: String,
 }
@@ -275,7 +275,7 @@ impl From<MasterSourceDto> for MasterSource {
 }
 
 #[derive(Serialize, Deserialize)]
-enum MasterStatusDto {
+pub(crate) enum MasterStatusDto {
     Unset,
     Unverified,
     Valid,
@@ -333,7 +333,7 @@ impl From<BindingRoleDto> for BindingRole {
 }
 
 #[derive(Serialize, Deserialize)]
-struct EditorObjectDto {
+pub(crate) struct EditorObjectDto {
     page_id: String,
     layer_id: String,
     object_id: String,
@@ -397,7 +397,7 @@ impl From<BindingStatusDto> for BindingStatus {
 }
 
 #[derive(Serialize, Deserialize)]
-struct BindingDto {
+pub(crate) struct BindingDto {
     id: u64,
     size: SizeKeyDto,
     role: BindingRoleDto,
@@ -490,7 +490,7 @@ impl From<BindingsDto> for BindingsSnapshot {
 }
 
 #[derive(Serialize, Deserialize)]
-enum FitModeDto {
+pub(crate) enum FitModeDto {
     Inside,
     Fill,
     Exact,
@@ -516,7 +516,7 @@ impl From<FitModeDto> for FitMode {
 }
 
 #[derive(Serialize, Deserialize)]
-enum AnchorDto {
+pub(crate) enum AnchorDto {
     Fixed(PointDto),
     Relative(AlignDto, AlignDto, PointDto),
 }
@@ -539,7 +539,7 @@ impl From<AnchorDto> for Anchor {
 }
 
 #[derive(Serialize, Deserialize)]
-enum AreaPlacementDto {
+pub(crate) enum AreaPlacementDto {
     Manual,
     Anchored {
         anchor_id: String,
@@ -672,7 +672,7 @@ impl TryFrom<SmartAreaDto> for SmartArea {
 }
 
 #[derive(Serialize, Deserialize)]
-enum FixedSizeDto {
+pub(crate) enum FixedSizeDto {
     Original,
     WidthMm(f64),
     HeightMm(f64),
@@ -779,7 +779,7 @@ impl TryFrom<AdaptiveSizingDto> for AdaptiveSizing {
 }
 
 #[derive(Serialize, Deserialize)]
-struct PlacementRuleDto {
+pub(crate) struct PlacementRuleDto {
     anchor_id: String,
     align_x: AlignDto,
     align_y: AlignDto,
@@ -860,7 +860,7 @@ impl From<OverflowPolicyDto> for OverflowPolicy {
 }
 
 #[derive(Serialize, Deserialize)]
-struct VariableRuleDto {
+pub(crate) struct VariableRuleDto {
     field: VariableFieldDto,
     font_family: String,
     height_mm: f64,
@@ -1017,7 +1017,7 @@ impl From<PatternDto> for PatternSnapshot {
 }
 
 #[derive(Serialize, Deserialize)]
-struct LayoutDto {
+pub(crate) struct LayoutDto {
     bleed: InsetsDto,
     horizontal: AlignDto,
     vertical: AlignDto,

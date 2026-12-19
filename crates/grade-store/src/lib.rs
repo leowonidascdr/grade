@@ -7,29 +7,37 @@
 //! while keeping `grade-core` 100% pure and free of I/O or serialization crates.
 
 mod codec;
+mod db;
+mod project_codec;
+mod project_store;
 mod security;
+mod workspace;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
+use grade_core::approval::ApprovalError;
 use grade_core::art::{ArtError, Artwork, Library, LibrarySnapshot, Revision};
+use grade_core::bindings::BindingError;
 use grade_core::catalog::{
     Catalog, CatalogError, CatalogSectionSnapshot, CatalogSnapshot, GarmentId, GarmentSnapshot,
     ImageFormat, ItemRepresentation, MAX_CATALOG_SECTION_DEPTH, SectionId, normalize_search_key,
 };
-use grade_core::project::{EditorPreference, ProjectId};
+use grade_core::project::{EditorPreference, ProjectError, ProjectId};
 use grade_core::sizing::{
     Dimension, DimensionId, DimensionValue, MeasurementUnit, SizeEntrySnapshot, SizeGroupId,
     SizeGroupSnapshot, SizeId,
 };
-use rusqlite::{
-    Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior, params,
-};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
+use db::{MigrationStep, ReadTxGuard};
+pub use project_store::{
+    CURRENT_PROJECT_SCHEMA_VERSION, MasterFileHealth, PROJECT_STORE_APPLICATION_ID,
+    PieceMasterAudit, ProjectStore, inspect_project_master_files, relink_piece_master_file,
+};
 pub use security::sha256_hex;
+pub use workspace::WorkspaceStore;
 
 /// Current SQLite `PRAGMA user_version` for the global Grade store (`ADR-0003`).
 pub const CURRENT_GLOBAL_SCHEMA_VERSION: i64 = 1;
@@ -37,7 +45,21 @@ pub const CURRENT_GLOBAL_SCHEMA_VERSION: i64 = 1;
 /// Unique SQLite `PRAGMA application_id` identifying a Grade global store (`"GRDG"` = `0x47524447`).
 pub const GLOBAL_STORE_APPLICATION_ID: i32 = 0x4752_4447;
 
-static BACKUP_SEQ: AtomicU64 = AtomicU64::new(1);
+const GLOBAL_STORE_KIND: &str = "global store";
+const GLOBAL_REQUIRED_TABLES: &[&str] = &[
+    "app_settings",
+    "catalog_meta",
+    "catalog_sections",
+    "catalog_garments",
+    "catalog_size_groups",
+    "catalog_dimensions",
+    "catalog_sizes",
+    "catalog_measurements",
+    "model_families",
+    "model_revisions",
+    "project_index",
+    "project_model_usage",
+];
 
 /// Active SQLite durability settings reported by an open [`GlobalStore`].
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -78,13 +100,17 @@ pub struct ProjectIndexEntry {
     pub db_filename: String,
 }
 
-/// Explicit error taxonomy for global SQLite persistence and migrations.
+/// Explicit error taxonomy for local SQLite persistence, projects, relinking, and migrations.
 #[derive(Debug)]
 pub enum StoreError {
     Sqlite(rusqlite::Error),
     Io(std::io::Error),
     Catalog(CatalogError),
     Art(ArtError),
+    Project(ProjectError),
+    Approval(ApprovalError),
+    Binding(BindingError),
+    BatchStore(grade_batch_store::StoreError),
     InvalidInput(String),
     PathSecurity(String),
     TargetAlreadyExists(String),
@@ -99,6 +125,12 @@ pub enum StoreError {
         detail: String,
     },
     CorruptedStore(String),
+    EmptyProjectStore,
+    ProjectIdentityMismatch {
+        expected: ProjectId,
+        found: ProjectId,
+    },
+    MasterFileNotFound(PathBuf),
     ModelRevisionNotFound(Revision),
     ModelRevisionInUse {
         revision: Revision,
@@ -115,12 +147,16 @@ impl fmt::Display for StoreError {
             Self::Io(e) => write!(f, "io error: {e}"),
             Self::Catalog(e) => write!(f, "catalog domain error: {e:?}"),
             Self::Art(e) => write!(f, "art/model domain error: {e:?}"),
+            Self::Project(e) => write!(f, "project domain error: {e:?}"),
+            Self::Approval(e) => write!(f, "approval domain error: {e:?}"),
+            Self::Binding(e) => write!(f, "binding domain error: {e:?}"),
+            Self::BatchStore(e) => write!(f, "co-located batch store error: {e}"),
             Self::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             Self::PathSecurity(msg) => write!(f, "path security error: {msg}"),
             Self::TargetAlreadyExists(p) => write!(f, "target already exists: {p}"),
             Self::UnsupportedSchemaVersion { found, supported } => write!(
                 f,
-                "unsupported global store schema version {found} (supported up to {supported})"
+                "unsupported store schema version {found} (supported up to {supported})"
             ),
             Self::MigrationFailed {
                 from_version,
@@ -132,7 +168,22 @@ impl fmt::Display for StoreError {
                 "schema migration {from_version}->{to_version} failed ({detail}); backup: {:?}",
                 backup_path
             ),
-            Self::CorruptedStore(msg) => write!(f, "corrupted global store: {msg}"),
+            Self::CorruptedStore(msg) => write!(f, "corrupted store: {msg}"),
+            Self::EmptyProjectStore => {
+                write!(
+                    f,
+                    "project database has not been initialized with project data"
+                )
+            }
+            Self::ProjectIdentityMismatch { expected, found } => write!(
+                f,
+                "project identity mismatch: expected '{}', found '{}'",
+                expected.as_str(),
+                found.as_str()
+            ),
+            Self::MasterFileNotFound(path) => {
+                write!(f, "master artwork file not found: '{}'", path.display())
+            }
             Self::ModelRevisionNotFound(rev) => {
                 write!(
                     f,
@@ -158,6 +209,7 @@ impl std::error::Error for StoreError {
         match self {
             Self::Sqlite(e) => Some(e),
             Self::Io(e) => Some(e),
+            Self::BatchStore(e) => Some(e),
             _ => None,
         }
     }
@@ -187,12 +239,22 @@ impl From<ArtError> for StoreError {
     }
 }
 
-/// One forward-only atomic migration step between adjacent schema versions.
-#[derive(Clone, Copy)]
-pub(crate) struct MigrationStep {
-    pub from_version: i64,
-    pub to_version: i64,
-    pub apply: fn(&Transaction<'_>) -> Result<(), StoreError>,
+impl From<ProjectError> for StoreError {
+    fn from(value: ProjectError) -> Self {
+        Self::Project(value)
+    }
+}
+
+impl From<ApprovalError> for StoreError {
+    fn from(value: ApprovalError) -> Self {
+        Self::Approval(value)
+    }
+}
+
+impl From<BindingError> for StoreError {
+    fn from(value: BindingError) -> Self {
+        Self::Binding(value)
+    }
 }
 
 const GLOBAL_MIGRATIONS: &[MigrationStep] = &[];
@@ -223,74 +285,20 @@ impl GlobalStore {
         target_version: i64,
         migrations: &[MigrationStep],
     ) -> Result<Self, StoreError> {
-        let db_path = security::prepare_database_path(db_path)?;
-
-        // Read-only preflight on any existing file so unsupported future DBs or foreign SQLite
-        // files are rejected without rewriting a single byte (not even WAL header flags).
-        if fs::symlink_metadata(&db_path).is_ok() {
-            preflight_existing_db_readonly(&db_path, target_version)?;
-        }
-
-        let mut conn = Connection::open(&db_path)?;
-        configure_connection(&conn)?;
-
-        let current_version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        let mut last_migration_backup = None;
-
-        if current_version < 0 {
-            return Err(StoreError::CorruptedStore(format!(
-                "invalid negative SQLite user_version {current_version}"
-            )));
-        } else if current_version == 0 {
-            let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let recheck: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-            if recheck == 0 {
-                ensure_empty_sqlite_master(&tx)?;
-                init_schema_v1(&tx)?;
-            } else {
-                verify_application_id_tx(&tx)?;
-            }
-            tx.commit()?;
-
-            let post_init: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
-            if post_init < 1 {
-                return Err(StoreError::CorruptedStore(format!(
-                    "unexpected schema version {post_init} after initialization"
-                )));
-            } else if post_init > target_version {
-                return Err(StoreError::UnsupportedSchemaVersion {
-                    found: post_init,
-                    supported: target_version,
-                });
-            } else if post_init < target_version {
-                last_migration_backup =
-                    run_migrations(&mut conn, &db_path, post_init, target_version, migrations)?;
-            }
-        } else if current_version < target_version {
-            verify_application_id(&conn)?;
-            last_migration_backup = run_migrations(
-                &mut conn,
-                &db_path,
-                current_version,
-                target_version,
-                migrations,
-            )?;
-        } else if current_version > target_version {
-            return Err(StoreError::UnsupportedSchemaVersion {
-                found: current_version,
-                supported: target_version,
-            });
-        } else {
-            verify_application_id(&conn)?;
-        }
-
-        let store = Self {
+        let (conn, db_path, last_migration_backup) = db::open_versioned_db(
+            db_path,
+            target_version,
+            GLOBAL_STORE_APPLICATION_ID,
+            GLOBAL_STORE_KIND,
+            GLOBAL_REQUIRED_TABLES,
+            init_schema_v1,
+            migrations,
+        )?;
+        Ok(Self {
             conn,
             db_path,
             last_migration_backup,
-        };
-        store.verify_integrity()?;
-        Ok(store)
+        })
     }
 
     /// Returns the receipt of the automatic backup created if a schema migration ran during `open`.
@@ -305,29 +313,12 @@ impl GlobalStore {
 
     /// Queries the active SQLite durability settings (`journal_mode`, `synchronous`, `foreign_keys`, `user_version`).
     pub fn durability_status(&self) -> Result<DurabilityStatus, StoreError> {
-        let journal_mode: String = self
-            .conn
-            .query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
-        let synchronous: i64 = self
-            .conn
-            .query_row("PRAGMA synchronous", [], |row| row.get(0))?;
-        let fk: i64 = self
-            .conn
-            .query_row("PRAGMA foreign_keys", [], |row| row.get(0))?;
-        let schema_version: i64 = self
-            .conn
-            .query_row("PRAGMA user_version", [], |row| row.get(0))?;
-        Ok(DurabilityStatus {
-            journal_mode,
-            synchronous,
-            foreign_keys: fk != 0,
-            schema_version,
-        })
+        db::durability_status(&self.conn)
     }
 
     /// Verifies SQLite B-tree and foreign-key integrity on the open database.
     pub fn verify_integrity(&self) -> Result<(), StoreError> {
-        verify_connection_integrity(&self.conn)
+        db::verify_connection_integrity(&self.conn)
     }
 
     /// Creates a consistent, verified standalone SQLite backup at `backup_path` via `VACUUM INTO`.
@@ -338,7 +329,12 @@ impl GlobalStore {
         &self,
         backup_path: impl AsRef<Path>,
     ) -> Result<BackupReceipt, StoreError> {
-        create_verified_backup(&self.conn, backup_path.as_ref())
+        db::create_verified_backup(
+            &self.conn,
+            backup_path.as_ref(),
+            GLOBAL_STORE_APPLICATION_ID,
+            GLOBAL_STORE_KIND,
+        )
     }
 
     // -------------------------------------------------------------------------
@@ -1187,6 +1183,8 @@ impl GlobalStore {
                     "unsafe db_filename in project_index for '{id}': {e}"
                 ))
             })?;
+            validate_stored_optional_text(client.as_deref(), "client_reference", &id)?;
+            validate_stored_optional_text(desc.as_deref(), "description", &id)?;
             out.push(ProjectIndexEntry {
                 project_id: ProjectId::new(id),
                 display_name: name,
@@ -1321,312 +1319,304 @@ impl GlobalStore {
         tx.commit()?;
         Ok(())
     }
-}
 
-// -----------------------------------------------------------------------------
-// Schema initialization, migration engine, and backup helpers
-// -----------------------------------------------------------------------------
-
-struct ReadTxGuard<'a> {
-    conn: &'a Connection,
-    finished: bool,
-}
-
-impl<'a> ReadTxGuard<'a> {
-    fn begin(conn: &'a Connection) -> Result<Self, StoreError> {
-        conn.execute_batch("BEGIN DEFERRED")?;
-        Ok(Self {
-            conn,
-            finished: false,
-        })
+    /// Looks up one registered project entry by its stable `project_id`, validating every field.
+    pub fn project_index_entry(
+        &self,
+        project_id: &ProjectId,
+    ) -> Result<Option<ProjectIndexEntry>, StoreError> {
+        let guard = ReadTxGuard::begin(&self.conn)?;
+        let row = self
+            .conn
+            .query_row(
+                "SELECT project_id, display_name, client_reference, description, editor_preference, db_filename
+                 FROM project_index WHERE project_id = ?1",
+                params![project_id.as_str()],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<String>>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                        r.get::<_, String>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        guard.finish()?;
+        let Some((id, name, client, desc, editor, db_file)) = row else {
+            return Ok(None);
+        };
+        if id.trim().is_empty() || id.trim() != id || id.chars().any(char::is_control) {
+            return Err(StoreError::CorruptedStore(format!(
+                "invalid project_id '{id}' in project_index"
+            )));
+        }
+        if name.trim().is_empty() || name.trim() != name {
+            return Err(StoreError::CorruptedStore(format!(
+                "invalid display_name '{name}' in project_index for '{id}'"
+            )));
+        }
+        security::validate_db_filename(&db_file).map_err(|e| {
+            StoreError::CorruptedStore(format!(
+                "unsafe db_filename in project_index for '{id}': {e}"
+            ))
+        })?;
+        validate_stored_optional_text(client.as_deref(), "client_reference", &id)?;
+        validate_stored_optional_text(desc.as_deref(), "description", &id)?;
+        Ok(Some(ProjectIndexEntry {
+            project_id: ProjectId::new(id),
+            display_name: name,
+            client_reference: client,
+            description: desc,
+            editor_preference: editor.as_deref().map(decode_editor).transpose()?,
+            db_filename: db_file,
+        }))
     }
 
-    fn finish(mut self) -> Result<(), StoreError> {
-        self.conn.execute_batch("COMMIT")?;
-        self.finished = true;
+    /// Checks whether `db_filename` is already claimed (case-insensitively) by a registered project.
+    pub(crate) fn db_filename_in_use(
+        &self,
+        db_filename: &str,
+    ) -> Result<Option<ProjectId>, StoreError> {
+        let guard = ReadTxGuard::begin(&self.conn)?;
+        let owner: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT project_id FROM project_index WHERE db_filename = ?1 COLLATE NOCASE",
+                params![db_filename],
+                |r| r.get(0),
+            )
+            .optional()?;
+        guard.finish()?;
+        Ok(owner.map(ProjectId::new))
+    }
+
+    /// Protects every revision in `revisions` by adding them to `project_model_usage` (union with
+    /// existing references) BEFORE mutating a project database so a crash mid-save can never
+    /// expose an actively referenced revision to manual deletion (`D01` Option 1).
+    pub(crate) fn add_project_model_references(
+        &mut self,
+        project_id: &ProjectId,
+        revisions: &[Revision],
+    ) -> Result<(), StoreError> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM project_index WHERE project_id = ?1",
+                params![project_id.as_str()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_none() {
+            return Err(StoreError::ProjectNotFound(project_id.clone()));
+        }
+        for rev in revisions {
+            let model_key = normalize_search_key(rev.name.trim());
+            let version_i64 = i64::try_from(rev.version).map_err(|_| {
+                StoreError::InvalidInput(format!("invalid revision version {}", rev.version))
+            })?;
+            let stored: Option<String> = tx
+                .query_row(
+                    "SELECT model_name FROM model_revisions WHERE model_key = ?1 AND version = ?2",
+                    params![model_key, version_i64],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if stored.as_deref() != Some(rev.name.as_str()) {
+                return Err(StoreError::ModelRevisionNotFound(rev.clone()));
+            }
+            tx.execute(
+                "INSERT OR IGNORE INTO project_model_usage (project_id, model_key, version)
+                 VALUES (?1, ?2, ?3)",
+                params![project_id.as_str(), model_key, version_i64],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Checks read-only that every model revision in `revisions` exists in `model_revisions`.
+    pub(crate) fn validate_revisions_exist(
+        &self,
+        revisions: &[Revision],
+    ) -> Result<(), StoreError> {
+        let guard = ReadTxGuard::begin(&self.conn)?;
+        for rev in revisions {
+            let model_key = normalize_search_key(rev.name.trim());
+            let version_i64 = i64::try_from(rev.version).map_err(|_| {
+                StoreError::InvalidInput(format!("invalid revision version {}", rev.version))
+            })?;
+            let stored: Option<String> = self
+                .conn
+                .query_row(
+                    "SELECT model_name FROM model_revisions WHERE model_key = ?1 AND version = ?2",
+                    params![model_key, version_i64],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if stored.as_deref() != Some(rev.name.as_str()) {
+                return Err(StoreError::ModelRevisionNotFound(rev.clone()));
+            }
+        }
+        guard.finish()?;
+        Ok(())
+    }
+
+    /// Registers a new project AND its initial model revision usage in one atomic transaction.
+    pub(crate) fn register_project_with_references(
+        &mut self,
+        entry: &ProjectIndexEntry,
+        revisions: &[Revision],
+    ) -> Result<(), StoreError> {
+        let proj_id = entry.project_id.as_str();
+        if proj_id.trim().is_empty()
+            || proj_id.trim() != proj_id
+            || proj_id.chars().any(char::is_control)
+        {
+            return Err(StoreError::InvalidInput(
+                "project_id cannot be blank, untrimmed, or contain control characters".to_string(),
+            ));
+        }
+        let display_name = entry.display_name.trim();
+        if display_name.is_empty() {
+            return Err(StoreError::InvalidInput(
+                "project display_name cannot be blank".to_string(),
+            ));
+        }
+        security::validate_db_filename(&entry.db_filename)?;
+
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM project_index WHERE project_id = ?1",
+                params![proj_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if exists.is_some() {
+            return Err(StoreError::DuplicateProject(entry.project_id.clone()));
+        }
+        let dup_filename: Option<String> = tx
+            .query_row(
+                "SELECT project_id FROM project_index WHERE db_filename = ?1 COLLATE NOCASE",
+                params![entry.db_filename],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(owner) = dup_filename {
+            return Err(StoreError::InvalidInput(format!(
+                "database filename '{}' collides (case-insensitively) with project '{owner}'",
+                entry.db_filename
+            )));
+        }
+        let max_order: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) FROM project_index",
+            [],
+            |r| r.get(0),
+        )?;
+        let next_order = max_order
+            .checked_add(1)
+            .ok_or_else(|| StoreError::CorruptedStore("project sort_order overflow".to_string()))?;
+        tx.execute(
+            "INSERT INTO project_index
+             (project_id, display_name, client_reference, description, editor_preference, db_filename, sort_order)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                proj_id,
+                display_name,
+                normalize_optional_str(entry.client_reference.as_deref()),
+                normalize_optional_str(entry.description.as_deref()),
+                entry.editor_preference.map(encode_editor),
+                entry.db_filename,
+                next_order,
+            ],
+        )?;
+        replace_project_model_usage_tx(&tx, &entry.project_id, revisions)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Updates a registered project's metadata AND its model revision references atomically.
+    pub(crate) fn update_project_metadata_and_references(
+        &mut self,
+        entry: &ProjectIndexEntry,
+        revisions: &[Revision],
+    ) -> Result<(), StoreError> {
+        let display_name = entry.display_name.trim();
+        if display_name.is_empty() {
+            return Err(StoreError::InvalidInput(
+                "project display_name cannot be blank".to_string(),
+            ));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE project_index
+             SET display_name = ?1, client_reference = ?2, description = ?3, editor_preference = ?4
+             WHERE project_id = ?5",
+            params![
+                display_name,
+                normalize_optional_str(entry.client_reference.as_deref()),
+                normalize_optional_str(entry.description.as_deref()),
+                entry.editor_preference.map(encode_editor),
+                entry.project_id.as_str(),
+            ],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::ProjectNotFound(entry.project_id.clone()));
+        }
+        replace_project_model_usage_tx(&tx, &entry.project_id, revisions)?;
+        tx.commit()?;
         Ok(())
     }
 }
 
-impl Drop for ReadTxGuard<'_> {
-    fn drop(&mut self) {
-        if !self.finished {
-            let _ = self.conn.execute_batch("ROLLBACK");
-        }
-    }
-}
-
-fn preflight_existing_db_readonly(db_path: &Path, target_version: i64) -> Result<(), StoreError> {
-    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let ro = Connection::open_with_flags(db_path, flags)?;
-    let version: i64 = ro.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version < 0 {
-        return Err(StoreError::CorruptedStore(format!(
-            "invalid negative SQLite user_version {version}"
-        )));
-    }
-    if version > target_version {
-        return Err(StoreError::UnsupportedSchemaVersion {
-            found: version,
-            supported: target_version,
-        });
-    }
-    let app_id: i32 = ro.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-    if version == 0 {
-        let obj_count: i64 = ro.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'index', 'trigger', 'view')",
-            [],
-            |r| r.get(0),
-        )?;
-        if obj_count > 0 || (app_id != 0 && app_id != GLOBAL_STORE_APPLICATION_ID) {
-            return Err(StoreError::CorruptedStore(
-                "refusing to initialize non-empty or foreign SQLite database as Grade global store"
-                    .to_string(),
-            ));
-        }
-    } else if app_id != GLOBAL_STORE_APPLICATION_ID {
-        return Err(StoreError::CorruptedStore(format!(
-            "SQLite database is not a Grade global store (application_id={app_id:#x}, expected {GLOBAL_STORE_APPLICATION_ID:#x})"
-        )));
-    }
-    Ok(())
-}
-
-fn ensure_empty_sqlite_master(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    let obj_count: i64 = tx.query_row(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('table', 'index', 'trigger', 'view')",
-        [],
-        |r| r.get(0),
+fn replace_project_model_usage_tx(
+    tx: &Transaction<'_>,
+    project_id: &ProjectId,
+    revisions: &[Revision],
+) -> Result<(), StoreError> {
+    tx.execute(
+        "DELETE FROM project_model_usage WHERE project_id = ?1",
+        params![project_id.as_str()],
     )?;
-    if obj_count > 0 {
-        return Err(StoreError::CorruptedStore(
-            "refusing to initialize non-empty foreign SQLite database".to_string(),
-        ));
-    }
-    Ok(())
-}
-
-fn verify_application_id(conn: &Connection) -> Result<(), StoreError> {
-    let app_id: i32 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-    if app_id != GLOBAL_STORE_APPLICATION_ID {
-        return Err(StoreError::CorruptedStore(format!(
-            "SQLite database is not a Grade global store (application_id={app_id:#x}, expected {GLOBAL_STORE_APPLICATION_ID:#x})"
-        )));
-    }
-    Ok(())
-}
-
-fn verify_application_id_tx(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    let app_id: i32 = tx.query_row("PRAGMA application_id", [], |r| r.get(0))?;
-    if app_id != GLOBAL_STORE_APPLICATION_ID {
-        return Err(StoreError::CorruptedStore(format!(
-            "SQLite database is not a Grade global store (application_id={app_id:#x}, expected {GLOBAL_STORE_APPLICATION_ID:#x})"
-        )));
-    }
-    Ok(())
-}
-
-fn configure_connection(conn: &Connection) -> Result<(), StoreError> {
-    conn.execute_batch(
-        "PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;
-         PRAGMA synchronous = FULL;",
-    )?;
-    let journal_mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
-    if !journal_mode.eq_ignore_ascii_case("wal") {
-        return Err(StoreError::CorruptedStore(format!(
-            "expected SQLite WAL journal mode, got '{journal_mode}'"
-        )));
-    }
-    Ok(())
-}
-
-fn verify_connection_integrity(conn: &Connection) -> Result<(), StoreError> {
-    let mut stmt = conn.prepare("PRAGMA integrity_check")?;
-    let messages: Vec<String> = stmt
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<Result<_, _>>()?;
-    if messages.as_slice() != ["ok"] {
-        return Err(StoreError::CorruptedStore(format!(
-            "SQLite integrity_check failed: {}",
-            messages.join("; ")
-        )));
-    }
-    let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
-    let fk_violations: usize = fk_stmt.query_map([], |_| Ok(()))?.count();
-    if fk_violations > 0 {
-        return Err(StoreError::CorruptedStore(format!(
-            "SQLite foreign_key_check detected {fk_violations} violation(s)"
-        )));
-    }
-    Ok(())
-}
-
-fn verify_tx_foreign_keys(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    let mut fk_stmt = tx.prepare("PRAGMA foreign_key_check")?;
-    let fk_violations: usize = fk_stmt.query_map([], |_| Ok(()))?.count();
-    if fk_violations > 0 {
-        return Err(StoreError::CorruptedStore(format!(
-            "migration produced {fk_violations} foreign key violation(s)"
-        )));
-    }
-    Ok(())
-}
-
-fn create_verified_backup(
-    conn: &Connection,
-    backup_path: &Path,
-) -> Result<BackupReceipt, StoreError> {
-    let target_path = security::prepare_new_backup_path(backup_path)?;
-    let schema_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let (tmp_path, tmp_utf8) = security::allocate_sibling_vacuum_path(&target_path)?;
-
-    let res = (|| -> Result<BackupReceipt, StoreError> {
-        conn.execute("VACUUM INTO ?1", params![tmp_utf8])?;
-
-        // Verify the standalone staged backup strictly read-only so verification never mutates it.
-        let ro_flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let backup_conn = Connection::open_with_flags(&tmp_path, ro_flags)?;
-        backup_conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-        verify_connection_integrity(&backup_conn)?;
-        verify_application_id(&backup_conn)?;
-        let backup_ver: i64 = backup_conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if backup_ver != schema_version {
-            return Err(StoreError::CorruptedStore(format!(
-                "backup schema version {backup_ver} differs from source {schema_version}"
-            )));
+    let mut inserted = BTreeSet::new();
+    for rev in revisions {
+        let model_key = normalize_search_key(rev.name.trim());
+        let version_i64 = i64::try_from(rev.version).map_err(|_| {
+            StoreError::InvalidInput(format!("invalid revision version {}", rev.version))
+        })?;
+        let stored: Option<String> = tx
+            .query_row(
+                "SELECT model_name FROM model_revisions WHERE model_key = ?1 AND version = ?2",
+                params![model_key, version_i64],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if stored.as_deref() != Some(rev.name.as_str()) {
+            return Err(StoreError::ModelRevisionNotFound(rev.clone()));
         }
-        drop(backup_conn);
-
-        let (sha256, byte_len) = security::file_sha256_and_len(&tmp_path)?;
-        security::publish_new_file_no_overwrite(&tmp_path, &target_path)?;
-        Ok(BackupReceipt {
-            path: target_path,
-            schema_version,
-            sha256,
-            byte_len,
-        })
-    })();
-
-    if res.is_err() {
-        // Only ever delete our own temp staging file — never delete `backup_path`!
-        let _ = fs::remove_file(&tmp_path);
-    }
-    res
-}
-
-fn next_migration_backup_path(db_path: &Path, from_version: i64) -> PathBuf {
-    let parent = match db_path.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    let stem = db_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("grade-global");
-    loop {
-        let seq = BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(
-            "{stem}.pre-migration-v{from_version}-{}-{seq}.sqlite",
-            std::process::id()
-        ));
-        if fs::symlink_metadata(&candidate).is_err() {
-            return candidate;
+        if inserted.insert((model_key.clone(), version_i64)) {
+            tx.execute(
+                "INSERT INTO project_model_usage (project_id, model_key, version)
+                 VALUES (?1, ?2, ?3)",
+                params![project_id.as_str(), model_key, version_i64],
+            )?;
         }
     }
+    Ok(())
 }
 
-fn run_migrations(
-    conn: &mut Connection,
-    db_path: &Path,
-    from_version: i64,
-    target_version: i64,
-    steps: &[MigrationStep],
-) -> Result<Option<BackupReceipt>, StoreError> {
-    // Verify complete contiguous migration path before creating backup or mutating DB.
-    let mut plan = Vec::new();
-    let mut cursor = from_version;
-    while cursor < target_version {
-        let Some(step) = steps
-            .iter()
-            .find(|s| s.from_version == cursor && s.to_version == cursor + 1)
-        else {
-            return Err(StoreError::MigrationFailed {
-                from_version: cursor,
-                to_version: cursor + 1,
-                backup_path: None,
-                detail: format!(
-                    "no migration step registered from v{cursor} to v{}",
-                    cursor + 1
-                ),
-            });
-        };
-        plan.push(*step);
-        cursor += 1;
-    }
-
-    // Create verified consistent backup via VACUUM INTO before acquiring the migration write lock.
-    let backup_path = next_migration_backup_path(db_path, from_version);
-    let receipt = create_verified_backup(conn, &backup_path)?;
-
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    // Re-read user_version under the write lock to prevent concurrent double-application.
-    let tx_version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if tx_version == target_version {
-        tx.commit()?;
-        let _ = fs::remove_file(&receipt.path);
-        return Ok(None);
-    }
-    if tx_version > target_version {
-        drop(tx);
-        let _ = fs::remove_file(&receipt.path);
-        return Err(StoreError::UnsupportedSchemaVersion {
-            found: tx_version,
-            supported: target_version,
-        });
-    }
-    if tx_version < from_version {
-        return Err(StoreError::CorruptedStore(format!(
-            "schema version regressed concurrently from {from_version} to {tx_version}"
-        )));
-    }
-
-    for step in plan.into_iter().filter(|s| s.from_version >= tx_version) {
-        if let Err(err) = (step.apply)(&tx) {
-            return Err(StoreError::MigrationFailed {
-                from_version: step.from_version,
-                to_version: step.to_version,
-                backup_path: Some(receipt.path),
-                detail: err.to_string(),
-            });
-        }
-        tx.pragma_update(None, "user_version", step.to_version)
-            .map_err(|err| StoreError::MigrationFailed {
-                from_version: step.from_version,
-                to_version: step.to_version,
-                backup_path: Some(receipt.path.clone()),
-                detail: err.to_string(),
-            })?;
-    }
-
-    // Verify foreign-key integrity inside the transaction before committing the upgrade.
-    if let Err(err) = verify_tx_foreign_keys(&tx) {
-        return Err(StoreError::MigrationFailed {
-            from_version: tx_version,
-            to_version: target_version,
-            backup_path: Some(receipt.path),
-            detail: err.to_string(),
-        });
-    }
-
-    tx.commit().map_err(|err| StoreError::MigrationFailed {
-        from_version: tx_version,
-        to_version: target_version,
-        backup_path: Some(receipt.path.clone()),
-        detail: err.to_string(),
-    })?;
-    Ok(Some(receipt))
-}
+// -----------------------------------------------------------------------------
+// Schema initialization
+// -----------------------------------------------------------------------------
 
 fn init_schema_v1(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute_batch(&format!(
@@ -1913,7 +1903,7 @@ fn decode_unit(raw: &str) -> Result<MeasurementUnit, StoreError> {
     }
 }
 
-fn encode_editor(pref: EditorPreference) -> &'static str {
+pub(crate) fn encode_editor(pref: EditorPreference) -> &'static str {
     match pref {
         EditorPreference::TraceDraw => "tracedraw",
         EditorPreference::CorelDraw => "coreldraw",
@@ -1921,7 +1911,7 @@ fn encode_editor(pref: EditorPreference) -> &'static str {
     }
 }
 
-fn decode_editor(raw: &str) -> Result<EditorPreference, StoreError> {
+pub(crate) fn decode_editor(raw: &str) -> Result<EditorPreference, StoreError> {
     match raw {
         "tracedraw" => Ok(EditorPreference::TraceDraw),
         "coreldraw" => Ok(EditorPreference::CorelDraw),
@@ -2044,23 +2034,38 @@ fn decode_dimension_value(kind: &str, value: f64) -> Result<DimensionValue, Stor
     }
 }
 
+fn validate_stored_optional_text(
+    value: Option<&str>,
+    field: &str,
+    project_id: &str,
+) -> Result<(), StoreError> {
+    if let Some(raw) = value
+        && (raw.trim().is_empty() || raw.trim() != raw)
+    {
+        return Err(StoreError::CorruptedStore(format!(
+            "invalid {field} in project_index for '{project_id}'"
+        )));
+    }
+    Ok(())
+}
+
 fn normalize_optional_str(raw: Option<&str>) -> Option<String> {
     raw.map(str::trim)
         .filter(|s| !s.is_empty())
         .map(ToOwned::to_owned)
 }
 
-fn u64_to_i64(value: u64, label: &str) -> Result<i64, StoreError> {
+pub(crate) fn u64_to_i64(value: u64, label: &str) -> Result<i64, StoreError> {
     i64::try_from(value)
         .map_err(|_| StoreError::InvalidInput(format!("{label} exceeds SQLite integer range")))
 }
 
-fn usize_to_i64(value: usize, label: &str) -> Result<i64, StoreError> {
+pub(crate) fn usize_to_i64(value: usize, label: &str) -> Result<i64, StoreError> {
     i64::try_from(value)
         .map_err(|_| StoreError::InvalidInput(format!("{label} exceeds SQLite integer range")))
 }
 
-fn i64_to_u64(value: i64, label: &str) -> Result<u64, StoreError> {
+pub(crate) fn i64_to_u64(value: i64, label: &str) -> Result<u64, StoreError> {
     u64::try_from(value)
         .map_err(|_| StoreError::CorruptedStore(format!("negative integer for {label}: {value}")))
 }
@@ -2069,9 +2074,13 @@ fn i64_to_u64(value: i64, label: &str) -> Result<u64, StoreError> {
 mod tests {
     use super::*;
     use grade_core::art::{Operation, Origin};
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static UNIT_BACKUP_SEQ: AtomicU64 = AtomicU64::new(1);
 
     fn test_temp_dir(prefix: &str) -> PathBuf {
-        let seq = BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let seq = UNIT_BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "grade-store-unit-{prefix}-{}-{seq}",
             std::process::id()

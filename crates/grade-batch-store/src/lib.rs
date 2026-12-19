@@ -20,10 +20,12 @@ use grade_core::batch::{
     ReconciliationReport, UnitFailure, UnitId, UnitStatus, UnitWorkItem,
 };
 use grade_core::records::RecordId;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use sha2::{Digest, Sha256};
 
 const SCHEMA_VERSION: i64 = 1;
+const COLOCATED_PROJECT_APPLICATION_ID: i32 = 0x4752_4450;
+const SQLITE_SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 const STAGING_ROOT_NAME: &str = ".grade-staging";
 static STAGING_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -145,7 +147,7 @@ impl BatchStore {
         let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         match version {
             0 => init_schema_tx(&tx)?,
-            SCHEMA_VERSION => {}
+            SCHEMA_VERSION => verify_batch_tables_present_tx(&tx)?,
             other => {
                 return Err(StoreError::CorruptedStore(format!(
                     "unsupported batch store schema version {other}"
@@ -154,6 +156,64 @@ impl BatchStore {
         }
         tx.commit()?;
 
+        Ok(Self { conn })
+    }
+
+    /// Opens an existing SQLite database whose batch tables are co-located inside a per-project
+    /// database (`decisoes_tecnologicas_e_licenciamento.txt §6`, `D01`).
+    ///
+    /// Enforces symlink/reparse-point confinement on every path prefix, the target file, and all
+    /// SQLite sidecars (`-wal`, `-shm`, `-journal`), preflights the database read-only before
+    /// enabling WAL (leaving foreign or future-version databases byte-for-byte untouched), and
+    /// verifies `user_version == 1`, expected `application_id`, required tables, and integrity.
+    pub fn open_colocated(db_path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let db_path = db_path.as_ref();
+        validate_colocated_db_path(db_path)?;
+
+        // Read-only preflight before opening read-write or mutating journal_mode to WAL.
+        {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let ro = Connection::open_with_flags(db_path, flags)?;
+            let version: i64 = ro.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            if version != SCHEMA_VERSION {
+                return Err(StoreError::CorruptedStore(format!(
+                    "unsupported co-located batch database schema version {version} (expected {SCHEMA_VERSION})"
+                )));
+            }
+            let app_id: i32 = ro.query_row("PRAGMA application_id", [], |row| row.get(0))?;
+            if app_id != 0 && app_id != COLOCATED_PROJECT_APPLICATION_ID {
+                return Err(StoreError::CorruptedStore(format!(
+                    "co-located database has unexpected application_id {app_id:#x}"
+                )));
+            }
+            verify_batch_tables_present_conn(&ro)?;
+        }
+
+        let mut conn = Connection::open(db_path)?;
+        conn.execute_batch(
+            "PRAGMA foreign_keys = ON;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA synchronous = FULL;",
+        )?;
+        let journal_mode: String =
+            conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        if !journal_mode.eq_ignore_ascii_case("wal") {
+            return Err(StoreError::CorruptedStore(format!(
+                "expected SQLite WAL journal mode, got '{journal_mode}'"
+            )));
+        }
+
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version != SCHEMA_VERSION {
+            return Err(StoreError::CorruptedStore(format!(
+                "unsupported co-located batch database schema version {version} (expected {SCHEMA_VERSION})"
+            )));
+        }
+        verify_batch_tables_present_tx(&tx)?;
+        tx.commit()?;
+
+        verify_connection_integrity(&conn)?;
         Ok(Self { conn })
     }
 
@@ -795,9 +855,14 @@ impl BatchStore {
     }
 }
 
-fn init_schema_tx(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+/// Ensures the three durable batch tables (`batch_jobs`, `batch_units`, `batch_files`) exist
+/// inside an open SQLite transaction (`decisoes_tecnologicas_e_licenciamento.txt §6`, `D01`).
+///
+/// Used both by standalone [`BatchStore::open`] and by per-project SQLite initialization so
+/// project data and batch checkpoints share one authoritative DDL without duplication.
+pub fn ensure_batch_tables_tx(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
     tx.execute_batch(
-        "CREATE TABLE batch_jobs (
+        "CREATE TABLE IF NOT EXISTS batch_jobs (
             job_id TEXT PRIMARY KEY,
             destination_dir TEXT NOT NULL,
             format TEXT NOT NULL,
@@ -813,7 +878,7 @@ fn init_schema_tx(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
             status TEXT NOT NULL,
             pre_cancel_status TEXT
         );
-        CREATE TABLE batch_units (
+        CREATE TABLE IF NOT EXISTS batch_units (
             job_id TEXT NOT NULL REFERENCES batch_jobs(job_id) ON DELETE CASCADE,
             unit_id INTEGER NOT NULL,
             record_id TEXT NOT NULL,
@@ -829,7 +894,7 @@ fn init_schema_tx(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
             review_reason TEXT,
             PRIMARY KEY (job_id, unit_id)
         );
-        CREATE TABLE batch_files (
+        CREATE TABLE IF NOT EXISTS batch_files (
             job_id TEXT NOT NULL,
             unit_id INTEGER NOT NULL,
             file_order INTEGER NOT NULL,
@@ -848,9 +913,152 @@ fn init_schema_tx(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
             review_reason TEXT,
             PRIMARY KEY (job_id, unit_id, piece_id),
             FOREIGN KEY (job_id, unit_id) REFERENCES batch_units(job_id, unit_id) ON DELETE CASCADE
-        );
-        PRAGMA user_version = 1;",
+        );",
     )?;
+    Ok(())
+}
+
+fn verify_batch_tables_present_conn(conn: &Connection) -> Result<(), StoreError> {
+    for table in ["batch_jobs", "batch_units", "batch_files"] {
+        let found: Option<String> = conn
+            .query_row(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                params![table],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if found.is_none() {
+            return Err(StoreError::CorruptedStore(format!(
+                "missing required batch table '{table}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn verify_batch_tables_present_tx(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    verify_batch_tables_present_conn(tx)
+}
+
+fn verify_connection_integrity(conn: &Connection) -> Result<(), StoreError> {
+    let mut stmt = conn.prepare("PRAGMA integrity_check")?;
+    let messages: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<Result<_, _>>()?;
+    if messages.as_slice() != ["ok"] {
+        return Err(StoreError::CorruptedStore(format!(
+            "SQLite integrity_check failed: {}",
+            messages.join("; ")
+        )));
+    }
+    let mut fk_stmt = conn.prepare("PRAGMA foreign_key_check")?;
+    let fk_violations: usize = fk_stmt.query_map([], |_| Ok(()))?.count();
+    if fk_violations > 0 {
+        return Err(StoreError::CorruptedStore(format!(
+            "SQLite foreign_key_check detected {fk_violations} violation(s)"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_colocated_db_path(db_path: &Path) -> Result<(), StoreError> {
+    let raw = db_path.to_str().ok_or_else(|| {
+        StoreError::PathConfinement("co-located database path must be valid UTF-8".to_string())
+    })?;
+    if raw.trim().is_empty()
+        || raw.contains('\0')
+        || raw.chars().any(char::is_control)
+        || raw.trim().eq_ignore_ascii_case(":memory:")
+    {
+        return Err(StoreError::PathConfinement(format!(
+            "invalid co-located database path '{}'",
+            db_path.display()
+        )));
+    }
+    if db_path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(StoreError::PathConfinement(format!(
+            "co-located database path must not contain traversal: '{}'",
+            db_path.display()
+        )));
+    }
+
+    // Walk every existing ancestor prefix top-down to reject symlinks and NTFS junctions.
+    if let Some(parent) = db_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        verify_no_symlink_or_reparse_in_prefixes(parent)?;
+    }
+
+    let meta = fs::symlink_metadata(db_path)?;
+    if is_symlink_or_reparse(&meta) || !meta.is_file() {
+        return Err(StoreError::PathConfinement(format!(
+            "co-located batch database '{}' is a symlink/reparse point or not a regular file",
+            db_path.display()
+        )));
+    }
+
+    for suffix in SQLITE_SIDECARS {
+        let mut sidecar = db_path.as_os_str().to_os_string();
+        sidecar.push(suffix);
+        let sidecar_path = PathBuf::from(sidecar);
+        match fs::symlink_metadata(&sidecar_path) {
+            Ok(m) => {
+                if is_symlink_or_reparse(&m) || !m.is_file() {
+                    return Err(StoreError::PathConfinement(format!(
+                        "refusing unsafe SQLite sidecar '{}'",
+                        sidecar_path.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(StoreError::Io(err)),
+        }
+    }
+    Ok(())
+}
+
+fn verify_no_symlink_or_reparse_in_prefixes(path: &Path) -> Result<(), StoreError> {
+    let mut prefix = PathBuf::new();
+    for comp in path.components() {
+        prefix.push(comp.as_os_str());
+        if matches!(
+            comp,
+            Component::Prefix(_) | Component::RootDir | Component::CurDir
+        ) {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if matches!(prefix.to_str(), Some("/var" | "/tmp" | "/etc")) {
+            continue;
+        }
+        match fs::symlink_metadata(&prefix) {
+            Ok(meta) => {
+                if is_symlink_or_reparse(&meta) {
+                    return Err(StoreError::PathConfinement(format!(
+                        "ancestor directory '{}' is a symlink or reparse point",
+                        prefix.display()
+                    )));
+                }
+                if !meta.is_dir() {
+                    return Err(StoreError::PathConfinement(format!(
+                        "ancestor path '{}' is not a directory",
+                        prefix.display()
+                    )));
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => break,
+            Err(err) => return Err(StoreError::Io(err)),
+        }
+    }
+    Ok(())
+}
+
+fn init_schema_tx(tx: &rusqlite::Transaction<'_>) -> Result<(), StoreError> {
+    ensure_batch_tables_tx(tx)?;
+    tx.execute_batch("PRAGMA user_version = 1;")?;
     Ok(())
 }
 

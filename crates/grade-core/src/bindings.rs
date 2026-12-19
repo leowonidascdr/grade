@@ -108,6 +108,24 @@ pub struct Binding {
     pub status: BindingStatus,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MasterRelinkOutcome {
+    /// Candidate file has the exact same content fingerprint (`SHA-256`); saved reference updated safely.
+    SameContentRelinked {
+        previous_reference: String,
+        updated_reference: String,
+        fingerprint: String,
+    },
+    /// Candidate file has a different content fingerprint (even with the same filename in another path).
+    /// Silent substitution is refused: master stays unchanged under `MasterStatus::Changed`, dependent
+    /// bindings/areas/previews/preflight are invalidated, and explicit confirmation + revalidation is required.
+    DifferentContentBlocked {
+        expected_fingerprint: String,
+        observed_fingerprint: String,
+        candidate: MasterSource,
+    },
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BindingError {
     SessionNotReady(SessionState),
@@ -364,6 +382,82 @@ impl Bindings {
         (self.master, self.master_status) = (Some(obs.clone()), MasterStatus::Valid);
         self.invalidate(rev);
         Ok(())
+    }
+
+    /// Relinks a moved or missing master source strictly by content fingerprint (`MOD-04`, `D01`).
+    ///
+    /// Note: callers operating on a [`crate::art::Piece`] should call
+    /// [`crate::art::Piece::relink_master_candidate`] instead so any `Origin::BaseGrading`
+    /// graded pattern master references stay synchronized with `bindings.master()`.
+    ///
+    /// Never trusts filename alone:
+    /// - If `candidate.fingerprint` matches the linked master bit-for-bit, updates only the stored
+    ///   path reference safely. When `master_status` was already `Valid`, bindings and approval state
+    ///   stay intact; when previously `Missing` or `Changed` with bindings present, transitions to
+    ///   `MasterStatus::Unverified` so bindings are verified in the editor before production.
+    /// - If `candidate.fingerprint` differs, refuses silent replacement: keeps the original `master`
+    ///   intact, flags `MasterStatus::Changed(candidate)`, marks every binding `SourceChanged`, and
+    ///   invalidates dependent areas, previews, and preflight.
+    pub fn relink_master_candidate(
+        &mut self,
+        candidate: MasterSource,
+    ) -> Result<MasterRelinkOutcome, BindingError> {
+        validate_master(&candidate)?;
+        let Some(current) = self.master.clone() else {
+            return Err(BindingError::MasterNotSet);
+        };
+
+        if candidate.fingerprint == current.fingerprint {
+            let needs_rev_bump = matches!(
+                self.master_status,
+                MasterStatus::Missing | MasterStatus::Changed(_)
+            );
+            let next_rev = if needs_rev_bump {
+                Some(inc(self.invalidated.revision)?)
+            } else {
+                None
+            };
+
+            let updated_reference = candidate.reference;
+            let fingerprint = current.fingerprint;
+            self.master = Some(MasterSource {
+                reference: updated_reference.clone(),
+                fingerprint: fingerprint.clone(),
+            });
+
+            if let Some(rev) = next_rev {
+                if self.items.is_empty() {
+                    self.master_status = MasterStatus::Valid;
+                    self.invalidated.revision = rev;
+                } else {
+                    self.master_status = MasterStatus::Unverified;
+                    for item in &mut self.items {
+                        if item.status == BindingStatus::SourceMissing {
+                            item.status = BindingStatus::SourceChanged;
+                        }
+                    }
+                    self.invalidate(rev);
+                }
+            }
+
+            return Ok(MasterRelinkOutcome::SameContentRelinked {
+                previous_reference: current.reference,
+                updated_reference,
+                fingerprint,
+            });
+        }
+
+        let rev = inc(self.invalidated.revision)?;
+        self.master_status = MasterStatus::Changed(candidate.clone());
+        for item in &mut self.items {
+            item.status = BindingStatus::SourceChanged;
+        }
+        self.invalidate(rev);
+        Ok(MasterRelinkOutcome::DifferentContentBlocked {
+            expected_fingerprint: current.fingerprint,
+            observed_fingerprint: candidate.fingerprint.clone(),
+            candidate,
+        })
     }
 
     pub fn rebind(
