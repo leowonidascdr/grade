@@ -1,0 +1,9 @@
+[package]
+name = "grade-batch-runner"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+grade-core = { path = "../grade-core" }
+grade-batch-store = { path = "../grade-batch-store" }

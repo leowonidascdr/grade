@@ -592,6 +592,125 @@ impl BatchStore {
         Ok((job, report))
     }
 
+    /// Incremental O(1) SQLite checkpoint persisting only the job-level status, cancel guard,
+    /// and current batch size (`start`, `pause`, `resume`, `suspend`, `cancel`, `adjust_batch_size`).
+    pub fn checkpoint_job_state(&mut self, job_id: &str, job: &BatchJob) -> Result<(), StoreError> {
+        validate_job_id(job_id)?;
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated = tx.execute(
+            "UPDATE batch_jobs
+             SET status = ?1, pre_cancel_status = ?2, current_batch_size = ?3
+             WHERE job_id = ?4",
+            params![
+                encode_job_status(job.status()),
+                job.pre_cancel_status().map(encode_job_status),
+                to_sql_i64(job.current_batch_size().get(), "current_batch_size")?,
+                job_id,
+            ],
+        )?;
+        if updated != 1 {
+            return Err(StoreError::JobNotFound(job_id.to_string()));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Incremental O(1) SQLite checkpoint persisting job-level state and one unit's status
+    /// (`Pending` or `InProgress` only; transitions carrying file metadata must use
+    /// `checkpoint_file_state`, `stage_and_validate_file`, `publish_and_confirm_file`, or `save_job`).
+    pub fn checkpoint_unit_state(
+        &mut self,
+        job_id: &str,
+        job: &BatchJob,
+        unit_id: UnitId,
+    ) -> Result<(), StoreError> {
+        validate_job_id(job_id)?;
+        let unit = job.unit(unit_id).ok_or(BatchError::UnknownUnit(unit_id))?;
+        if !matches!(unit.status, UnitStatus::Pending | UnitStatus::InProgress) {
+            return Err(StoreError::CorruptedStore(format!(
+                "checkpoint_unit_state only supports Pending/InProgress transitions, got {:?}",
+                unit.status
+            )));
+        }
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let updated_job = tx.execute(
+            "UPDATE batch_jobs
+             SET status = ?1, pre_cancel_status = ?2, current_batch_size = ?3
+             WHERE job_id = ?4",
+            params![
+                encode_job_status(job.status()),
+                job.pre_cancel_status().map(encode_job_status),
+                to_sql_i64(job.current_batch_size().get(), "current_batch_size")?,
+                job_id,
+            ],
+        )?;
+        if updated_job != 1 {
+            return Err(StoreError::JobNotFound(job_id.to_string()));
+        }
+        let (u_status, u_review) = encode_unit_status(&unit.status);
+        let uid_sql = to_sql_i64_u64(unit.unit_id.0, "unit_id")?;
+        let updated_unit = tx.execute(
+            "UPDATE batch_units
+             SET status = ?1, review_reason = ?2
+             WHERE job_id = ?3 AND unit_id = ?4",
+            params![u_status, u_review, job_id, uid_sql],
+        )?;
+        if updated_unit != 1 {
+            return Err(StoreError::CorruptedStore(format!(
+                "missing batch_units row for job '{job_id}' unit {}",
+                unit.unit_id.0
+            )));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Atomically releases an unconfirmed active unit back to `Pending` (rolling back any Phase-A
+    /// `Staged`/`Validated` files), commits SQLite FIRST, and only then removes obsolete staging
+    /// files (`§3.3`, `§10.2`, `REC-03`).
+    pub fn release_unit_to_pending(
+        &mut self,
+        job_id: &str,
+        job: &mut BatchJob,
+        unit_id: UnitId,
+    ) -> Result<(), StoreError> {
+        validate_job_id(job_id)?;
+        let dest_dir = PathBuf::from(&job.profile().destination_dir);
+        let mut next = job.clone();
+        let obsolete_staging = next.release_unit_to_pending(unit_id)?;
+        self.save_job(job_id, &next)?;
+        *job = next;
+
+        for staging_name in obsolete_staging {
+            if let Ok(staging_abs) =
+                resolve_confined_staging_regular(&dest_dir, job_id, &staging_name)
+            {
+                let _ = remove_staging_file_if_present(&staging_abs);
+            }
+        }
+        if let Ok(Some(staging_dir)) = resolve_confined_staging_dir_if_present(&dest_dir, job_id) {
+            let _ = sync_dir_if_supported(&staging_dir);
+        }
+        Ok(())
+    }
+
+    /// Incremental O(1) SQLite checkpoint persisting job, unit, and single piece file status
+    /// (e.g. after `fail_file` or `flag_file_for_review`).
+    pub fn checkpoint_file_state(
+        &mut self,
+        job_id: &str,
+        job: &BatchJob,
+        unit_id: UnitId,
+        piece_id: &BatchPieceId,
+    ) -> Result<(), StoreError> {
+        validate_job_id(job_id)?;
+        self.update_unit_file_checkpoint(job_id, job, unit_id, piece_id)
+    }
+
     /// Incremental O(1) SQLite checkpoint update for a single unit/file transition.
     fn update_unit_file_checkpoint(
         &mut self,

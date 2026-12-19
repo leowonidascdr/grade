@@ -72,6 +72,12 @@ pub enum ArtError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PieceId(usize);
+
+impl PieceId {
+    pub fn raw(self) -> usize {
+        self.0
+    }
+}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Piece {
     id: PieceId,

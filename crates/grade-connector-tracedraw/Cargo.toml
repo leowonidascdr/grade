@@ -13,6 +13,7 @@ lab-turbo = ["dep:turbojpeg"]
 
 [dependencies]
 turbojpeg = { version = "1.6", optional = true, default-features = false, features = ["cmake", "require-simd"] }
+grade-batch-runner = { path = "../grade-batch-runner" }
 grade-core = { path = "../grade-core" }
 flate2 = "1"
 grade-connector-ipc = { path = "../grade-connector-ipc" }
@@ -26,6 +27,7 @@ tracedraw-text = { git = "https://github.com/tracedraw/tracedraw.git", rev = "03
 
 [dev-dependencies]
 ed25519-dalek = { version = "3.0", default-features = false }
+grade-batch-store = { path = "../grade-batch-store" }
 tiny-skia = "0.12"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"] }

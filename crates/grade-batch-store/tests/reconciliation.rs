@@ -657,3 +657,162 @@ fn rec02_rejects_symlink_on_grade_staging_root_without_creating_outside_dirs() {
     let err = store.reconcile_job("st-sym").unwrap_err();
     assert!(matches!(err, StoreError::PathConfinement(_)));
 }
+
+#[test]
+fn rec02_incremental_checkpoints_persist_job_unit_and_file_states_and_survive_reopen() {
+    let dir = TempDir::new("inc-ckpt");
+    let db_path = dir.path().join("project.sqlite");
+    let out_dir = dir.path().join("exports");
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let frente = BatchPieceId::new("frente");
+    let costas = BatchPieceId::new("costas");
+
+    {
+        let mut store = BatchStore::open(&db_path).unwrap();
+        let mut job = plan_job(&out_dir);
+        store.create_job("inc-1", &job).unwrap();
+
+        job.start().unwrap();
+        store.checkpoint_job_state("inc-1", &job).unwrap();
+
+        let u1 = job.next_unit().unwrap().unwrap();
+        store.checkpoint_unit_state("inc-1", &job, u1).unwrap();
+
+        // Confirm Frente, then mark Costas NeedsReview (PLG-04) via O(1) file checkpoint.
+        store
+            .stage_and_validate_file("inc-1", &mut job, u1, &frente, b"ok-f", |_| Ok(()))
+            .unwrap();
+        store
+            .publish_and_confirm_file("inc-1", &mut job, u1, &frente)
+            .unwrap();
+
+        job.flag_file_for_review(u1, &costas, "worker crashed mid-export".to_string())
+            .unwrap();
+        store
+            .checkpoint_file_state("inc-1", &job, u1, &costas)
+            .unwrap();
+
+        job.adjust_batch_size(std::num::NonZeroUsize::new(1).unwrap());
+        store.checkpoint_job_state("inc-1", &job).unwrap();
+    }
+
+    // Reopen fresh store and verify durability + reconciliation preserves NeedsReview.
+    let mut reopened = BatchStore::open(&db_path).unwrap();
+    let loaded = reopened.load_job("inc-1").unwrap();
+    assert_eq!(loaded.status(), JobStatus::Suspended);
+    assert_eq!(loaded.current_batch_size().get(), 1);
+    assert!(matches!(
+        loaded.unit_status(UnitId(1)),
+        Some(UnitStatus::NeedsReview { reason }) if reason.contains("worker crashed")
+    ));
+
+    let (reconciled, report) = reopened.reconcile_job("inc-1").unwrap();
+    assert_eq!(reconciled.status(), JobStatus::Suspended);
+    assert_eq!(report.flagged_for_review_units, 1);
+    assert_eq!(reconciled.progress().confirmed_files, 1);
+}
+
+#[test]
+fn rec03_reconcile_never_promotes_validated_sibling_of_failed_unit() {
+    let dir = TempDir::new("sibling-fail");
+    let db_path = dir.path().join("project.sqlite");
+    let out_dir = dir.path().join("exports");
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let frente = BatchPieceId::new("frente");
+    let costas = BatchPieceId::new("costas");
+
+    let mut store = BatchStore::open(&db_path).unwrap();
+    let mut job = plan_job(&out_dir);
+    store.create_job("sib-1", &job).unwrap();
+    job.start().unwrap();
+    let u1 = job.next_unit().unwrap().unwrap();
+    store.checkpoint_unit_state("sib-1", &job, u1).unwrap();
+
+    // Stage & validate Frente, then fail Costas -> unit 1 is Failed while Frente is Validated.
+    store
+        .stage_and_validate_file("sib-1", &mut job, u1, &frente, b"valid-frente", |_| Ok(()))
+        .unwrap();
+    assert!(
+        store
+            .stage_and_validate_file("sib-1", &mut job, u1, &costas, b"bad", |_| {
+                Err("invalid".to_string())
+            })
+            .is_err()
+    );
+    let frente_final = out_dir.join(&job.unit(u1).unwrap().files[0].relative_path);
+    assert!(!frente_final.exists());
+
+    // Reconciling BEFORE reprocess MUST NOT promote Frente of a Failed unit to final output!
+    let (reconciled, report) = store.reconcile_job("sib-1").unwrap();
+    assert!(!frente_final.exists());
+    assert_eq!(report.recovered_confirmed_units, 0);
+    assert_eq!(report.kept_failed_units, 1);
+    assert!(matches!(
+        reconciled.unit_status(u1),
+        Some(UnitStatus::Failed(_))
+    ));
+    assert!(report.orphan_staging_files.is_empty());
+}
+
+#[test]
+fn rec03_phase_a_crash_and_release_unit_to_pending_never_publish_partial_unit() {
+    let dir = TempDir::new("phase-a-atomic");
+    let db_path = dir.path().join("project.sqlite");
+    let out_dir = dir.path().join("exports");
+    fs::create_dir_all(&out_dir).unwrap();
+
+    let frente = BatchPieceId::new("frente");
+
+    // Scenario 1: process crashes after validating Frente while Costas is still Pending.
+    let mut store = BatchStore::open(&db_path).unwrap();
+    let mut job = plan_job(&out_dir);
+    store.create_job("pa-crash", &job).unwrap();
+    job.start().unwrap();
+    let u1 = job.next_unit().unwrap().unwrap();
+    store.checkpoint_unit_state("pa-crash", &job, u1).unwrap();
+    store
+        .stage_and_validate_file("pa-crash", &mut job, u1, &frente, b"valid-frente", |_| {
+            Ok(())
+        })
+        .unwrap();
+    let frente_final = out_dir.join(&job.unit(u1).unwrap().files[0].relative_path);
+
+    let (reconciled, report) = store.reconcile_job("pa-crash").unwrap();
+    assert!(!frente_final.exists());
+    assert_eq!(report.recovered_confirmed_units, 0);
+    assert_eq!(report.reset_to_pending_units, 1);
+    assert!(report.orphan_staging_files.is_empty());
+    assert_eq!(reconciled.unit_status(u1), Some(&UnitStatus::Pending));
+
+    // Scenario 2: release_unit_to_pending rolls back Phase-A validated Frente and cleans staging.
+    let mut job2 = plan_job(&out_dir);
+    store.create_job("pa-release", &job2).unwrap();
+    job2.start().unwrap();
+    let u1_b = job2.next_unit().unwrap().unwrap();
+    store
+        .checkpoint_unit_state("pa-release", &job2, u1_b)
+        .unwrap();
+    store
+        .stage_and_validate_file("pa-release", &mut job2, u1_b, &frente, b"staged-f", |_| {
+            Ok(())
+        })
+        .unwrap();
+    // Guard: checkpoint_unit_state rejects file-bearing statuses (L5).
+    assert!(
+        store
+            .checkpoint_unit_state("pa-release", &job2, u1_b)
+            .is_err()
+            || matches!(job2.unit_status(u1_b), Some(UnitStatus::InProgress))
+    );
+
+    store
+        .release_unit_to_pending("pa-release", &mut job2, u1_b)
+        .unwrap();
+    assert_eq!(job2.unit_status(u1_b), Some(&UnitStatus::Pending));
+    let staging_dir = store.staging_dir_for("pa-release", &out_dir).unwrap();
+    assert_eq!(fs::read_dir(&staging_dir).unwrap().count(), 0);
+    let reloaded = store.load_job("pa-release").unwrap();
+    assert_eq!(reloaded.unit_status(u1_b), Some(&UnitStatus::Pending));
+}

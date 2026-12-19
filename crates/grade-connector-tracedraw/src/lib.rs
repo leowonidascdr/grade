@@ -2,6 +2,7 @@
 //! VAL-01: render a native piece through an existing TraceDraw session.
 //! The returned pixels are for inspection only. They never authorize production.
 
+pub mod batch;
 mod coverage;
 pub mod fidelity;
 pub use coverage::{Adaptation, editor_objects_from_document, verify_adaptation_bounds};
@@ -318,24 +319,38 @@ pub struct PreviewOptions {
     pub adaptation: Option<Adaptation>,
 }
 
-/// Adaptation requires an explicit choice of integral artwork or a bound clip.
-pub fn render_piece_with_options(
+pub(crate) struct ComposedPiece {
+    pub record: ProductionRecord,
+    pub size: SizeKey,
+    pub page_size: Size,
+    pub coverage: Option<grade_core::geometry::Coverage>,
+    pub expected_visible_mm: Option<Rect>,
+    pub master_sha256: String,
+    pub working_copy_path: std::path::PathBuf,
+    pub composition_sha256: String,
+    pub measurements: Vec<TextMeasurement>,
+    pub text_object_uids: Vec<String>,
+    pub rendered_state: RenderedPieceState,
+    pub warnings: Vec<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compose_piece_with_inspection(
     session: &mut ConnectorSession,
     workspace: &SessionWorkspace,
     project: &Project,
     catalog: &Catalog,
     row: &RecordId,
     id: PieceId,
-    options: PreviewOptions,
-) -> Result<PiecePreview, PreviewError> {
-    let PreviewOptions { dpi, adaptation } = options;
-    for method in [
-        METHOD_INSPECT_WORKING_COPY,
-        METHOD_APPLY_PLAN,
-        METHOD_RENDER_PREVIEW,
-    ]
-    .into_iter()
-    .chain((adaptation == Some(Adaptation::ClipToMold)).then_some("clip_to_mold"))
+    adaptation: Option<Adaptation>,
+    pre_inspected: Option<&DocumentInspection>,
+    validate_preview_dpi: Option<f64>,
+    staged_filename: &str,
+    allow_warn_and_review_overflow: bool,
+) -> Result<ComposedPiece, PreviewError> {
+    for method in [METHOD_INSPECT_WORKING_COPY, METHOD_APPLY_PLAN]
+        .into_iter()
+        .chain((adaptation == Some(Adaptation::ClipToMold)).then_some("clip_to_mold"))
     {
         if !session
             .diagnosis()
@@ -375,27 +390,36 @@ pub fn render_piece_with_options(
     {
         return Err(PreviewError::MasterMismatch);
     }
-    let document = session.inspect_working_copy(workspace)?.result.document;
+    let owned_doc;
+    let document = match pre_inspected {
+        Some(doc) => doc,
+        None => {
+            owned_doc = session.inspect_working_copy(workspace)?.result.document;
+            &owned_doc
+        }
+    };
     let [page] = document.pages.as_slice() else {
         return Err(PreviewError::UnsupportedTemplate);
     };
     let page_size = Size::new(page.width_mm, page.height_mm);
     check_page(
-        &document,
+        document,
         if adaptation.is_some() {
             page_size
         } else {
             plan.target
         },
     )?;
-    // Bound a single preview surface to 64 MiB of RGBA. Never silently reduce the DPI.
-    let pixels = |mm: f64| (mm * dpi / 25.4).ceil().max(1.);
-    if !dpi.is_finite()
-        || dpi <= 0.
-        || dpi > 1200.
-        || pixels(page_size.width) * pixels(page_size.height) > 16_777_216.
-    {
-        return Err(PreviewError::InvalidResolution);
+    if let Some(dpi) = validate_preview_dpi {
+        // Bound a single preview surface to 64 MiB of RGBA. Never silently reduce the DPI.
+        let pixels = |mm: f64| (mm * dpi / 25.4).ceil().max(1.);
+        if !dpi.is_finite()
+            || dpi <= 0.
+            || dpi > 1200.
+            || pixels(page_size.width) * pixels(page_size.height) > 16_777_216.
+        {
+            return Err(PreviewError::InvalidResolution);
+        }
     }
     let adaptation_plan = match adaptation {
         Some(mode) => Some(coverage::adaptation_ops(page, &plan, mode)?),
@@ -440,69 +464,144 @@ pub fn render_piece_with_options(
         });
     }
     operations.extend(clip);
-    let mut warnings = document.warnings;
+    let mut warnings = document.warnings.clone();
     let mut measurements = Vec::new();
     let mut source = workspace.working_copy_path().to_path_buf();
     let mut revision = hash.to_owned();
     if !operations.is_empty() {
-        // The worker default is the session's editable state. Keep preview work separate.
-        let preview_copy = workspace.staging_path("piece-preview.tdraw")?;
+        // The worker default is the session's editable state. Keep composition work separate.
+        let staged_copy = workspace.staging_path(staged_filename)?;
         let applied = session
-            .apply_plan(workspace, &source, hash, operations, Some(&preview_copy))?
+            .apply_plan(workspace, &source, hash, operations, Some(&staged_copy))?
             .result;
-        check_page(&applied.document, page_size)?;
-        if let Some(check) = &adaptation_plan {
-            coverage::verify_adaptation_document(&applied.document, check)?;
-        }
-        if applied.text_measurements.len() != expected.len() {
-            return Err(PreviewError::InvalidArtifact);
-        }
-        for (m, (local_id, variable)) in applied.text_measurements.iter().zip(expected) {
-            if m.local_id != local_id || m.content != variable.content(record) || m.missing_font {
+        let validate_applied = || -> Result<(), PreviewError> {
+            check_page(&applied.document, page_size)?;
+            if let Some(check) = &adaptation_plan {
+                coverage::verify_adaptation_document(&applied.document, check)?;
+            }
+            if applied.text_measurements.len() != expected.len() {
                 return Err(PreviewError::InvalidArtifact);
             }
-            if m.paragraph_overflow || m.bounds_mm.width_mm() > variable.max_width_mm {
-                if variable.overflow_policy != OverflowPolicy::WarnAndReview {
-                    return Err(PreviewError::UnsupportedStyle(local_id.to_string()));
+            for (m, (local_id, variable)) in applied.text_measurements.iter().zip(expected) {
+                if m.local_id != local_id || m.content != variable.content(record) || m.missing_font
+                {
+                    return Err(PreviewError::InvalidArtifact);
                 }
-                warnings.push(format!("Text object {local_id} exceeds its limits"));
+                if m.paragraph_overflow || m.bounds_mm.width_mm() > variable.max_width_mm + 1e-6 {
+                    if variable.overflow_policy != OverflowPolicy::WarnAndReview
+                        || !allow_warn_and_review_overflow
+                    {
+                        return Err(PreviewError::UnsupportedStyle(local_id.to_string()));
+                    }
+                    warnings.push(format!("Text object {local_id} exceeds its limits"));
+                }
             }
+            Ok(())
+        };
+        if let Err(err) = validate_applied() {
+            let _ = std::fs::remove_file(&staged_copy);
+            return Err(err);
         }
         warnings.extend(applied.document.warnings);
         source = applied.working_copy_path.into();
         revision = applied.revision_sha256;
         measurements = applied.text_measurements;
     }
-    let fidelity_profile = fidelity::inspect_working_copy_fidelity(workspace, &source, &revision)?;
+    Ok(ComposedPiece {
+        record: record.clone(),
+        size: plan.key,
+        page_size,
+        coverage: plan.coverage,
+        expected_visible_mm,
+        master_sha256: hash.into(),
+        working_copy_path: source,
+        composition_sha256: revision,
+        measurements,
+        text_object_uids,
+        rendered_state,
+        warnings,
+    })
+}
+
+/// Adaptation requires an explicit choice of integral artwork or a bound clip.
+pub fn render_piece_with_options(
+    session: &mut ConnectorSession,
+    workspace: &SessionWorkspace,
+    project: &Project,
+    catalog: &Catalog,
+    row: &RecordId,
+    id: PieceId,
+    options: PreviewOptions,
+) -> Result<PiecePreview, PreviewError> {
+    let PreviewOptions { dpi, adaptation } = options;
+    if !session
+        .diagnosis()
+        .capabilities
+        .iter()
+        .any(|c| c.name == METHOD_RENDER_PREVIEW && c.status == CapabilityStatus::Verified)
+    {
+        return Err(PreviewError::Unavailable(METHOD_RENDER_PREVIEW));
+    }
+    let composed = compose_piece_with_inspection(
+        session,
+        workspace,
+        project,
+        catalog,
+        row,
+        id,
+        adaptation,
+        None,
+        Some(dpi),
+        "piece-preview.tdraw",
+        true,
+    )?;
+    let fidelity_profile = fidelity::inspect_working_copy_fidelity(
+        workspace,
+        &composed.working_copy_path,
+        &composed.composition_sha256,
+    )?;
     let fidelity = evaluate_preview_fidelity(&fidelity_profile);
     if fidelity.is_blocked() {
         return Err(PreviewError::FidelityBlocked(Box::new(fidelity)));
     }
     let path = workspace.staging_path("piece-preview.png")?;
     let result = session
-        .render_preview(workspace, &source, &revision, 0, dpi, &path)?
+        .render_preview(
+            workspace,
+            &composed.working_copy_path,
+            &composed.composition_sha256,
+            0,
+            dpi,
+            &path,
+        )?
         .result;
     if let Some(font) = result.missing_fonts.first() {
         return Err(PreviewError::MissingFont(font.requested_family.clone()));
     }
-    let png = verified_pixels(workspace, &result, &revision, page_size, dpi)?;
+    let png = verified_pixels(
+        workspace,
+        &result,
+        &composed.composition_sha256,
+        composed.page_size,
+        dpi,
+    )?;
     Ok(PiecePreview {
         project_id: project.id().clone(),
-        record: record.clone(),
+        record: composed.record,
         piece_id: id,
-        size: plan.key,
-        coverage: plan.coverage,
+        size: composed.size,
+        coverage: composed.coverage,
         adaptation,
-        expected_visible_mm,
-        master_sha256: hash.into(),
-        composition_sha256: revision,
+        expected_visible_mm: composed.expected_visible_mm,
+        master_sha256: composed.master_sha256,
+        composition_sha256: composed.composition_sha256,
         png_sha256: result.output_sha256,
         calibration: result.calibration,
-        measurements,
-        text_object_uids,
-        rendered_state: Some(rendered_state),
+        measurements: composed.measurements,
+        text_object_uids: composed.text_object_uids,
+        rendered_state: Some(composed.rendered_state),
         fidelity,
-        warnings,
+        warnings: composed.warnings,
         png,
     })
 }
