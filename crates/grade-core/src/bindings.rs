@@ -124,6 +124,17 @@ pub enum BindingError {
     AmbiguousRoleQuery,
     UnresolvedIssues,
     Overflow,
+    InvalidSnapshot,
+}
+
+/// Pure serializable snapshot of per-piece [`Bindings`] (D01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BindingsSnapshot {
+    pub master: Option<MasterSource>,
+    pub master_status: MasterStatus,
+    pub items: Vec<Binding>,
+    pub invalidated: InvalidatedDeps,
+    pub next_id: BindingId,
 }
 
 /// Per-piece master source, editor object bindings, and invalidation state (MOD-03, MOD-04).
@@ -151,6 +162,99 @@ impl Bindings {
     }
     pub fn all(&self) -> &[Binding] {
         &self.items
+    }
+    pub fn snapshot(&self) -> BindingsSnapshot {
+        BindingsSnapshot {
+            master: self.master.clone(),
+            master_status: self.master_status.clone(),
+            items: self.items.clone(),
+            invalidated: self.invalidated,
+            next_id: self.next_id,
+        }
+    }
+
+    /// Reconstructs [`Bindings`] from a persisted snapshot after verifying invariants (D01).
+    pub fn restore(snapshot: BindingsSnapshot) -> Result<Self, BindingError> {
+        match (&snapshot.master, &snapshot.master_status) {
+            (None, MasterStatus::Unset) => {
+                if !snapshot.items.is_empty() {
+                    return Err(BindingError::InvalidSnapshot);
+                }
+            }
+            (None, _) => return Err(BindingError::InvalidSnapshot),
+            (Some(src), MasterStatus::Unset) => {
+                validate_master(src)?;
+                return Err(BindingError::InvalidSnapshot);
+            }
+            (Some(src), MasterStatus::Changed(other)) => {
+                validate_master(src)?;
+                validate_master(other)?;
+                if other == src {
+                    return Err(BindingError::InvalidSnapshot);
+                }
+            }
+            (Some(src), _) => {
+                validate_master(src)?;
+            }
+        }
+
+        let mut seen_ids = std::collections::HashSet::new();
+        let mut restored = Self {
+            master: snapshot.master,
+            master_status: snapshot.master_status,
+            items: Vec::with_capacity(snapshot.items.len()),
+            invalidated: snapshot.invalidated,
+            next_id: snapshot.next_id,
+        };
+        for item in snapshot.items {
+            if item.id.0 == 0 || item.id > restored.next_id || !seen_ids.insert(item.id) {
+                return Err(BindingError::InvalidSnapshot);
+            }
+            if item.size.group.as_str().trim().is_empty()
+                || item.size.group.as_str().trim() != item.size.group.as_str()
+                || item.size.size.as_str().trim().is_empty()
+                || item.size.size.as_str().trim() != item.size.size.as_str()
+            {
+                return Err(BindingError::EmptyField);
+            }
+            validate_object(&item.object)?;
+            match &item.status {
+                BindingStatus::Changed(other) => validate_object(other)?,
+                BindingStatus::Ambiguous(count) if *count < 2 => {
+                    return Err(BindingError::InvalidSnapshot);
+                }
+                BindingStatus::SourceMissing if restored.master_status != MasterStatus::Missing => {
+                    return Err(BindingError::InvalidSnapshot);
+                }
+                _ => {}
+            }
+            if restored.master_status == MasterStatus::Missing
+                && item.status != BindingStatus::SourceMissing
+            {
+                return Err(BindingError::InvalidSnapshot);
+            }
+            if restored.has_dup(&item.size, item.role, &item.object, 0) {
+                return Err(BindingError::DuplicateBinding);
+            }
+            restored.items.push(item);
+        }
+
+        // Unresolved master or binding issues cannot coexist with cleared invalidation flags.
+        let has_unresolved = restored.master.is_some()
+            && (restored.master_status != MasterStatus::Valid
+                || restored
+                    .items
+                    .iter()
+                    .any(|b| b.status != BindingStatus::Valid));
+        if has_unresolved
+            && !(restored.invalidated.areas
+                && restored.invalidated.preview
+                && restored.invalidated.preflight)
+        {
+            return Err(BindingError::InvalidSnapshot);
+        }
+
+        Ok(restored)
     }
     pub fn invalidated(&self) -> InvalidatedDeps {
         self.invalidated

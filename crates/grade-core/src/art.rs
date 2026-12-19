@@ -1,12 +1,16 @@
 //! Piece configuration and immutable, session-local model revisions (MOD-01–02, GEO-01–04).
-use crate::areas::AreaSet;
-use crate::bindings::{BindingRole, Bindings, EditorObject, EditorSession};
+use crate::areas::{Anchor, AreaSet, SmartArea};
+use crate::bindings::{BindingRole, Bindings, BindingsSnapshot, EditorObject, EditorSession};
 use crate::catalog::{Catalog, GarmentId};
-use crate::elements::ElementSet;
+use crate::elements::{ElementSet, ElementSetSnapshot};
 use crate::geometry::{Align, Coverage, GeometryError, Insets, Placement, Point, Size};
-use crate::project::Project;
+use crate::grading::{Pattern, PatternSnapshot};
+use crate::project::{Project, ProjectId};
 use crate::sizing::{DemandEntry, DemandStatus, SizeGroupId, SizeId, normalize_key};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+static NEXT_PIECE: AtomicUsize = AtomicUsize::new(1);
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct SizeKey {
@@ -68,6 +72,8 @@ pub enum ArtError {
     Area(crate::areas::AreaError),
     AreaNeedsReview,
     Element(crate::elements::ElementError),
+    RevisionInUse,
+    InvalidSnapshot,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -77,6 +83,41 @@ impl PieceId {
     pub fn raw(self) -> usize {
         self.0
     }
+
+    /// Reconstructs a [`PieceId`] from a persisted valid raw identifier (`1..usize::MAX`) (D01).
+    pub fn from_raw(raw: usize) -> Option<Self> {
+        (raw > 0 && raw < usize::MAX).then_some(Self(raw))
+    }
+}
+
+/// Pure serializable snapshot of one configured [`Piece`] (D01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PieceSnapshot {
+    pub id: PieceId,
+    pub name: String,
+    pub origin: Origin,
+    pub operation: Operation,
+    pub bindings: BindingsSnapshot,
+    pub anchors: BTreeMap<String, Anchor>,
+    pub areas: BTreeMap<String, SmartArea>,
+    pub elements: ElementSetSnapshot,
+    pub patterns: Vec<(SizeKey, PatternSnapshot)>,
+    pub rectangles: Vec<(SizeKey, Size)>,
+    pub layouts: Vec<(SizeKey, Layout)>,
+}
+
+/// Pure serializable snapshot of an [`Artwork`] configuration (D01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ArtworkSnapshot {
+    pub revision: Option<Revision>,
+    pub pieces: Vec<PieceSnapshot>,
+}
+
+/// Pure serializable snapshot of the reusable model [`Library`] (D01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LibrarySnapshot {
+    pub revisions: Vec<(Revision, ArtworkSnapshot)>,
+    pub next_version_by_model: BTreeMap<String, usize>,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Piece {
@@ -103,6 +144,124 @@ impl Piece {
     }
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// Captures a complete snapshot of this piece configuration (D01).
+    pub fn snapshot(&self) -> PieceSnapshot {
+        let (anchors, areas) = self.areas.snapshot();
+        let mut patterns: Vec<_> = self
+            .patterns
+            .iter()
+            .map(|(k, p)| (k.clone(), p.snapshot()))
+            .collect();
+        patterns.sort_by(|(a, _), (b, _)| {
+            a.group
+                .as_str()
+                .cmp(b.group.as_str())
+                .then_with(|| a.size.as_str().cmp(b.size.as_str()))
+        });
+        let mut rectangles: Vec<_> = self
+            .rectangles
+            .iter()
+            .map(|(k, s)| (k.clone(), *s))
+            .collect();
+        rectangles.sort_by(|(a, _), (b, _)| {
+            a.group
+                .as_str()
+                .cmp(b.group.as_str())
+                .then_with(|| a.size.as_str().cmp(b.size.as_str()))
+        });
+        let mut layouts: Vec<_> = self.layouts.iter().map(|(k, l)| (k.clone(), *l)).collect();
+        layouts.sort_by(|(a, _), (b, _)| {
+            a.group
+                .as_str()
+                .cmp(b.group.as_str())
+                .then_with(|| a.size.as_str().cmp(b.size.as_str()))
+        });
+        PieceSnapshot {
+            id: self.id,
+            name: self.name.clone(),
+            origin: self.origin,
+            operation: self.operation,
+            bindings: self.bindings.snapshot(),
+            anchors,
+            areas,
+            elements: self.elements.snapshot(),
+            patterns,
+            rectangles,
+            layouts,
+        }
+    }
+
+    /// Reconstructs a [`Piece`] from a persisted snapshot verifying every invariant (D01).
+    pub fn restore(snapshot: PieceSnapshot) -> Result<Self, ArtError> {
+        let piece = Self::restore_without_advancing(snapshot)?;
+        NEXT_PIECE.fetch_max(piece.id.0 + 1, Ordering::Relaxed);
+        Ok(piece)
+    }
+
+    fn restore_without_advancing(snapshot: PieceSnapshot) -> Result<Self, ArtError> {
+        if snapshot.id.raw() == 0 || snapshot.id.raw() == usize::MAX {
+            return Err(ArtError::InvalidSnapshot);
+        }
+        let name = snapshot.name.trim();
+        if name.is_empty() || name != snapshot.name {
+            return Err(ArtError::InvalidSnapshot);
+        }
+        let bindings =
+            Bindings::restore(snapshot.bindings).map_err(|_| ArtError::InvalidSnapshot)?;
+        let areas = AreaSet::restore(snapshot.anchors, snapshot.areas).map_err(ArtError::Area)?;
+        let elements = ElementSet::restore(snapshot.elements).map_err(ArtError::Element)?;
+
+        let mut patterns = HashMap::with_capacity(snapshot.patterns.len());
+        for (key, pat_snap) in snapshot.patterns {
+            if !is_strict_size_key(&key) {
+                return Err(ArtError::InvalidSnapshot);
+            }
+            let pat = Pattern::restore(pat_snap)?;
+            if patterns.insert(key, pat).is_some() {
+                return Err(ArtError::InvalidSnapshot);
+            }
+        }
+
+        let mut rectangles = HashMap::with_capacity(snapshot.rectangles.len());
+        for (key, size) in snapshot.rectangles {
+            if !is_strict_size_key(&key) {
+                return Err(ArtError::InvalidSnapshot);
+            }
+            if !size.is_valid() {
+                return Err(ArtError::Geometry(GeometryError::InvalidDimensions));
+            }
+            if rectangles.insert(key, size).is_some() {
+                return Err(ArtError::InvalidSnapshot);
+            }
+        }
+
+        let mut layouts = HashMap::with_capacity(snapshot.layouts.len());
+        for (key, layout) in snapshot.layouts {
+            if !is_strict_size_key(&key) {
+                return Err(ArtError::InvalidSnapshot);
+            }
+            if !layout.bleed.is_valid() || !layout.offset.is_valid() {
+                return Err(ArtError::Geometry(GeometryError::InvalidDimensions));
+            }
+            if layouts.insert(key, layout).is_some() {
+                return Err(ArtError::InvalidSnapshot);
+            }
+        }
+
+        Ok(Self {
+            id: snapshot.id,
+            bindings,
+            areas,
+            elements,
+            name: snapshot.name,
+            origin: snapshot.origin,
+            operation: snapshot.operation,
+            patterns,
+            rectangles,
+            layouts,
+        })
     }
     /// Width and height describe the rectangle in its final print orientation.
     pub fn set_rectangle(&mut self, key: SizeKey, size: Size) -> Result<(), ArtError> {
@@ -154,6 +313,53 @@ impl Artwork {
     pub fn revision(&self) -> Option<&Revision> {
         self.revision.as_ref()
     }
+
+    /// Captures a complete snapshot of this artwork configuration (D01).
+    pub fn snapshot(&self) -> ArtworkSnapshot {
+        ArtworkSnapshot {
+            revision: self.revision.clone(),
+            pieces: self.pieces.iter().map(Piece::snapshot).collect(),
+        }
+    }
+
+    /// Reconstructs an [`Artwork`] from a persisted snapshot verifying uniqueness invariants (D01).
+    pub fn restore(snapshot: ArtworkSnapshot) -> Result<Self, ArtError> {
+        let artwork = Self::restore_without_advancing(snapshot)?;
+        if let Some(max_id) = artwork.pieces.iter().map(|p| p.id.0).max() {
+            NEXT_PIECE.fetch_max(max_id + 1, Ordering::Relaxed);
+        }
+        Ok(artwork)
+    }
+
+    fn restore_without_advancing(snapshot: ArtworkSnapshot) -> Result<Self, ArtError> {
+        let revision = match snapshot.revision {
+            Some(rev) => {
+                let trimmed = rev.name.trim();
+                if trimmed.is_empty() || trimmed != rev.name || rev.version == 0 {
+                    return Err(ArtError::InvalidSnapshot);
+                }
+                if normalize_key(trimmed).is_empty() {
+                    return Err(ArtError::InvalidSnapshot);
+                }
+                Some(rev)
+            }
+            None => None,
+        };
+        let mut seen_ids = HashSet::new();
+        let mut seen_names = HashSet::new();
+        let mut pieces = Vec::with_capacity(snapshot.pieces.len());
+        for piece_snap in snapshot.pieces {
+            let piece = Piece::restore_without_advancing(piece_snap)?;
+            if !seen_ids.insert(piece.id) {
+                return Err(ArtError::InvalidSnapshot);
+            }
+            if !seen_names.insert(normalize_key(&piece.name)) {
+                return Err(ArtError::DuplicatePiece);
+            }
+            pieces.push(piece);
+        }
+        Ok(Self { revision, pieces })
+    }
     pub fn piece_id(&self, name: &str) -> Option<PieceId> {
         let key = normalize_key(name.trim());
         self.pieces
@@ -184,9 +390,12 @@ impl Artwork {
         if self.pieces.iter().any(|p| normalize_key(&p.name) == key) {
             return Err(ArtError::DuplicatePiece);
         }
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT_PIECE: AtomicUsize = AtomicUsize::new(1);
-        let id = PieceId(NEXT_PIECE.fetch_add(1, Ordering::Relaxed));
+        let id = loop {
+            let raw = NEXT_PIECE.fetch_add(1, Ordering::Relaxed);
+            if raw > 0 && raw < usize::MAX && !self.pieces.iter().any(|p| p.id.0 == raw) {
+                break PieceId(raw);
+            }
+        };
         self.pieces.push(Piece {
             id,
             bindings: Bindings::default(),
@@ -208,9 +417,10 @@ pub struct Revision {
     pub name: String,
     pub version: usize,
 }
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Library {
     revisions: Vec<(Revision, Artwork)>,
+    next_version_by_model: BTreeMap<String, usize>,
 }
 impl Library {
     pub fn save(&mut self, name: &str, art: &Artwork) -> Result<Revision, ArtError> {
@@ -221,20 +431,31 @@ impl Library {
         if art.pieces.is_empty() {
             return Err(ArtError::EmptyModel);
         }
+        let key = normalize_key(name);
+        if key.is_empty() {
+            return Err(ArtError::EmptyName);
+        }
         let previous = self
             .revisions
             .iter()
             .rev()
-            .find(|(r, _)| normalize_key(&r.name) == normalize_key(name));
-        let revision = match previous {
-            Some((r, _)) => Revision {
-                name: r.name.clone(),
-                version: r.version + 1,
-            },
-            None => Revision {
-                name: name.to_owned(),
-                version: 1,
-            },
+            .find(|(r, _)| normalize_key(&r.name) == key);
+        let canonical_name = previous.map_or_else(|| name.to_owned(), |(r, _)| r.name.clone());
+        let max_existing = self
+            .revisions
+            .iter()
+            .filter(|(r, _)| normalize_key(&r.name) == key)
+            .map(|(r, _)| r.version)
+            .max()
+            .unwrap_or(0);
+        let floor_next = self.next_version_by_model.get(&key).copied().unwrap_or(1);
+        let version = floor_next.max(max_existing.saturating_add(1));
+        let next_after = version.checked_add(1).ok_or(ArtError::InvalidSnapshot)?;
+        self.next_version_by_model.insert(key, next_after);
+
+        let revision = Revision {
+            name: canonical_name,
+            version,
         };
         let mut snapshot = art.clone();
         snapshot.revision = Some(revision.clone());
@@ -254,6 +475,138 @@ impl Library {
             .find(|(r, _)| r == revision)
             .map(|(_, a)| a)
     }
+
+    /// Lists all stored model revisions in insertion order (D01 Option 1 — full retention).
+    pub fn revisions(&self) -> impl Iterator<Item = (&Revision, &Artwork)> {
+        self.revisions.iter().map(|(r, a)| (r, a))
+    }
+
+    /// Manually deletes a model revision ONLY when no saved project depends on it (D01 Option 1).
+    ///
+    /// Deleted version numbers are never recycled by future saves of the same model family.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ArtError::RevisionInUse`] if `referenced_by_projects` is non-empty, or
+    /// [`ArtError::UnknownRevision`] if `revision` does not exist.
+    pub fn delete_revision(
+        &mut self,
+        revision: &Revision,
+        referenced_by_projects: &[ProjectId],
+    ) -> Result<Artwork, ArtError> {
+        let pos = self
+            .revisions
+            .iter()
+            .position(|(r, _)| r == revision)
+            .ok_or(ArtError::UnknownRevision)?;
+        if !referenced_by_projects.is_empty() {
+            return Err(ArtError::RevisionInUse);
+        }
+        let key = normalize_key(&revision.name);
+        let floor = revision
+            .version
+            .checked_add(1)
+            .ok_or(ArtError::InvalidSnapshot)?;
+        let entry = self.next_version_by_model.entry(key).or_insert(floor);
+        if *entry < floor {
+            *entry = floor;
+        }
+        Ok(self.revisions.remove(pos).1)
+    }
+
+    /// Captures all model revisions and monotonic version counters for persistence (D01).
+    pub fn snapshot(&self) -> LibrarySnapshot {
+        LibrarySnapshot {
+            revisions: self
+                .revisions
+                .iter()
+                .map(|(r, a)| (r.clone(), a.snapshot()))
+                .collect(),
+            next_version_by_model: self.next_version_by_model.clone(),
+        }
+    }
+
+    /// Reconstructs a [`Library`] from a persisted snapshot after verifying every invariant (D01).
+    pub fn restore(snapshot: LibrarySnapshot) -> Result<Self, ArtError> {
+        let mut seen = HashSet::new();
+        let mut canonical_names: HashMap<String, String> = HashMap::new();
+        let mut next_version_by_model = BTreeMap::new();
+        for (key, next_ver) in snapshot.next_version_by_model {
+            if key.trim().is_empty()
+                || key.trim() != key
+                || key != normalize_key(&key)
+                || next_ver == 0
+            {
+                return Err(ArtError::InvalidSnapshot);
+            }
+            next_version_by_model.insert(key, next_ver);
+        }
+
+        let mut revisions = Vec::with_capacity(snapshot.revisions.len());
+        let mut max_piece_id = 0usize;
+        for (rev, art_snap) in snapshot.revisions {
+            let trimmed = rev.name.trim();
+            if trimmed.is_empty() || trimmed != rev.name || rev.version == 0 {
+                return Err(ArtError::InvalidSnapshot);
+            }
+            let key = normalize_key(trimmed);
+            if key.is_empty() {
+                return Err(ArtError::InvalidSnapshot);
+            }
+            if !seen.insert((key.clone(), rev.version)) {
+                return Err(ArtError::InvalidSnapshot);
+            }
+            if let Some(existing_name) = canonical_names.get(&key) {
+                if existing_name != &rev.name {
+                    return Err(ArtError::InvalidSnapshot);
+                }
+            } else {
+                canonical_names.insert(key.clone(), rev.name.clone());
+            }
+
+            let art = Artwork::restore_without_advancing(art_snap)?;
+            if art.pieces.is_empty() {
+                return Err(ArtError::EmptyModel);
+            }
+            if art.revision() != Some(&rev) {
+                return Err(ArtError::InvalidSnapshot);
+            }
+
+            let min_next = rev
+                .version
+                .checked_add(1)
+                .ok_or(ArtError::InvalidSnapshot)?;
+            match next_version_by_model.get(&key).copied() {
+                Some(existing_next) if existing_next < min_next => {
+                    return Err(ArtError::InvalidSnapshot);
+                }
+                Some(_) => {}
+                None => {
+                    next_version_by_model.insert(key, min_next);
+                }
+            }
+            for piece in &art.pieces {
+                max_piece_id = max_piece_id.max(piece.id.0);
+            }
+            revisions.push((rev, art));
+        }
+
+        if max_piece_id > 0 {
+            NEXT_PIECE.fetch_max(max_piece_id + 1, Ordering::Relaxed);
+        }
+
+        Ok(Self {
+            revisions,
+            next_version_by_model,
+        })
+    }
+}
+
+fn is_strict_size_key(key: &SizeKey) -> bool {
+    !key.group.as_str().trim().is_empty()
+        && key.group.as_str().trim() == key.group.as_str()
+        && !key.size.as_str().trim().is_empty()
+        && key.size.as_str().trim() == key.size.as_str()
 }
 
 impl Project {

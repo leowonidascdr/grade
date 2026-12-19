@@ -225,6 +225,12 @@ impl ResolvedText {
     }
 }
 
+/// Pure serializable snapshot of [`ElementSet`] (D01).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ElementSetSnapshot {
+    pub rules: BTreeMap<String, ElementRule>,
+}
+
 /// Per-piece element classification rules keyed by editor object ID (ELE-01–04).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ElementSet {
@@ -232,6 +238,39 @@ pub struct ElementSet {
 }
 
 impl ElementSet {
+    /// Captures all element classification rules for persistence (D01).
+    pub fn snapshot(&self) -> ElementSetSnapshot {
+        ElementSetSnapshot {
+            rules: self.rules.clone(),
+        }
+    }
+
+    /// Reconstructs an [`ElementSet`] after validating every object identifier and rule (D01).
+    pub fn restore(snapshot: ElementSetSnapshot) -> Result<Self, ElementError> {
+        let mut restored = Self::default();
+        for (id, rule) in snapshot.rules {
+            if id.trim() != id {
+                return Err(ElementError::EmptyId);
+            }
+            if let ElementRule::Adaptive {
+                sizing: AdaptiveSizing::SizeTable(table),
+                ..
+            } = &rule
+            {
+                for k in table.keys() {
+                    if k.group.as_str().trim().is_empty()
+                        || k.group.as_str().trim() != k.group.as_str()
+                        || k.size.as_str().trim().is_empty()
+                        || k.size.as_str().trim() != k.size.as_str()
+                    {
+                        return Err(ElementError::EmptyId);
+                    }
+                }
+            }
+            restored.set_rule(id, rule)?;
+        }
+        Ok(restored)
+    }
     pub fn set_rule(
         &mut self,
         id: impl Into<String>,

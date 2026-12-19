@@ -702,6 +702,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "grade-store"
+version = "0.1.0"
+dependencies = [
+ "grade-core",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "grade-xlsx"
 version = "0.1.0"
 dependencies = [

@@ -7,10 +7,13 @@ pub use crate::sizing::SizeGroup;
 use crate::sizing::{
     DemandEntry, DemandLine, DemandReviewReason, DemandStatus, GraduationDimension,
     GraduationSizeSummary, SizeGroupDeletionConfirmation, SizeGroupId, SizeGroupPreset,
+    SizeGroupSnapshot,
 };
 
 /// Maximum allowed byte size for custom catalog item images (CAT-05: 400 KB).
 pub const MAX_REPRESENTATION_IMAGE_BYTES: usize = 400 * 1024;
+/// Maximum allowed nesting depth for catalog sections on snapshot restore (guards against stack overflow).
+pub const MAX_CATALOG_SECTION_DEPTH: usize = 64;
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct SectionId(String);
@@ -140,6 +143,35 @@ pub enum CatalogError {
     CannotDeleteLastGarment,
     GarmentInUseInProject,
     Representation(RepresentationError),
+    InvalidSnapshot,
+}
+
+/// Pure serializable snapshot of a catalog garment (D01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct GarmentSnapshot {
+    pub id: GarmentId,
+    pub name: String,
+    pub representation: ItemRepresentation,
+    pub size_groups: Vec<SizeGroupSnapshot>,
+}
+
+/// Pure serializable snapshot of a catalog section subtree (D01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CatalogSectionSnapshot {
+    pub id: SectionId,
+    pub name: String,
+    pub representation: ItemRepresentation,
+    pub garments: Vec<GarmentSnapshot>,
+    pub sections: Vec<CatalogSectionSnapshot>,
+}
+
+/// Pure serializable snapshot of the shared [`Catalog`] (D01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CatalogSnapshot {
+    pub sections: Vec<CatalogSectionSnapshot>,
+    pub next_section_seq: u64,
+    pub next_garment_seq: u64,
+    pub next_group_seq: u64,
 }
 
 impl From<RepresentationError> for CatalogError {
@@ -672,6 +704,45 @@ impl Catalog {
             next_garment_seq: 1,
             next_group_seq: 1,
         }
+    }
+
+    /// Captures a complete, lossless snapshot of this catalog for persistence (D01).
+    pub fn snapshot(&self) -> CatalogSnapshot {
+        CatalogSnapshot {
+            sections: self.sections.iter().map(snapshot_section).collect(),
+            next_section_seq: self.next_section_seq,
+            next_garment_seq: self.next_garment_seq,
+            next_group_seq: self.next_group_seq,
+        }
+    }
+
+    /// Reconstructs a [`Catalog`] from a persisted snapshot after verifying every invariant (D01).
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid sequence counters, blank/untrimmed/duplicate IDs or sibling names,
+    /// excessive nesting depth, invalid visual representations, or corrupted size groups.
+    pub fn restore(snapshot: CatalogSnapshot) -> Result<Self, CatalogError> {
+        const MAX_SAFE_SEQ: u64 = i64::MAX as u64 - 1;
+        if snapshot.next_section_seq == 0
+            || snapshot.next_section_seq > MAX_SAFE_SEQ
+            || snapshot.next_garment_seq == 0
+            || snapshot.next_garment_seq > MAX_SAFE_SEQ
+            || snapshot.next_group_seq == 0
+            || snapshot.next_group_seq > MAX_SAFE_SEQ
+        {
+            return Err(CatalogError::InvalidSnapshot);
+        }
+        let mut seen_sections = std::collections::HashSet::new();
+        let mut seen_garments = std::collections::HashSet::new();
+        let sections =
+            restore_sections(snapshot.sections, &mut seen_sections, &mut seen_garments, 0)?;
+        Ok(Self {
+            sections,
+            next_section_seq: snapshot.next_section_seq,
+            next_garment_seq: snapshot.next_garment_seq,
+            next_group_seq: snapshot.next_group_seq,
+        })
     }
 
     pub fn sections(&self) -> &[CatalogSection] {
@@ -1512,9 +1583,125 @@ fn is_valid_lucide_icon_name(name: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// Normalizes text for accent- and case-insensitive catalog, project, and model matching.
+pub fn normalize_search_key(text: &str) -> String {
+    search_key(text)
+}
+
 fn search_key(text: &str) -> String {
     text.nfd()
         .filter(|&character| !is_combining_mark(character))
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+fn snapshot_section(section: &CatalogSection) -> CatalogSectionSnapshot {
+    CatalogSectionSnapshot {
+        id: section.id.clone(),
+        name: section.name.clone(),
+        representation: section.representation.clone(),
+        garments: section
+            .garments
+            .iter()
+            .map(|g| GarmentSnapshot {
+                id: g.id.clone(),
+                name: g.name.clone(),
+                representation: g.representation.clone(),
+                size_groups: g.size_groups.iter().map(SizeGroup::snapshot).collect(),
+            })
+            .collect(),
+        sections: section.sections.iter().map(snapshot_section).collect(),
+    }
+}
+
+fn validate_representation(rep: ItemRepresentation) -> Result<ItemRepresentation, CatalogError> {
+    match rep {
+        ItemRepresentation::None => Ok(ItemRepresentation::None),
+        ItemRepresentation::LucideIcon(name) => {
+            if name.trim() != name {
+                return Err(CatalogError::Representation(
+                    RepresentationError::InvalidIconName,
+                ));
+            }
+            ItemRepresentation::lucide_icon(name).map_err(CatalogError::from)
+        }
+        ItemRepresentation::Image(image) => {
+            ItemRepresentation::image(image.bytes().to_vec()).map_err(CatalogError::from)
+        }
+    }
+}
+
+fn require_strict_catalog_str(raw: &str, err: CatalogError) -> Result<String, CatalogError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed != raw {
+        return Err(err);
+    }
+    Ok(raw.to_owned())
+}
+
+fn restore_sections(
+    sections: Vec<CatalogSectionSnapshot>,
+    seen_sections: &mut std::collections::HashSet<String>,
+    seen_garments: &mut std::collections::HashSet<String>,
+    depth: usize,
+) -> Result<Vec<CatalogSection>, CatalogError> {
+    if depth >= MAX_CATALOG_SECTION_DEPTH && !sections.is_empty() {
+        return Err(CatalogError::InvalidSnapshot);
+    }
+    let mut restored = Vec::with_capacity(sections.len());
+    for section in sections {
+        let id_str =
+            require_strict_catalog_str(section.id.as_str(), CatalogError::InvalidSnapshot)?;
+        if !seen_sections.insert(id_str.clone()) {
+            return Err(CatalogError::InvalidSnapshot);
+        }
+        let name = require_strict_catalog_str(&section.name, CatalogError::InvalidSnapshot)?;
+        if has_duplicate_section_name(&restored, &name, None) {
+            return Err(CatalogError::DuplicateName);
+        }
+        let representation = validate_representation(section.representation)?;
+
+        let mut garments = Vec::with_capacity(section.garments.len());
+        for garment in section.garments {
+            let gid_str =
+                require_strict_catalog_str(garment.id.as_str(), CatalogError::InvalidSnapshot)?;
+            if !seen_garments.insert(gid_str.clone()) {
+                return Err(CatalogError::InvalidSnapshot);
+            }
+            let gname = require_strict_catalog_str(&garment.name, CatalogError::InvalidSnapshot)?;
+            if has_duplicate_garment_name(&garments, &gname, None) {
+                return Err(CatalogError::DuplicateName);
+            }
+            let grep = validate_representation(garment.representation)?;
+            let mut size_groups = Vec::with_capacity(garment.size_groups.len());
+            let mut seen_group_ids = std::collections::HashSet::new();
+            for group_snap in garment.size_groups {
+                let group =
+                    SizeGroup::restore(group_snap).map_err(|_| CatalogError::InvalidSnapshot)?;
+                if !seen_group_ids.insert(group.id.as_str().to_owned()) {
+                    return Err(CatalogError::InvalidSnapshot);
+                }
+                if has_duplicate_group_name(&size_groups, &group.name, None) {
+                    return Err(CatalogError::DuplicateName);
+                }
+                size_groups.push(group);
+            }
+            garments.push(Garment {
+                id: GarmentId::new(gid_str),
+                name: gname,
+                representation: grep,
+                size_groups,
+            });
+        }
+
+        let children = restore_sections(section.sections, seen_sections, seen_garments, depth + 1)?;
+        restored.push(CatalogSection {
+            id: SectionId::new(id_str),
+            name,
+            representation,
+            garments,
+            sections: children,
+        });
+    }
+    Ok(restored)
 }

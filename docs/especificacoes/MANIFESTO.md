@@ -4,10 +4,14 @@ Os três documentos originais 1.0 e o roteiro 1.0 formam a linha de base histór
 
 | Original preservado (linha de base 1.0) | Título | Revisão vigente em texto | Data da revisão | Texto UTF-8 vigente | SHA-256 do original 1.0 preservado |
 |---|---|---|---|---|---|
-| [Grade_Especificacao_Funcional.odt](../referencias/Grade_Especificacao_Funcional.odt) | Grade — Especificação funcional de interação | Revisão 1.4 (emendas de 11 e 15/12/2026) | 2026-12-15 | [Texto vigente](Grade_Especificacao_Funcional.txt) | `7e74d0e19463897bcdf57a8b832f73c7dbffbce45dd59b8be13cda4027ce6b33` |
+| [Grade_Especificacao_Funcional.odt](../referencias/Grade_Especificacao_Funcional.odt) | Grade — Especificação funcional de interação | Revisão 1.5 (emendas de 11, 15 e 19/12/2026) | 2026-12-19 | [Texto vigente](Grade_Especificacao_Funcional.txt) | `7e74d0e19463897bcdf57a8b832f73c7dbffbce45dd59b8be13cda4027ce6b33` |
 | [decisoes_tecnologicas_e_licenciamento.odt](../referencias/decisoes_tecnologicas_e_licenciamento.odt) | Decisões tecnológicas e de licenciamento | Versão 1.1 (base 1.0 + emenda 2026-12-11) | 2026-12-11 | [Texto vigente](decisoes_tecnologicas_e_licenciamento.txt) | `858a95f9a533ec25cffb456e5708dedd7ba54d46be3423eec7b21b35fdaa6284` |
 | [Grade_Diretrizes_Engenharia_de_Software.odt](../referencias/Grade_Diretrizes_Engenharia_de_Software.odt) | Diretrizes de engenharia de software | Versão 1.1 (base 1.0 + emenda 2026-12-11) | 2026-12-11 | [Texto vigente](Grade_Diretrizes_Engenharia_de_Software.txt) | `f155b9915fd62b81d1d73d8424310e9b30157059fc2e33791c2ad22fba823257` |
 | [Grade_Roteiro_de_Inicializacao_e_Operacao.txt](../referencias/Grade_Roteiro_de_Inicializacao_e_Operacao.txt) | Grade — Roteiro de inicialização e operação do projeto com IA | Versão 1.0 | 2026-12-07 | [Texto original](../referencias/Grade_Roteiro_de_Inicializacao_e_Operacao.txt) | `4d6dc416778624c3317127534c0677b4b316ee502a51b7fdab96c48bd23a50b2` |
+
+## Emenda funcional 1.5 (2026-12-19)
+
+O responsável aprovou as diretrizes definitivas de persistência local de `D01` ([ADR-0003](../adr/0003-persistencia-local-d01.md)): separação entre banco SQLite global (configurações, catálogo compartilhado, biblioteca de modelos e índice de projetos) e banco SQLite individual por projeto ancorado em identidade interna estável com renomeação livre do nome exibido (`PRJ-01`); retenção integral de todas as revisões anteriores de modelos (`MOD-01`), com exclusão manual permitida somente quando nenhum projeto depender da revisão; artes originais guardadas apenas por referência de caminho e assinatura de integridade do conteúdo; verificação rigorosa por conteúdo ao reapontar arquivo movido ou ausente (`MOD-04`), bloqueando troca silenciosa quando o arquivo apontado divergir do original vinculado; e versionamento de esquema com backup consistente automático antes de migrações. Os originais 1.0 em `docs/referencias/` permanecem inalterados.
 
 ## Emenda funcional 1.4 (2026-12-15)
 
