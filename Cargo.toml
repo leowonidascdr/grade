@@ -2,6 +2,7 @@
 members = [
     "crates/grade-core",
     "crates/grade-art-source",
+    "crates/grade-store",
     "crates/grade-batch-store",
     "crates/grade-batch-runner",
     "crates/grade-xlsx",

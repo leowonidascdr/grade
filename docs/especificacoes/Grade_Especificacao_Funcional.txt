@@ -1,6 +1,6 @@
 Grade — Especificação funcional de interação
 
-Versão de revisão 1.4   /   15 de dezembro de 2026
+Versão de revisão 1.5   /   19 de dezembro de 2026
 
 O designer transforma uma lista de produção em peças personalizadas por vestimenta, tamanho e registro. O automatizador administra os dados e as regras. Um editor vetorial, comandado por um plugin, executa a geometria e devolve resultados verificáveis.
 
@@ -712,7 +712,7 @@ Decisões que exigem revisão humana
 
 Registrar a escolha, o escopo afetado e o critério mensurável na ficha indicada antes de implementar o comportamento dependente. As decisões aprovadas são identificadas pela data de deliberação.
 
-D01   Identidade e persistência  Definir formato e migração de projetos, retenção de revisões, referência ou incorporação de arquivos e recuperação de vínculos quebrados. PRJ-01, MOD-01 e MOD-04.
+D01   Identidade e persistência  O responsável deliberou em 19/12/2026 (emenda 1.5, ADR-0003): banco SQLite global para configurações, catálogo compartilhado, biblioteca de modelos e índice de projetos, e banco SQLite individual por projeto identificado por chave interna estável, permitindo renomear o nome exibido livremente (PRJ-01); retenção integral de todas as revisões anteriores de modelos (opção 1), permitindo exclusão manual apenas quando nenhum projeto salvo depender da revisão (MOD-01); artes originais armazenadas apenas por caminho de referência com assinatura de integridade do conteúdo, sem duplicação de arquivos; ao reapontar arquivo movido ou ausente (MOD-04), validar sempre o conteúdo real — conteúdo idêntico atualiza o caminho com segurança, enquanto conteúdo diferente bloqueia substituição silenciosa, exige confirmação explícita e invalida vínculos e prévias para nova conferência; esquema versionado com backup consistente automático antes de migrações. PRJ-01, MOD-01 e MOD-04.
 
 D02   Documento e seleção  Definir identidade estável de objetos editados, suporte a múltiplos documentos e páginas, detecção de troca do original e tratamento de grupos transformados. MOD-03–04.
 

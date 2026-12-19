@@ -347,6 +347,52 @@ impl AreaSet {
     pub fn anchors(&self) -> &BTreeMap<String, Anchor> {
         &self.anchors
     }
+
+    /// Captures anchors and areas for persistence (D01).
+    pub fn snapshot(&self) -> (BTreeMap<String, Anchor>, BTreeMap<String, SmartArea>) {
+        (self.anchors.clone(), self.areas.clone())
+    }
+
+    /// Reconstructs an [`AreaSet`] from persisted anchors and areas verifying every invariant (D01).
+    pub fn restore(
+        anchors: BTreeMap<String, Anchor>,
+        areas: BTreeMap<String, SmartArea>,
+    ) -> Result<Self, AreaError> {
+        let mut restored = Self::default();
+        for (anchor_id, anchor) in anchors {
+            let cleaned = clean_id(&anchor_id)?;
+            if key(&cleaned) != anchor_id {
+                return Err(AreaError::InvalidGeometry);
+            }
+            restored.set_anchor(&cleaned, anchor)?;
+        }
+        for (area_key, area) in areas {
+            let cleaned = clean_id(&area.id)?;
+            if cleaned != area.id || key(&cleaned) != area_key {
+                return Err(AreaError::InvalidGeometry);
+            }
+            for obj in &area.vector_objects {
+                if obj.trim().is_empty() || obj.trim() != obj {
+                    return Err(AreaError::EmptyId);
+                }
+            }
+            for ov_key in area.overrides.keys() {
+                if ov_key.group.as_str().trim().is_empty()
+                    || ov_key.group.as_str().trim() != ov_key.group.as_str()
+                    || ov_key.size.as_str().trim().is_empty()
+                    || ov_key.size.as_str().trim() != ov_key.size.as_str()
+                {
+                    return Err(AreaError::EmptyId);
+                }
+            }
+            let needs_review = area.needs_review;
+            restored.add_area(area)?;
+            if let Some(inserted) = restored.areas.get_mut(&area_key) {
+                inserted.needs_review = needs_review;
+            }
+        }
+        Ok(restored)
+    }
     pub fn set_anchor(&mut self, id: &str, anchor: Anchor) -> Result<Vec<String>, AreaError> {
         let k = key(&clean_id(id)?);
         let (Anchor::Fixed(p) | Anchor::Relative(_, _, p)) = anchor;

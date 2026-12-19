@@ -22,6 +22,16 @@ pub struct SizeMark {
     pub height_mm: f64,
     pub suffix: String,
 }
+/// Pure serializable snapshot of one graded pattern entry (D01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatternSnapshot {
+    pub base: SizeKey,
+    pub original: EditorObject,
+    pub master: MasterSource,
+    pub scale: f64,
+    pub mark: SizeMark,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Pattern {
     base: SizeKey,
@@ -29,6 +39,45 @@ pub(crate) struct Pattern {
     master: MasterSource,
     scale: f64,
     mark: SizeMark,
+}
+
+impl Pattern {
+    pub(crate) fn snapshot(&self) -> PatternSnapshot {
+        PatternSnapshot {
+            base: self.base.clone(),
+            original: self.original.clone(),
+            master: self.master.clone(),
+            scale: self.scale,
+            mark: self.mark.clone(),
+        }
+    }
+
+    pub(crate) fn restore(snapshot: PatternSnapshot) -> Result<Self, ArtError> {
+        if snapshot.base.group.as_str().trim().is_empty()
+            || snapshot.base.group.as_str().trim() != snapshot.base.group.as_str()
+            || snapshot.base.size.as_str().trim().is_empty()
+            || snapshot.base.size.as_str().trim() != snapshot.base.size.as_str()
+            || snapshot.original.page_id.trim().is_empty()
+            || snapshot.original.layer_id.trim().is_empty()
+            || snapshot.original.object_id.trim().is_empty()
+            || !snapshot.original.dimensions.is_valid()
+            || snapshot.master.reference.trim().is_empty()
+            || snapshot.master.fingerprint.trim().is_empty()
+            || !snapshot.scale.is_finite()
+            || snapshot.scale <= 0.0
+        {
+            return Err(ArtError::InvalidGrade);
+        }
+        let pattern = Self {
+            base: snapshot.base,
+            original: snapshot.original,
+            master: snapshot.master,
+            scale: snapshot.scale,
+            mark: snapshot.mark,
+        };
+        pattern.dimensions()?;
+        Ok(pattern)
+    }
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct GradedPattern {

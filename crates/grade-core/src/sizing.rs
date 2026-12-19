@@ -161,6 +161,31 @@ pub enum SizingError {
     ReferenceCannotUsePercentage,
     ReferenceInUseByProportions,
     TargetHasActivePercentages,
+    InvalidSnapshot,
+}
+
+/// Pure serializable snapshot of one size entry inside a size group (D01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SizeEntrySnapshot {
+    pub id: SizeId,
+    pub label: String,
+    pub values: BTreeMap<String, DimensionValue>,
+}
+
+/// Pure serializable snapshot of a [`SizeGroup`] (D01).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SizeGroupSnapshot {
+    pub id: SizeGroupId,
+    pub name: String,
+    pub prefix: String,
+    pub suffix: String,
+    pub display_unit: MeasurementUnit,
+    pub dimensions: Vec<Dimension>,
+    pub sizes: Vec<SizeEntrySnapshot>,
+    pub reference_size: Option<SizeId>,
+    pub revision: u64,
+    pub next_size_seq: u64,
+    pub next_dimension_seq: u64,
 }
 
 /// One size entry inside a size group (TAM-03).
@@ -306,6 +331,153 @@ pub struct SizeGroup {
 }
 
 impl SizeGroup {
+    /// Captures a complete, lossless snapshot of this size group for persistence (D01).
+    pub fn snapshot(&self) -> SizeGroupSnapshot {
+        SizeGroupSnapshot {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            prefix: self.prefix.clone(),
+            suffix: self.suffix.clone(),
+            display_unit: self.display_unit,
+            dimensions: self.dimensions.clone(),
+            sizes: self
+                .sizes
+                .iter()
+                .map(|entry| SizeEntrySnapshot {
+                    id: entry.id.clone(),
+                    label: entry.label.clone(),
+                    values: entry.values.clone(),
+                })
+                .collect(),
+            reference_size: self.reference_size.clone(),
+            revision: self.revision,
+            next_size_seq: self.next_size_seq,
+            next_dimension_seq: self.next_dimension_seq,
+        }
+    }
+
+    /// Reconstructs a [`SizeGroup`] from a persisted snapshot after verifying every invariant (D01).
+    ///
+    /// # Errors
+    ///
+    /// Rejects blank, untrimmed, or duplicate identifiers/names, missing base dimensions, unknown
+    /// references, percentages on the reference size, non-finite/non-positive values, or invalid
+    /// sequence counters.
+    pub fn restore(snapshot: SizeGroupSnapshot) -> Result<Self, SizingError> {
+        let id_str = require_strict_non_empty(snapshot.id.as_str(), SizingError::InvalidSnapshot)?;
+        let name = require_strict_non_empty(&snapshot.name, SizingError::EmptyName)?;
+        if snapshot.prefix.trim() != snapshot.prefix
+            || snapshot.suffix.trim() != snapshot.suffix
+            || snapshot
+                .prefix
+                .chars()
+                .chain(snapshot.suffix.chars())
+                .any(char::is_control)
+        {
+            return Err(SizingError::InvalidIdentification);
+        }
+        const MAX_SAFE_SEQ: u64 = i64::MAX as u64 - 1;
+        if snapshot.revision == 0
+            || snapshot.revision > MAX_SAFE_SEQ
+            || snapshot.next_size_seq == 0
+            || snapshot.next_size_seq > MAX_SAFE_SEQ
+            || snapshot.next_dimension_seq == 0
+            || snapshot.next_dimension_seq > MAX_SAFE_SEQ
+        {
+            return Err(SizingError::InvalidSnapshot);
+        }
+        if snapshot.dimensions.len() < 2
+            || snapshot.dimensions[0].id.as_str() != WIDTH_DIMENSION_ID
+            || snapshot.dimensions[1].id.as_str() != HEIGHT_DIMENSION_ID
+        {
+            return Err(SizingError::InvalidSnapshot);
+        }
+
+        let mut seen_dim_ids = std::collections::HashSet::new();
+        let mut seen_dim_names = std::collections::HashSet::new();
+        let mut dimensions = Vec::with_capacity(snapshot.dimensions.len());
+        for dim in snapshot.dimensions {
+            let dim_id = require_strict_non_empty(dim.id.as_str(), SizingError::InvalidSnapshot)?;
+            let dim_name = require_strict_non_empty(&dim.name, SizingError::EmptyName)?;
+            if !seen_dim_ids.insert(dim_id.clone()) {
+                return Err(SizingError::InvalidSnapshot);
+            }
+            if !seen_dim_names.insert(normalize_key(&dim_name)) {
+                return Err(SizingError::DuplicateDimensionName);
+            }
+            dimensions.push(Dimension {
+                id: DimensionId::new(dim_id),
+                name: dim_name,
+            });
+        }
+
+        let mut seen_size_ids = std::collections::HashSet::new();
+        let mut seen_size_labels = std::collections::HashSet::new();
+        let mut sizes = Vec::with_capacity(snapshot.sizes.len());
+        for entry in snapshot.sizes {
+            let size_id_str =
+                require_strict_non_empty(entry.id.as_str(), SizingError::InvalidSnapshot)?;
+            let label = require_strict_non_empty(&entry.label, SizingError::EmptyName)?;
+            if !seen_size_ids.insert(size_id_str.clone()) {
+                return Err(SizingError::InvalidSnapshot);
+            }
+            if !seen_size_labels.insert(normalize_key(&label)) {
+                return Err(SizingError::DuplicateSizeLabel);
+            }
+            let size_id = SizeId::new(size_id_str);
+            let is_ref = snapshot.reference_size.as_ref() == Some(&size_id);
+            for (dim_key, val) in &entry.values {
+                if !seen_dim_ids.contains(dim_key) {
+                    return Err(SizingError::UnknownDimension);
+                }
+                match *val {
+                    DimensionValue::PhysicalMm(mm) => {
+                        if !mm.is_finite() || mm <= 0.0 {
+                            return Err(SizingError::InvalidPhysicalValue);
+                        }
+                    }
+                    DimensionValue::PercentOfReference(pct) => {
+                        if !pct.is_finite() || pct <= 0.0 {
+                            return Err(SizingError::InvalidPercentage);
+                        }
+                        if is_ref {
+                            return Err(SizingError::ReferenceCannotUsePercentage);
+                        }
+                    }
+                }
+            }
+            sizes.push(SizeEntry {
+                id: size_id,
+                label,
+                values: entry.values,
+            });
+        }
+
+        let reference_size = match snapshot.reference_size {
+            Some(ref_id) => {
+                if !seen_size_ids.contains(ref_id.as_str()) {
+                    return Err(SizingError::UnknownSize);
+                }
+                Some(ref_id)
+            }
+            None => None,
+        };
+
+        Ok(Self {
+            id: SizeGroupId::new(id_str),
+            name,
+            prefix: snapshot.prefix,
+            suffix: snapshot.suffix,
+            display_unit: snapshot.display_unit,
+            dimensions,
+            sizes,
+            reference_size,
+            revision: snapshot.revision,
+            next_size_seq: snapshot.next_size_seq,
+            next_dimension_seq: snapshot.next_dimension_seq,
+        })
+    }
+
     /// Creates an empty group with initial `"Largura"` and `"Altura"` dimensions (TAM-01, MED-01).
     pub fn new_empty(id: SizeGroupId, name: impl Into<String>) -> Self {
         Self {
@@ -856,6 +1028,14 @@ fn normalize_non_empty(raw: &str) -> Result<String, SizingError> {
         return Err(SizingError::EmptyName);
     }
     Ok(trimmed.to_owned())
+}
+
+fn require_strict_non_empty(raw: &str, err: SizingError) -> Result<String, SizingError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed != raw {
+        return Err(err);
+    }
+    Ok(raw.to_owned())
 }
 
 pub(crate) fn normalize_key(text: &str) -> String {
