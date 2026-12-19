@@ -8,6 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU64, NonZeroUsize};
 
+use crate::approval::{AdaptationMode, ApprovalBook, PieceApprovalStatus};
+use crate::art::PieceId;
+use crate::catalog::Catalog;
+use crate::project::Project;
 use crate::records::RecordId;
 
 /// Strongly typed identifier for a piece within a batch job.
@@ -433,6 +437,176 @@ pub struct ReconciliationReport {
     pub flagged_for_review_units: usize,
     pub orphan_staging_files: Vec<String>,
     pub unit_summaries: Vec<UnitReconciliationSummary>,
+}
+
+/// Verified binding between a planned batch piece and its currently approved project piece
+/// (VAL-01–03, LOT-01–02).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApprovedPieceBinding {
+    pub batch_piece_id: BatchPieceId,
+    pub piece_id: PieceId,
+    pub piece_name: String,
+    pub adaptation: Option<AdaptationMode>,
+    pub master_sha256: String,
+    pub composition_sha256: String,
+    pub preview_sha256: String,
+}
+
+/// Queue item constructed strictly from currently approved pieces of a project record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApprovedQueueItem {
+    pub queue_item: QueueItemInput,
+    pub pieces: Vec<ApprovedPieceBinding>,
+}
+
+/// Explicit errors returned when verifying live preview approvals before starting a batch job.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BatchApprovalError {
+    EmptySelection,
+    DuplicateRecord(RecordId),
+    UnknownRecord(RecordId),
+    RecordPendingReview(RecordId),
+    InvalidQuantity(RecordId),
+    MissingGarment(RecordId),
+    MissingArtwork(RecordId),
+    EmptyArtwork(RecordId),
+    PieceNotApproved {
+        record_id: RecordId,
+        piece_id: PieceId,
+        piece_name: String,
+        status: Box<PieceApprovalStatus>,
+    },
+}
+
+/// Validates that every selected record and every piece in its garment artwork has a currently
+/// valid preview approval in `approvals` (`VAL-01–03`), returning traceable [`ApprovedQueueItem`]s
+/// ready for [`BatchJob::plan`].
+pub fn build_approved_queue(
+    project: &Project,
+    catalog: &Catalog,
+    approvals: &ApprovalBook,
+    record_ids: &[RecordId],
+) -> Result<Vec<ApprovedQueueItem>, BatchApprovalError> {
+    if record_ids.is_empty() {
+        return Err(BatchApprovalError::EmptySelection);
+    }
+
+    let mut seen_records = BTreeSet::new();
+    let mut out = Vec::with_capacity(record_ids.len());
+    for record_id in record_ids {
+        if !seen_records.insert(record_id.as_str()) {
+            return Err(BatchApprovalError::DuplicateRecord(record_id.clone()));
+        }
+        let record = project
+            .record(record_id)
+            .ok_or_else(|| BatchApprovalError::UnknownRecord(record_id.clone()))?;
+        if !project.is_record_ready(catalog, record_id).unwrap_or(false) {
+            return Err(BatchApprovalError::RecordPendingReview(record_id.clone()));
+        }
+        let qty = record
+            .quantity
+            .ok_or_else(|| BatchApprovalError::InvalidQuantity(record_id.clone()))?;
+        let garment_id = record
+            .garment_id
+            .as_ref()
+            .ok_or_else(|| BatchApprovalError::MissingGarment(record_id.clone()))?;
+        let garment_name = catalog
+            .garment(garment_id)
+            .map(|g| g.name.clone())
+            .ok_or_else(|| BatchApprovalError::MissingGarment(record_id.clone()))?;
+        let group_id = record
+            .group_id
+            .as_ref()
+            .ok_or_else(|| BatchApprovalError::RecordPendingReview(record_id.clone()))?;
+        let size_id = record
+            .size_id
+            .as_ref()
+            .ok_or_else(|| BatchApprovalError::RecordPendingReview(record_id.clone()))?;
+        let size_label = catalog
+            .size_group(garment_id, group_id)
+            .and_then(|g| g.size(size_id))
+            .map(|s| s.label.clone())
+            .ok_or_else(|| BatchApprovalError::RecordPendingReview(record_id.clone()))?;
+        let variation_name = record.variation_id.as_ref().and_then(|vid| {
+            project
+                .variations_for(garment_id)
+                .iter()
+                .find(|v| &v.id == vid)
+                .map(|v| v.name.clone())
+        });
+        let artwork = project
+            .artwork(garment_id)
+            .ok_or_else(|| BatchApprovalError::MissingArtwork(record_id.clone()))?;
+        if artwork.pieces().is_empty() {
+            return Err(BatchApprovalError::EmptyArtwork(record_id.clone()));
+        }
+        let model_name = project.name().to_owned();
+
+        let mut piece_specs = Vec::with_capacity(artwork.pieces().len());
+        let mut approved_pieces = Vec::with_capacity(artwork.pieces().len());
+
+        for piece in artwork.pieces() {
+            let status = approvals.piece_status(project, catalog, record_id, piece.id());
+            let (adaptation, master_sha256, composition_sha256, preview_sha256) = match status {
+                PieceApprovalStatus::Approved {
+                    adaptation,
+                    master_sha256,
+                    composition_sha256,
+                    preview_sha256,
+                } => (
+                    adaptation,
+                    master_sha256,
+                    composition_sha256,
+                    preview_sha256,
+                ),
+                other => {
+                    return Err(BatchApprovalError::PieceNotApproved {
+                        record_id: record_id.clone(),
+                        piece_id: piece.id(),
+                        piece_name: piece.name().to_owned(),
+                        status: Box::new(other),
+                    });
+                }
+            };
+
+            let batch_piece_id = BatchPieceId::new(format!(
+                "garment-{}-piece-{}",
+                garment_id.as_str(),
+                piece.id().raw()
+            ));
+            piece_specs.push(PieceOutputSpec {
+                piece_id: batch_piece_id.clone(),
+                piece_name: piece.name().to_owned(),
+                model_name: model_name.clone(),
+                revision: master_sha256.clone(),
+            });
+            approved_pieces.push(ApprovedPieceBinding {
+                batch_piece_id,
+                piece_id: piece.id(),
+                piece_name: piece.name().to_owned(),
+                adaptation,
+                master_sha256,
+                composition_sha256,
+                preview_sha256,
+            });
+        }
+
+        out.push(ApprovedQueueItem {
+            queue_item: QueueItemInput {
+                record_id: record_id.clone(),
+                quantity: qty,
+                garment_name,
+                variation: variation_name,
+                size: size_label,
+                player_name: record.name.clone(),
+                player_number: record.number.clone(),
+                pieces: piece_specs,
+            },
+            pieces: approved_pieces,
+        });
+    }
+
+    Ok(out)
 }
 
 /// Planned and stateful batch production job.
@@ -1321,6 +1495,120 @@ impl BatchJob {
         Ok(())
     }
 
+    /// Marks a piece file as needing explicit verification after an indeterminate session failure
+    /// (such as worker crash, EOF, or timeout without a conclusive reply) and unconditionally
+    /// suspends the job to prevent repeating exports before reconciliation (PLG-04, REC-02).
+    pub fn flag_file_for_review(
+        &mut self,
+        unit_id: UnitId,
+        piece_id: &BatchPieceId,
+        reason: String,
+    ) -> Result<(), BatchError> {
+        if matches!(self.status, JobStatus::Cancelled | JobStatus::Completed) {
+            return Err(BatchError::InvalidJobTransition {
+                from: self.status,
+                action: "flag_for_review",
+            });
+        }
+        if reason.trim().is_empty() {
+            return Err(BatchError::EmptyFailureMessage);
+        }
+        let unit = self.unit_mut(unit_id)?;
+        if matches!(unit.status, UnitStatus::Confirmed) {
+            return Err(BatchError::UnitAlreadyConfirmed(unit_id));
+        }
+        if matches!(unit.status, UnitStatus::Pending) {
+            return Err(BatchError::InvalidFileTransition {
+                unit_id,
+                piece_id: piece_id.clone(),
+                action: "flag_for_review",
+            });
+        }
+        let file = unit_file_mut(unit, unit_id, piece_id)?;
+        if matches!(file.status, FileStatus::Confirmed { .. }) {
+            return Err(BatchError::InvalidFileTransition {
+                unit_id,
+                piece_id: piece_id.clone(),
+                action: "flag_for_review",
+            });
+        }
+        let retained_staging = file.status.staging_path().map(ToOwned::to_owned);
+        file.status = FileStatus::NeedsReview {
+            reason,
+            staging_path: retained_staging,
+        };
+        recompute_unit_status(unit);
+        self.pre_cancel_status = None;
+        self.status = JobStatus::Suspended;
+        Ok(())
+    }
+
+    /// Suspends the job at a safe point (no active in-progress unit), e.g. under critical
+    /// memory pressure or revoked authorization, preserving all confirmed progress (§3.3, PLG-04).
+    pub fn suspend(&mut self) -> Result<(), BatchError> {
+        match self.status {
+            JobStatus::Running | JobStatus::PauseRequested | JobStatus::Paused => {
+                if let Some(active) = self.first_active_unit() {
+                    return Err(BatchError::UnitInProgress(active));
+                }
+                self.status = JobStatus::Suspended;
+                Ok(())
+            }
+            JobStatus::Suspended => Ok(()),
+            from => Err(BatchError::InvalidJobTransition {
+                from,
+                action: "suspend",
+            }),
+        }
+    }
+
+    /// Releases an unconfirmed active unit (`InProgress`, `Staged`, or `Validated`) back to
+    /// `Pending`, resetting any Phase-A `Staged`/`Validated` files back to `Pending` while
+    /// preserving any already-confirmed files, and returns obsolete staging filenames to remove
+    /// after persisting to SQLite (§3.3, §10.2, REC-03).
+    pub fn release_unit_to_pending(&mut self, unit_id: UnitId) -> Result<Vec<String>, BatchError> {
+        if matches!(self.status, JobStatus::Cancelled | JobStatus::Completed) {
+            return Err(BatchError::InvalidJobTransition {
+                from: self.status,
+                action: "release_unit_to_pending",
+            });
+        }
+        let unit = self.unit_mut(unit_id)?;
+        if !matches!(
+            unit.status,
+            UnitStatus::InProgress | UnitStatus::Staged | UnitStatus::Validated
+        ) {
+            return Err(BatchError::InvalidJobTransition {
+                from: self.status,
+                action: "release_unit_to_pending",
+            });
+        }
+        let has_terminal_error = unit.files.iter().any(|f| {
+            matches!(
+                f.status,
+                FileStatus::Failed(_) | FileStatus::NeedsReview { .. }
+            )
+        });
+        if has_terminal_error {
+            return Err(BatchError::UnitInProgress(unit_id));
+        }
+        let mut obsolete_staging = Vec::new();
+        for file in &mut unit.files {
+            if matches!(
+                file.status,
+                FileStatus::Staged { .. } | FileStatus::Validated { .. }
+            ) {
+                if let Some(s) = file.status.staging_path() {
+                    obsolete_staging.push(s.to_string());
+                }
+                file.status = FileStatus::Pending;
+            }
+        }
+        unit.status = UnitStatus::Pending;
+        self.chunks = build_pending_chunks(&self.units, self.current_batch_size);
+        Ok(obsolete_staging)
+    }
+
     /// Requests a pause at the next safe point (REC-01).
     pub fn request_pause(&mut self) -> Result<(), BatchError> {
         match self.status {
@@ -1665,6 +1953,28 @@ fn classify_file_reconciliation(
                 return FileReconciliationAction::ResetToPending {
                     cleanup_staging: obs.staging_exists.then(|| staging_path.clone()),
                     reason: "job cancelled before publication".to_string(),
+                };
+            }
+            let all_pieces_ready = unit.files.iter().all(|other| {
+                matches!(
+                    other.status,
+                    FileStatus::Validated { .. } | FileStatus::Confirmed { .. }
+                )
+            });
+            if !all_pieces_ready {
+                // Never promote one piece of a multi-piece unit until ALL required pieces have
+                // been validated (Phase B) — prevents publishing partial units after a Phase-A
+                // crash, sibling failure, or session interruption (REC-03).
+                if obs.final_exists && !file.overwrote_existing {
+                    return FileReconciliationAction::FlagForReview {
+                        reason: "unexpected unconfirmed output exists while sibling pieces were not all validated"
+                            .to_string(),
+                    };
+                }
+                return FileReconciliationAction::ResetToPending {
+                    cleanup_staging: obs.staging_exists.then(|| staging_path.clone()),
+                    reason: "unit did not validate all required pieces before interruption"
+                        .to_string(),
                 };
             }
             if obs.final_exists {

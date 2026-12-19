@@ -3,6 +3,7 @@ members = [
     "crates/grade-core",
     "crates/grade-art-source",
     "crates/grade-batch-store",
+    "crates/grade-batch-runner",
     "crates/grade-xlsx",
     "crates/grade-connector-ipc",
     "crates/grade-connector-tracedraw",

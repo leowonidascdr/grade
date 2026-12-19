@@ -37,5 +37,5 @@ pub use telemetry::{
 };
 pub use workspace::{
     SessionWorkspace, sha256_hex, validate_confined_file, validate_confined_output_path,
-    validate_safe_regular_file, write_atomic_confined,
+    validate_safe_regular_file, verified_file_sha256, write_atomic_confined,
 };

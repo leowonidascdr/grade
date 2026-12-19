@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use crate::catalog::GarmentId;
 use crate::sizing::{SizeGroupId, SizeId};
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct RecordId(String);
 
 impl RecordId {

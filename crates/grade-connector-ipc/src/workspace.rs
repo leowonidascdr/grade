@@ -41,6 +41,17 @@ fn copy_and_hash(mut source: File, mut sink: impl Write) -> std::io::Result<Stri
     Ok(hex_digest(digest.finalize()))
 }
 
+/// Validates `path` as a safe regular file (rejecting symlinks, hardlinks, and reparse points)
+/// and streams its lowercase hexadecimal SHA-256 digest in fixed 64 KiB chunks.
+///
+/// # Errors
+///
+/// Returns [`ConnectorError::MasterSecurityViolation`] or [`ConnectorError::Io`] on link/type
+/// violations, file replacement during open, or read failures.
+pub fn verified_file_sha256(path: &Path) -> Result<String, ConnectorError> {
+    file_sha256(path)
+}
+
 pub(crate) fn file_sha256(path: &Path) -> Result<String, ConnectorError> {
     let expected = validate_safe_regular_file(path)?;
     let source = open_verified(path, &expected)?;

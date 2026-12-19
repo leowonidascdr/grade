@@ -33,6 +33,15 @@ pub enum Adaptation {
     ClipToMold,
 }
 
+impl From<grade_core::approval::AdaptationMode> for Adaptation {
+    fn from(mode: grade_core::approval::AdaptationMode) -> Self {
+        match mode {
+            grade_core::approval::AdaptationMode::Full { origin } => Self::Full { origin },
+            grade_core::approval::AdaptationMode::ClipToMold => Self::ClipToMold,
+        }
+    }
+}
+
 fn bounds(object: &ObjectInspection) -> Rect {
     let b = object.raw_engine_bounds_mm;
     Rect::new(b.x0_mm, b.y0_mm, b.x1_mm - b.x0_mm, b.y1_mm - b.y0_mm)

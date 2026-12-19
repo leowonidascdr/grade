@@ -504,3 +504,287 @@ fn rec02_snapshot_restore_validates_invariants_and_plans_reconciliation_matrix()
         FileReconciliationAction::PromoteFromStaging { .. }
     ));
 }
+
+#[test]
+fn plg04_flag_file_for_review_suspends_unconditionally_and_suspend_respects_safe_point() {
+    let mut job = BatchJob::plan(
+        sample_profile(CollisionPolicy::GenerateUniqueName),
+        &[OutputFormat::Jpeg],
+        LoadProfile::BalancedAuto,
+        FailurePolicy::ContinueOnFailure,
+        sample_items(),
+        &BTreeSet::new(),
+    )
+    .unwrap();
+
+    let frente = BatchPieceId::new("frente");
+    let costas = BatchPieceId::new("costas");
+
+    job.start().unwrap();
+    let u1 = job.next_unit().unwrap().unwrap();
+
+    // Cannot suspend at a safe point while a unit is actively in progress.
+    assert_eq!(job.suspend().unwrap_err(), BatchError::UnitInProgress(u1));
+
+    // Confirm Frente, then hit indeterminate session failure on Costas (PLG-04).
+    job.mark_file_staged(u1, &frente, "u1-f.tmp".to_string())
+        .unwrap();
+    job.mark_file_validated(u1, &frente, "sha-f1".to_string())
+        .unwrap();
+    job.confirm_file(u1, &frente).unwrap();
+
+    assert_eq!(
+        job.flag_file_for_review(u1, &costas, "   ".to_string())
+            .unwrap_err(),
+        BatchError::EmptyFailureMessage
+    );
+    assert!(matches!(
+        job.flag_file_for_review(u1, &frente, "cannot flag confirmed".to_string()),
+        Err(BatchError::InvalidFileTransition { .. })
+    ));
+
+    job.flag_file_for_review(u1, &costas, "worker EOF before response".to_string())
+        .unwrap();
+
+    // Even under ContinueOnFailure, PLG-04 indeterminate failure halts new dispatches.
+    assert_eq!(job.status(), JobStatus::Suspended);
+    assert_eq!(job.next_unit().unwrap(), None);
+    assert!(matches!(
+        job.unit_status(u1),
+        Some(UnitStatus::NeedsReview { reason }) if reason.contains("worker EOF")
+    ));
+    assert_eq!(job.progress().confirmed_files, 1);
+    assert_eq!(job.progress().needs_review_units, 1);
+
+    // After resuming, suspending at a safe point (no active unit) succeeds cleanly.
+    job.resume().unwrap();
+    job.suspend().unwrap();
+    assert_eq!(job.status(), JobStatus::Suspended);
+    job.resume().unwrap();
+    assert_eq!(job.status(), JobStatus::Running);
+}
+
+#[test]
+fn val03_build_approved_batch_queue_requires_current_approvals_and_rejects_invalidated() {
+    use grade_core::approval::{
+        AdaptationMode, ApprovalBook, PieceApprovalStatus, PreviewEvidence, RenderedPieceState,
+    };
+    use grade_core::art::{Operation, Origin, SizeKey};
+    use grade_core::batch::{BatchApprovalError, build_approved_queue};
+    use grade_core::bindings::{
+        BindingRole, EditorObject, EditorSession, MasterSource, SessionState,
+    };
+    use grade_core::catalog::Catalog;
+    use grade_core::geometry::{Point, Size};
+    use grade_core::import::SpreadsheetWorkbook;
+    use grade_core::project::ProjectDraft;
+
+    let mut catalog = Catalog::empty();
+    let sec = catalog.create_section(None, "Esportiva").unwrap();
+    let garment = catalog.create_garment(&sec, "Camisa").unwrap();
+    let mut project = ProjectDraft::new("Lote Aprovado").confirm().unwrap();
+    let csv = SpreadsheetWorkbook::from_csv(
+        "lista.csv",
+        "Peça;Grupo;Tam;Qtd;Nome;Nº\nCamisa;Padrão;M;2;JOÃO;07\n",
+    )
+    .unwrap();
+    let rows = project
+        .apply_import(&catalog, &csv, None)
+        .unwrap()
+        .imported_records;
+    let rec_id = rows[0].clone();
+    let rec = project.record(&rec_id).unwrap();
+    let size_key = SizeKey {
+        group: rec.group_id.clone().unwrap(),
+        size: rec.size_id.clone().unwrap(),
+    };
+
+    let art = project.artwork_mut(&garment).unwrap();
+    let front = art
+        .add_piece("Frente", Origin::ReadyMold, Operation::Personalize)
+        .unwrap();
+    let session = EditorSession {
+        state: SessionState::Connected,
+        inspect: true,
+        select: true,
+        bounds: true,
+        clip_to_mold: true,
+    };
+    let master = MasterSource {
+        reference: "front.tdraw".into(),
+        fingerprint: "a".repeat(64),
+    };
+    {
+        let piece = art.piece_mut(front).unwrap();
+        piece.bindings.set_master(&session, master.clone()).unwrap();
+        piece
+            .bindings
+            .bind(
+                &session,
+                size_key,
+                BindingRole::Mold,
+                EditorObject {
+                    page_id: "1".into(),
+                    layer_id: "1".into(),
+                    object_id: "mold-1".into(),
+                    dimensions: Size::new(500.0, 700.0),
+                },
+            )
+            .unwrap();
+    }
+
+    let mut approvals = ApprovalBook::new();
+
+    // Before approval: build_approved_queue refuses with PendingPreview.
+    let err = build_approved_queue(
+        &project,
+        &catalog,
+        &approvals,
+        std::slice::from_ref(&rec_id),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        BatchApprovalError::PieceNotApproved {
+            piece_id,
+            status,
+            ..
+        } if piece_id == front && matches!(*status, PieceApprovalStatus::PendingPreview)
+    ));
+
+    // Approve the piece for the exact current state.
+    let rendered_state = RenderedPieceState::capture(&project, &catalog, &rec_id, front).unwrap();
+    approvals
+        .approve_piece(
+            &project,
+            &catalog,
+            PreviewEvidence {
+                project_id: project.id().clone(),
+                record_id: rec_id.clone(),
+                piece_id: front,
+                rendered_state,
+                adaptation: None,
+                master_sha256: master.fingerprint.clone(),
+                composition_sha256: "b".repeat(64),
+                preview_sha256: "c".repeat(64),
+                dpi: 96.0,
+                text_decisions: Vec::new(),
+            },
+        )
+        .unwrap();
+
+    let approved = build_approved_queue(
+        &project,
+        &catalog,
+        &approvals,
+        std::slice::from_ref(&rec_id),
+    )
+    .unwrap();
+    assert_eq!(approved.len(), 1);
+    assert_eq!(approved[0].queue_item.pieces.len(), 1);
+    assert_eq!(approved[0].queue_item.quantity.get(), 2);
+    assert_eq!(approved[0].pieces[0].piece_id, front);
+    assert_eq!(approved[0].pieces[0].master_sha256, master.fingerprint);
+    assert_eq!(approved[0].pieces[0].adaptation, None);
+    assert_eq!(
+        approved[0].queue_item.pieces[0].piece_id.as_str(),
+        format!("garment-{}-piece-{}", garment.as_str(), front.raw())
+    );
+
+    // Duplicate record IDs in selection must be rejected (M5).
+    assert_eq!(
+        build_approved_queue(
+            &project,
+            &catalog,
+            &approvals,
+            &[rec_id.clone(), rec_id.clone()]
+        )
+        .unwrap_err(),
+        BatchApprovalError::DuplicateRecord(rec_id.clone())
+    );
+
+    // Mutating the record invalidates approval and blocks queue construction (VAL-03).
+    project
+        .set_record_name(&rec_id, Some("PEDRO".to_string()))
+        .unwrap();
+    let err = build_approved_queue(
+        &project,
+        &catalog,
+        &approvals,
+        std::slice::from_ref(&rec_id),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        BatchApprovalError::PieceNotApproved { status, .. }
+            if matches!(*status, PieceApprovalStatus::Invalidated { .. })
+    ));
+    let _ = AdaptationMode::Full {
+        origin: Point::default(),
+    };
+}
+
+#[test]
+fn rec03_reconciliation_plan_never_promotes_validated_piece_when_sibling_is_still_pending() {
+    let mut job = BatchJob::plan(
+        sample_profile(CollisionPolicy::GenerateUniqueName),
+        &[OutputFormat::Jpeg],
+        LoadProfile::BalancedAuto,
+        FailurePolicy::ContinueOnFailure,
+        sample_items(),
+        &BTreeSet::new(),
+    )
+    .unwrap();
+
+    let frente = BatchPieceId::new("frente");
+    job.start().unwrap();
+    let u1 = job.next_unit().unwrap().unwrap();
+    // Phase A interrupted: Frente validated in staging, Costas still Pending!
+    job.mark_file_staged(u1, &frente, "u1-f.tmp".to_string())
+        .unwrap();
+    job.mark_file_validated(u1, &frente, "sha-f1".to_string())
+        .unwrap();
+
+    // Case 1: no final file on disk -> Frente resets to Pending (never promoted prematurely!).
+    let plan = job.plan_reconciliation(|uid, file| {
+        if uid == u1 && file.piece_id == frente {
+            ObservedFileState {
+                final_exists: false,
+                final_sha256: None,
+                final_confined_valid: true,
+                staging_exists: true,
+                staging_sha256: Some("sha-f1".to_string()),
+                staging_confined_valid: true,
+            }
+        } else {
+            ObservedFileState::absent()
+        }
+    });
+    assert!(matches!(
+        plan.unit_plans[0].file_actions[0].1,
+        FileReconciliationAction::ResetToPending {
+            cleanup_staging: Some(_),
+            ..
+        }
+    ));
+
+    // Case 2: unexpected rogue final file already at destination -> flagged NeedsReview immediately!
+    let plan_rogue = job.plan_reconciliation(|uid, file| {
+        if uid == u1 && file.piece_id == frente {
+            ObservedFileState {
+                final_exists: true,
+                final_sha256: Some("rogue-sha".to_string()),
+                final_confined_valid: true,
+                staging_exists: true,
+                staging_sha256: Some("sha-f1".to_string()),
+                staging_confined_valid: true,
+            }
+        } else {
+            ObservedFileState::absent()
+        }
+    });
+    assert!(matches!(
+        plan_rogue.unit_plans[0].file_actions[0].1,
+        FileReconciliationAction::FlagForReview { .. }
+    ));
+}

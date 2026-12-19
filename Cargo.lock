@@ -642,6 +642,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "grade-batch-runner"
+version = "0.1.0"
+dependencies = [
+ "grade-batch-store",
+ "grade-core",
+]
+
+[[package]]
 name = "grade-batch-store"
 version = "0.1.0"
 dependencies = [
@@ -666,6 +674,8 @@ version = "0.1.0"
 dependencies = [
  "ed25519-dalek",
  "flate2",
+ "grade-batch-runner",
+ "grade-batch-store",
  "grade-connector-ipc",
  "grade-core",
  "image",
