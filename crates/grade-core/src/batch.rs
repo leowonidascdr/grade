@@ -5,7 +5,7 @@
 //! introduces no external dependencies. Durable SQLite checkpoints (`REC-02`, `D09`) and
 //! TraceDraw worker execution (`LOT-02`, `D08`) build on top of these types.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU64, NonZeroUsize};
 
 use crate::records::RecordId;
@@ -107,6 +107,9 @@ impl OutputProfile {
         if self.name_template.is_empty() {
             return Err(BatchError::EmptyNameTemplate);
         }
+        if !is_safe_separator(&self.separator) {
+            return Err(BatchError::InvalidSeparator(self.separator.clone()));
+        }
         if let CollisionPolicy::OverwriteWithAuthorization { reason } = &self.collision_policy
             && reason.trim().is_empty()
         {
@@ -188,7 +191,7 @@ pub struct PlannedFile {
     pub status: FileStatus,
 }
 
-/// Explicit lifecycle state of an individual output file (LOT-02, REC-03).
+/// Explicit lifecycle state of an individual output file (LOT-02, REC-02, REC-03).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileStatus {
     Pending,
@@ -204,6 +207,24 @@ pub enum FileStatus {
         sha256: String,
     },
     Failed(UnitFailure),
+    NeedsReview {
+        reason: String,
+        staging_path: Option<String>,
+    },
+}
+
+impl FileStatus {
+    /// Returns any staging filename still referenced by this file (including retained evidence).
+    pub fn staging_path(&self) -> Option<&str> {
+        match self {
+            Self::Staged { staging_path } | Self::Validated { staging_path, .. } => {
+                Some(staging_path.as_str())
+            }
+            Self::NeedsReview { staging_path, .. } => staging_path.as_deref(),
+            Self::Failed(err) => err.staging_path.as_deref(),
+            Self::Pending | Self::Confirmed { .. } => None,
+        }
+    }
 }
 
 /// Structured failure record for a single unit/piece (REC-03).
@@ -216,6 +237,7 @@ pub struct UnitFailure {
     pub stage: FailureStage,
     pub message: String,
     pub target_path: String,
+    pub staging_path: Option<String>,
 }
 
 /// Explicit lifecycle state of a production unit (LOT-02, REC-01, REC-03).
@@ -280,6 +302,7 @@ pub enum BatchError {
     EmptyDestination,
     UnsupportedFormat(OutputFormat),
     EmptyNameTemplate,
+    InvalidSeparator(String),
     MissingOverwriteAuthorization,
     EmptyQueue,
     MissingPieces(RecordId),
@@ -309,6 +332,107 @@ pub enum BatchError {
     UnitAlreadyConfirmed(UnitId),
     EmptyFailureMessage,
     EmptyPath,
+    InvalidSnapshot(String),
+}
+
+/// Serializable-agnostic snapshot of a `BatchJob` for hexagonal persistence adapters (REC-02).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BatchSnapshot {
+    pub profile: OutputProfile,
+    pub load_profile: LoadProfile,
+    pub current_batch_size: NonZeroUsize,
+    pub failure_policy: FailurePolicy,
+    pub status: JobStatus,
+    pub pre_cancel_status: Option<JobStatus>,
+    pub units: Vec<UnitWorkItem>,
+}
+
+/// Filesystem-agnostic observation of a planned file during crash reconciliation (REC-02, D09).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ObservedFileState {
+    pub final_exists: bool,
+    pub final_sha256: Option<String>,
+    pub final_confined_valid: bool,
+    pub staging_exists: bool,
+    pub staging_sha256: Option<String>,
+    pub staging_confined_valid: bool,
+}
+
+impl ObservedFileState {
+    pub fn absent() -> Self {
+        Self {
+            final_exists: false,
+            final_sha256: None,
+            final_confined_valid: true,
+            staging_exists: false,
+            staging_sha256: None,
+            staging_confined_valid: true,
+        }
+    }
+}
+
+/// Pure reconciliation decision for a single planned file (REC-02, D09).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum FileReconciliationAction {
+    KeepConfirmed {
+        final_path: String,
+        sha256: String,
+    },
+    PromoteFromStaging {
+        staging_path: String,
+        final_path: String,
+        sha256: String,
+    },
+    ConfirmExistingFinal {
+        final_path: String,
+        sha256: String,
+        cleanup_staging: Option<String>,
+    },
+    ResetToPending {
+        cleanup_staging: Option<String>,
+        reason: String,
+    },
+    KeepPending,
+    KeepFailed,
+    FlagForReview {
+        reason: String,
+    },
+}
+
+/// Pure reconciliation plan for a single unit.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnitReconciliationPlan {
+    pub unit_id: UnitId,
+    pub file_actions: Vec<(BatchPieceId, FileReconciliationAction)>,
+}
+
+/// Full pure reconciliation plan computed before any filesystem mutation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReconciliationPlan {
+    pub unit_plans: Vec<UnitReconciliationPlan>,
+}
+
+/// Reconciliation outcome recorded for a single unit after applying physical results.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnitReconciliationSummary {
+    pub unit_id: UnitId,
+    pub previous_status: UnitStatus,
+    pub new_status: UnitStatus,
+    pub file_actions: Vec<(BatchPieceId, FileReconciliationAction)>,
+}
+
+/// Full reconciliation report returned after crash recovery (REC-02).
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReconciliationReport {
+    pub previous_job_status: JobStatus,
+    pub new_job_status: JobStatus,
+    pub kept_confirmed_units: usize,
+    pub recovered_confirmed_units: usize,
+    pub reset_to_pending_units: usize,
+    pub kept_failed_units: usize,
+    pub flagged_for_review_units: usize,
+    pub orphan_staging_files: Vec<String>,
+    pub unit_summaries: Vec<UnitReconciliationSummary>,
 }
 
 /// Planned and stateful batch production job.
@@ -434,8 +558,541 @@ impl BatchJob {
         self.load_profile
     }
 
+    pub fn failure_policy(&self) -> FailurePolicy {
+        self.failure_policy
+    }
+
+    pub fn pre_cancel_status(&self) -> Option<JobStatus> {
+        self.pre_cancel_status
+    }
+
     pub fn current_batch_size(&self) -> NonZeroUsize {
         self.current_batch_size
+    }
+
+    /// Exports an editor/storage-agnostic snapshot of the entire job state.
+    pub fn snapshot(&self) -> BatchSnapshot {
+        BatchSnapshot {
+            profile: self.profile.clone(),
+            load_profile: self.load_profile,
+            current_batch_size: self.current_batch_size,
+            failure_policy: self.failure_policy,
+            status: self.status,
+            pre_cancel_status: self.pre_cancel_status,
+            units: self.units.clone(),
+        }
+    }
+
+    /// Restores a `BatchJob` from a persisted snapshot after validating structural invariants.
+    pub fn restore(snapshot: BatchSnapshot) -> Result<Self, BatchError> {
+        if snapshot.profile.destination_dir.trim().is_empty() {
+            return Err(BatchError::InvalidSnapshot(
+                "destination directory cannot be empty".to_string(),
+            ));
+        }
+        if snapshot.profile.name_template.is_empty() {
+            return Err(BatchError::InvalidSnapshot(
+                "name template cannot be empty".to_string(),
+            ));
+        }
+        if !is_safe_separator(&snapshot.profile.separator) {
+            return Err(BatchError::InvalidSnapshot(
+                "invalid separator in output profile".to_string(),
+            ));
+        }
+        let allows_overwrite = matches!(
+            snapshot.profile.collision_policy,
+            CollisionPolicy::OverwriteWithAuthorization { .. }
+        );
+        if let CollisionPolicy::OverwriteWithAuthorization { reason } =
+            &snapshot.profile.collision_policy
+            && reason.trim().is_empty()
+        {
+            return Err(BatchError::InvalidSnapshot(
+                "overwrite authorization reason cannot be empty".to_string(),
+            ));
+        }
+        if snapshot.units.is_empty() {
+            return Err(BatchError::InvalidSnapshot(
+                "persisted batch job has no units".to_string(),
+            ));
+        }
+        if snapshot.pre_cancel_status.is_some() && snapshot.status != JobStatus::CancelRequested {
+            return Err(BatchError::InvalidSnapshot(
+                "pre_cancel_status must only be set when job status is CancelRequested".to_string(),
+            ));
+        }
+
+        let mut seen_relative_paths = BTreeSet::new();
+
+        for (index, unit) in snapshot.units.iter().enumerate() {
+            let expected_id = UnitId((index as u64) + 1);
+            if unit.unit_id != expected_id {
+                return Err(BatchError::InvalidSnapshot(format!(
+                    "non-contiguous unit id: expected {}, found {}",
+                    expected_id.0, unit.unit_id.0
+                )));
+            }
+            if unit.record_id.as_str().trim().is_empty() {
+                return Err(BatchError::InvalidSnapshot(format!(
+                    "unit {} has empty record_id",
+                    unit.unit_id.0
+                )));
+            }
+            if unit.copy_index == 0 || unit.copy_index > unit.copy_total {
+                return Err(BatchError::InvalidSnapshot(format!(
+                    "unit {} has invalid copy bounds {}/{}",
+                    unit.unit_id.0, unit.copy_index, unit.copy_total
+                )));
+            }
+            if unit.batch_index == 0 {
+                return Err(BatchError::InvalidSnapshot(format!(
+                    "unit {} has zero batch_index",
+                    unit.unit_id.0
+                )));
+            }
+            if unit.files.is_empty() {
+                return Err(BatchError::InvalidSnapshot(format!(
+                    "unit {} has no planned files",
+                    unit.unit_id.0
+                )));
+            }
+            let mut seen_pieces = BTreeSet::new();
+            for file in &unit.files {
+                if file.piece_id.as_str().trim().is_empty() {
+                    return Err(BatchError::InvalidSnapshot(format!(
+                        "unit {} has empty piece_id",
+                        unit.unit_id.0
+                    )));
+                }
+                if !seen_pieces.insert(&file.piece_id) {
+                    return Err(BatchError::InvalidSnapshot(format!(
+                        "unit {} has duplicate piece id {}",
+                        unit.unit_id.0,
+                        file.piece_id.as_str()
+                    )));
+                }
+                if !is_safe_relative_path(&file.relative_path) {
+                    return Err(BatchError::InvalidSnapshot(format!(
+                        "unit {} has unsafe relative_path '{}'",
+                        unit.unit_id.0, file.relative_path
+                    )));
+                }
+                if !seen_relative_paths.insert(file.relative_path.as_str()) {
+                    return Err(BatchError::InvalidSnapshot(format!(
+                        "duplicate relative_path '{}' across planned files",
+                        file.relative_path
+                    )));
+                }
+                if file.overwrote_existing && !allows_overwrite {
+                    return Err(BatchError::InvalidSnapshot(format!(
+                        "unit {} piece {} marks overwrote_existing without OverwriteWithAuthorization policy",
+                        unit.unit_id.0,
+                        file.piece_id.as_str()
+                    )));
+                }
+                match &file.status {
+                    FileStatus::Pending => {}
+                    FileStatus::Staged { staging_path } => {
+                        if !is_safe_staging_filename(staging_path) {
+                            return Err(BatchError::InvalidSnapshot(format!(
+                                "unit {} has unsafe staging_path '{}'",
+                                unit.unit_id.0, staging_path
+                            )));
+                        }
+                    }
+                    FileStatus::Validated {
+                        staging_path,
+                        sha256,
+                    } => {
+                        if !is_safe_staging_filename(staging_path) || sha256.trim().is_empty() {
+                            return Err(BatchError::InvalidSnapshot(format!(
+                                "unit {} has invalid validated metadata",
+                                unit.unit_id.0
+                            )));
+                        }
+                    }
+                    FileStatus::Confirmed { final_path, sha256 } => {
+                        if final_path != &file.relative_path || sha256.trim().is_empty() {
+                            return Err(BatchError::InvalidSnapshot(format!(
+                                "unit {} confirmed final_path does not match relative_path or has empty sha256",
+                                unit.unit_id.0
+                            )));
+                        }
+                    }
+                    FileStatus::Failed(err) => {
+                        if err.message.trim().is_empty()
+                            || err.unit_id != unit.unit_id
+                            || err.piece_id != file.piece_id
+                            || err.target_path != file.relative_path
+                        {
+                            return Err(BatchError::InvalidSnapshot(format!(
+                                "unit {} has inconsistent failure record",
+                                unit.unit_id.0
+                            )));
+                        }
+                        if let Some(s) = &err.staging_path
+                            && !is_safe_staging_filename(s)
+                        {
+                            return Err(BatchError::InvalidSnapshot(format!(
+                                "unit {} failure has unsafe staging_path '{}'",
+                                unit.unit_id.0, s
+                            )));
+                        }
+                    }
+                    FileStatus::NeedsReview {
+                        reason,
+                        staging_path,
+                    } => {
+                        if reason.trim().is_empty() {
+                            return Err(BatchError::InvalidSnapshot(format!(
+                                "unit {} file needs review without a reason",
+                                unit.unit_id.0
+                            )));
+                        }
+                        if let Some(s) = staging_path
+                            && !is_safe_staging_filename(s)
+                        {
+                            return Err(BatchError::InvalidSnapshot(format!(
+                                "unit {} review has unsafe staging_path '{}'",
+                                unit.unit_id.0, s
+                            )));
+                        }
+                    }
+                }
+            }
+
+            let all_confirmed = unit
+                .files
+                .iter()
+                .all(|f| matches!(f.status, FileStatus::Confirmed { .. }));
+            let any_review = unit
+                .files
+                .iter()
+                .any(|f| matches!(f.status, FileStatus::NeedsReview { .. }));
+            let any_failed = unit
+                .files
+                .iter()
+                .any(|f| matches!(f.status, FileStatus::Failed(_)));
+            let any_in_flight = unit.files.iter().any(|f| {
+                matches!(
+                    f.status,
+                    FileStatus::Staged { .. } | FileStatus::Validated { .. }
+                )
+            });
+
+            match &unit.status {
+                UnitStatus::Confirmed if !all_confirmed => {
+                    return Err(BatchError::InvalidSnapshot(format!(
+                        "unit {} marked confirmed while unconfirmed files exist",
+                        unit.unit_id.0
+                    )));
+                }
+                UnitStatus::Pending
+                    if all_confirmed || any_review || any_failed || any_in_flight =>
+                {
+                    return Err(BatchError::InvalidSnapshot(format!(
+                        "unit {} marked pending with inconsistent file statuses",
+                        unit.unit_id.0
+                    )));
+                }
+                UnitStatus::InProgress if all_confirmed || any_review || any_failed => {
+                    return Err(BatchError::InvalidSnapshot(format!(
+                        "unit {} marked in_progress with terminal/review/failed file statuses",
+                        unit.unit_id.0
+                    )));
+                }
+                UnitStatus::Staged => {
+                    let all_staged_or_better = unit.files.iter().all(|f| {
+                        matches!(
+                            f.status,
+                            FileStatus::Staged { .. }
+                                | FileStatus::Validated { .. }
+                                | FileStatus::Confirmed { .. }
+                        )
+                    });
+                    if !all_staged_or_better || all_confirmed {
+                        return Err(BatchError::InvalidSnapshot(format!(
+                            "unit {} marked staged with inconsistent file statuses",
+                            unit.unit_id.0
+                        )));
+                    }
+                }
+                UnitStatus::Validated => {
+                    let all_validated_or_better = unit.files.iter().all(|f| {
+                        matches!(
+                            f.status,
+                            FileStatus::Validated { .. } | FileStatus::Confirmed { .. }
+                        )
+                    });
+                    if !all_validated_or_better || all_confirmed {
+                        return Err(BatchError::InvalidSnapshot(format!(
+                            "unit {} marked validated with inconsistent file statuses",
+                            unit.unit_id.0
+                        )));
+                    }
+                }
+                UnitStatus::Failed(errs) if errs.is_empty() || !any_failed || any_review => {
+                    return Err(BatchError::InvalidSnapshot(format!(
+                        "unit {} marked failed with inconsistent error records",
+                        unit.unit_id.0
+                    )));
+                }
+                UnitStatus::NeedsReview { reason } if reason.trim().is_empty() => {
+                    return Err(BatchError::InvalidSnapshot(format!(
+                        "unit {} needs review without a reason",
+                        unit.unit_id.0
+                    )));
+                }
+                _ => {}
+            }
+        }
+
+        if snapshot.status == JobStatus::Completed
+            && !snapshot
+                .units
+                .iter()
+                .all(|u| matches!(u.status, UnitStatus::Confirmed))
+        {
+            return Err(BatchError::InvalidSnapshot(
+                "completed job has unconfirmed units".to_string(),
+            ));
+        }
+        if snapshot.status == JobStatus::Pending
+            && !snapshot
+                .units
+                .iter()
+                .all(|u| matches!(u.status, UnitStatus::Pending))
+        {
+            return Err(BatchError::InvalidSnapshot(
+                "pending job has non-pending units".to_string(),
+            ));
+        }
+
+        let chunks = build_pending_chunks(&snapshot.units, snapshot.current_batch_size);
+
+        Ok(Self {
+            profile: snapshot.profile,
+            load_profile: snapshot.load_profile,
+            current_batch_size: snapshot.current_batch_size,
+            failure_policy: snapshot.failure_policy,
+            status: snapshot.status,
+            pre_cancel_status: snapshot.pre_cancel_status,
+            units: snapshot.units,
+            chunks,
+        })
+    }
+
+    /// Computes a pure reconciliation plan by comparing persisted unit/file states against
+    /// externally observed filesystem states (REC-02, D09). Does not mutate job state yet.
+    pub fn plan_reconciliation<F>(&self, mut observe: F) -> ReconciliationPlan
+    where
+        F: FnMut(UnitId, &PlannedFile) -> ObservedFileState,
+    {
+        let job_cancelled = self.status == JobStatus::Cancelled;
+        let mut unit_plans = Vec::with_capacity(self.units.len());
+        for unit in &self.units {
+            let mut file_actions = Vec::with_capacity(unit.files.len());
+            for file in &unit.files {
+                let obs = observe(unit.unit_id, file);
+                let action = classify_file_reconciliation(job_cancelled, unit, file, &obs);
+                file_actions.push((file.piece_id.clone(), action));
+            }
+            unit_plans.push(UnitReconciliationPlan {
+                unit_id: unit.unit_id,
+                file_actions,
+            });
+        }
+        ReconciliationPlan { unit_plans }
+    }
+
+    /// Applies the outcome of executing a `ReconciliationPlan` to the in-memory job state,
+    /// recalculating pending batch chunks only after reconciliation finishes (REC-02).
+    pub fn apply_reconciliation_results(
+        &mut self,
+        plan: &ReconciliationPlan,
+        promotion_outcomes: &BTreeMap<(UnitId, BatchPieceId), Result<(), String>>,
+        orphan_staging_files: Vec<String>,
+    ) -> ReconciliationReport {
+        let previous_job_status = self.status;
+        let mut kept_confirmed_units = 0;
+        let mut recovered_confirmed_units = 0;
+        let mut reset_to_pending_units = 0;
+        let mut kept_failed_units = 0;
+        let mut flagged_for_review_units = 0;
+        let mut unit_summaries = Vec::with_capacity(self.units.len());
+
+        for unit_plan in &plan.unit_plans {
+            let Some(unit) = self
+                .units
+                .iter_mut()
+                .find(|u| u.unit_id == unit_plan.unit_id)
+            else {
+                continue;
+            };
+            let previous_status = unit.status.clone();
+            let mut final_actions = Vec::with_capacity(unit_plan.file_actions.len());
+
+            for (piece_id, planned_action) in &unit_plan.file_actions {
+                let Some(file) = unit.files.iter_mut().find(|f| &f.piece_id == piece_id) else {
+                    continue;
+                };
+                let existing_staging = file.status.staging_path().map(ToOwned::to_owned);
+                match planned_action {
+                    FileReconciliationAction::KeepConfirmed { .. } => {
+                        final_actions.push((piece_id.clone(), planned_action.clone()));
+                    }
+                    FileReconciliationAction::PromoteFromStaging {
+                        final_path, sha256, ..
+                    }
+                    | FileReconciliationAction::ConfirmExistingFinal {
+                        final_path, sha256, ..
+                    } => match promotion_outcomes.get(&(unit.unit_id, piece_id.clone())) {
+                        Some(Ok(())) => {
+                            file.status = FileStatus::Confirmed {
+                                final_path: final_path.clone(),
+                                sha256: sha256.clone(),
+                            };
+                            final_actions.push((piece_id.clone(), planned_action.clone()));
+                        }
+                        Some(Err(err)) => {
+                            file.status = FileStatus::NeedsReview {
+                                reason: err.clone(),
+                                staging_path: existing_staging,
+                            };
+                            final_actions.push((
+                                piece_id.clone(),
+                                FileReconciliationAction::FlagForReview {
+                                    reason: err.clone(),
+                                },
+                            ));
+                        }
+                        None => {
+                            let reason = "missing physical confirmation outcome".to_string();
+                            file.status = FileStatus::NeedsReview {
+                                reason: reason.clone(),
+                                staging_path: existing_staging,
+                            };
+                            final_actions.push((
+                                piece_id.clone(),
+                                FileReconciliationAction::FlagForReview { reason },
+                            ));
+                        }
+                    },
+                    FileReconciliationAction::ResetToPending { .. } => {
+                        file.status = FileStatus::Pending;
+                        final_actions.push((piece_id.clone(), planned_action.clone()));
+                    }
+                    FileReconciliationAction::KeepPending
+                    | FileReconciliationAction::KeepFailed => {
+                        final_actions.push((piece_id.clone(), planned_action.clone()));
+                    }
+                    FileReconciliationAction::FlagForReview { reason } => {
+                        file.status = FileStatus::NeedsReview {
+                            reason: reason.clone(),
+                            staging_path: existing_staging,
+                        };
+                        final_actions.push((piece_id.clone(), planned_action.clone()));
+                    }
+                }
+            }
+
+            let review_reasons: Vec<String> = unit
+                .files
+                .iter()
+                .filter_map(|f| match &f.status {
+                    FileStatus::NeedsReview { reason, .. } => {
+                        Some(format!("piece '{}': {reason}", f.piece_id.as_str()))
+                    }
+                    _ => None,
+                })
+                .collect();
+
+            if !review_reasons.is_empty() {
+                unit.status = UnitStatus::NeedsReview {
+                    reason: review_reasons.join("; "),
+                };
+                flagged_for_review_units += 1;
+            } else if unit
+                .files
+                .iter()
+                .all(|f| matches!(f.status, FileStatus::Confirmed { .. }))
+            {
+                unit.status = UnitStatus::Confirmed;
+                if matches!(previous_status, UnitStatus::Confirmed) {
+                    kept_confirmed_units += 1;
+                } else {
+                    recovered_confirmed_units += 1;
+                }
+            } else if unit
+                .files
+                .iter()
+                .any(|f| matches!(f.status, FileStatus::Failed(_)))
+            {
+                recompute_unit_status(unit);
+                kept_failed_units += 1;
+            } else {
+                unit.status = UnitStatus::Pending;
+                if !matches!(previous_status, UnitStatus::Pending) {
+                    reset_to_pending_units += 1;
+                }
+            }
+
+            unit_summaries.push(UnitReconciliationSummary {
+                unit_id: unit.unit_id,
+                previous_status,
+                new_status: unit.status.clone(),
+                file_actions: final_actions,
+            });
+        }
+
+        // Recalculate pending chunks strictly AFTER reconciliation completes (REC-02).
+        self.chunks = build_pending_chunks(&self.units, self.current_batch_size);
+
+        self.status = if previous_job_status == JobStatus::Cancelled {
+            JobStatus::Cancelled
+        } else if flagged_for_review_units > 0 || !orphan_staging_files.is_empty() {
+            JobStatus::Suspended
+        } else if self
+            .units
+            .iter()
+            .all(|u| matches!(u.status, UnitStatus::Confirmed))
+        {
+            JobStatus::Completed
+        } else if previous_job_status == JobStatus::CancelRequested {
+            JobStatus::CancelRequested
+        } else if previous_job_status == JobStatus::Pending {
+            JobStatus::Pending
+        } else if previous_job_status == JobStatus::Suspended
+            && kept_failed_units > 0
+            && self.failure_policy == FailurePolicy::SuspendOnFailure
+        {
+            JobStatus::Suspended
+        } else {
+            JobStatus::Paused
+        };
+
+        // Keep pre_cancel_status consistent with the reconciled job status.
+        if self.status != JobStatus::CancelRequested {
+            self.pre_cancel_status = None;
+        } else if matches!(
+            self.pre_cancel_status,
+            Some(JobStatus::Running | JobStatus::PauseRequested)
+        ) {
+            self.pre_cancel_status = Some(JobStatus::Paused);
+        }
+
+        ReconciliationReport {
+            previous_job_status,
+            new_job_status: self.status,
+            kept_confirmed_units,
+            recovered_confirmed_units,
+            reset_to_pending_units,
+            kept_failed_units,
+            flagged_for_review_units,
+            orphan_staging_files,
+            unit_summaries,
+        }
     }
 
     pub fn status(&self) -> JobStatus {
@@ -497,7 +1154,13 @@ impl BatchJob {
         piece_id: &BatchPieceId,
         staging_path: String,
     ) -> Result<(), BatchError> {
-        if staging_path.trim().is_empty() {
+        if matches!(self.status, JobStatus::Cancelled | JobStatus::Completed) {
+            return Err(BatchError::InvalidJobTransition {
+                from: self.status,
+                action: "stage",
+            });
+        }
+        if !is_safe_staging_filename(&staging_path) {
             return Err(BatchError::EmptyPath);
         }
         let unit = self.unit_mut(unit_id)?;
@@ -531,6 +1194,12 @@ impl BatchJob {
         piece_id: &BatchPieceId,
         sha256: String,
     ) -> Result<(), BatchError> {
+        if matches!(self.status, JobStatus::Cancelled | JobStatus::Completed) {
+            return Err(BatchError::InvalidJobTransition {
+                from: self.status,
+                action: "validate",
+            });
+        }
         if sha256.trim().is_empty() {
             return Err(BatchError::EmptyPath);
         }
@@ -561,6 +1230,12 @@ impl BatchJob {
         unit_id: UnitId,
         piece_id: &BatchPieceId,
     ) -> Result<(), BatchError> {
+        if matches!(self.status, JobStatus::Cancelled | JobStatus::Completed) {
+            return Err(BatchError::InvalidJobTransition {
+                from: self.status,
+                action: "confirm",
+            });
+        }
         let unit = self.unit_mut(unit_id)?;
         let file = unit_file_mut(unit, unit_id, piece_id)?;
         let sha256 = match &file.status {
@@ -591,6 +1266,12 @@ impl BatchJob {
         stage: FailureStage,
         message: String,
     ) -> Result<(), BatchError> {
+        if matches!(self.status, JobStatus::Cancelled | JobStatus::Completed) {
+            return Err(BatchError::InvalidJobTransition {
+                from: self.status,
+                action: "fail",
+            });
+        }
         if message.trim().is_empty() {
             return Err(BatchError::EmptyFailureMessage);
         }
@@ -599,8 +1280,26 @@ impl BatchJob {
         if matches!(unit.status, UnitStatus::Confirmed) {
             return Err(BatchError::UnitAlreadyConfirmed(unit_id));
         }
+        if matches!(
+            unit.status,
+            UnitStatus::Pending | UnitStatus::NeedsReview { .. }
+        ) {
+            return Err(BatchError::InvalidFileTransition {
+                unit_id,
+                piece_id: piece_id.clone(),
+                action: "fail",
+            });
+        }
         let record_id = unit.record_id.clone();
         let file = unit_file_mut(unit, unit_id, piece_id)?;
+        if matches!(file.status, FileStatus::Confirmed { .. }) {
+            return Err(BatchError::InvalidFileTransition {
+                unit_id,
+                piece_id: piece_id.clone(),
+                action: "fail",
+            });
+        }
+        let retained_staging = file.status.staging_path().map(ToOwned::to_owned);
         let failure = UnitFailure {
             record_id,
             unit_id,
@@ -609,6 +1308,7 @@ impl BatchJob {
             stage,
             message,
             target_path: file.relative_path.clone(),
+            staging_path: retained_staging,
         };
         file.status = FileStatus::Failed(failure);
         recompute_unit_status(unit);
@@ -716,6 +1416,12 @@ impl BatchJob {
     /// Resets only selected failed or needs-review units back to `Pending` for reprocessing,
     /// refusing to reset already confirmed or in-progress units (REC-03).
     pub fn reprocess_units(&mut self, unit_ids: &[UnitId]) -> Result<usize, BatchError> {
+        if matches!(self.status, JobStatus::Cancelled | JobStatus::Completed) {
+            return Err(BatchError::InvalidJobTransition {
+                from: self.status,
+                action: "reprocess",
+            });
+        }
         for &id in unit_ids {
             let unit = self.unit(id).ok_or(BatchError::UnknownUnit(id))?;
             match unit.status {
@@ -742,6 +1448,9 @@ impl BatchJob {
                 unit.status = UnitStatus::Pending;
                 reset_count += 1;
             }
+        }
+        if reset_count > 0 {
+            self.chunks = build_pending_chunks(&self.units, self.current_batch_size);
         }
         Ok(reset_count)
     }
@@ -860,6 +1569,22 @@ fn unit_file_mut<'a>(
 }
 
 fn recompute_unit_status(unit: &mut UnitWorkItem) {
+    let review_reasons: Vec<String> = unit
+        .files
+        .iter()
+        .filter_map(|f| match &f.status {
+            FileStatus::NeedsReview { reason, .. } => {
+                Some(format!("piece '{}': {reason}", f.piece_id.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+    if !review_reasons.is_empty() {
+        unit.status = UnitStatus::NeedsReview {
+            reason: review_reasons.join("; "),
+        };
+        return;
+    }
     let failures: Vec<UnitFailure> = unit
         .files
         .iter()
@@ -895,6 +1620,157 @@ fn recompute_unit_status(unit: &mut UnitWorkItem) {
     } else {
         unit.status = UnitStatus::InProgress;
     }
+}
+
+fn classify_file_reconciliation(
+    job_cancelled: bool,
+    unit: &UnitWorkItem,
+    file: &PlannedFile,
+    obs: &ObservedFileState,
+) -> FileReconciliationAction {
+    if !obs.final_confined_valid {
+        return FileReconciliationAction::FlagForReview {
+            reason: "destination path failed confinement or symlink check".to_string(),
+        };
+    }
+
+    match &file.status {
+        FileStatus::Confirmed { final_path, sha256 } => {
+            if !obs.final_exists {
+                FileReconciliationAction::FlagForReview {
+                    reason: "confirmed output missing on disk".to_string(),
+                }
+            } else if obs.final_sha256.as_deref() == Some(sha256.as_str()) {
+                FileReconciliationAction::KeepConfirmed {
+                    final_path: final_path.clone(),
+                    sha256: sha256.clone(),
+                }
+            } else {
+                FileReconciliationAction::FlagForReview {
+                    reason: "confirmed output digest mismatch (tampered or diverged)".to_string(),
+                }
+            }
+        }
+        FileStatus::Validated {
+            staging_path,
+            sha256,
+        } => {
+            if !obs.staging_confined_valid {
+                return FileReconciliationAction::FlagForReview {
+                    reason: "staged file failed path confinement or symlink check".to_string(),
+                };
+            }
+            if job_cancelled {
+                // Never publish new outputs for a cancelled job (REC-01).
+                return FileReconciliationAction::ResetToPending {
+                    cleanup_staging: obs.staging_exists.then(|| staging_path.clone()),
+                    reason: "job cancelled before publication".to_string(),
+                };
+            }
+            if obs.final_exists {
+                if obs.final_sha256.as_deref() != Some(sha256.as_str()) {
+                    return FileReconciliationAction::FlagForReview {
+                        reason: "existing unconfirmed output conflicts with validated digest"
+                            .to_string(),
+                    };
+                }
+                if obs.staging_exists {
+                    if obs.staging_sha256.as_deref() != Some(sha256.as_str()) {
+                        return FileReconciliationAction::FlagForReview {
+                            reason: "staging and final both exist with inconsistent digest or path"
+                                .to_string(),
+                        };
+                    }
+                    FileReconciliationAction::ConfirmExistingFinal {
+                        final_path: file.relative_path.clone(),
+                        sha256: sha256.clone(),
+                        cleanup_staging: Some(staging_path.clone()),
+                    }
+                } else {
+                    FileReconciliationAction::ConfirmExistingFinal {
+                        final_path: file.relative_path.clone(),
+                        sha256: sha256.clone(),
+                        cleanup_staging: None,
+                    }
+                }
+            } else if obs.staging_exists {
+                if obs.staging_sha256.as_deref() == Some(sha256.as_str()) {
+                    FileReconciliationAction::PromoteFromStaging {
+                        staging_path: staging_path.clone(),
+                        final_path: file.relative_path.clone(),
+                        sha256: sha256.clone(),
+                    }
+                } else {
+                    FileReconciliationAction::FlagForReview {
+                        reason: "staged file digest mismatch before confirmation".to_string(),
+                    }
+                }
+            } else {
+                FileReconciliationAction::FlagForReview {
+                    reason: "validated staging file missing before confirmation".to_string(),
+                }
+            }
+        }
+        FileStatus::Staged { staging_path } => {
+            if !obs.staging_confined_valid {
+                FileReconciliationAction::FlagForReview {
+                    reason: "staged file failed path confinement or symlink check".to_string(),
+                }
+            } else if obs.final_exists && !file.overwrote_existing {
+                FileReconciliationAction::FlagForReview {
+                    reason: "unconfirmed output already exists while file was only staged"
+                        .to_string(),
+                }
+            } else {
+                FileReconciliationAction::ResetToPending {
+                    cleanup_staging: obs.staging_exists.then(|| staging_path.clone()),
+                    reason: "interrupted before artifact validation".to_string(),
+                }
+            }
+        }
+        FileStatus::Pending => {
+            if obs.final_exists && !file.overwrote_existing {
+                FileReconciliationAction::FlagForReview {
+                    reason: "unexpected unconfirmed output already present at destination"
+                        .to_string(),
+                }
+            } else if matches!(
+                unit.status,
+                UnitStatus::InProgress | UnitStatus::Staged | UnitStatus::Validated
+            ) {
+                FileReconciliationAction::ResetToPending {
+                    cleanup_staging: None,
+                    reason: "unit interrupted while in progress".to_string(),
+                }
+            } else {
+                FileReconciliationAction::KeepPending
+            }
+        }
+        FileStatus::Failed(_) => {
+            if obs.final_exists && !file.overwrote_existing {
+                FileReconciliationAction::FlagForReview {
+                    reason: "unexpected output present at destination for failed file".to_string(),
+                }
+            } else {
+                FileReconciliationAction::KeepFailed
+            }
+        }
+        FileStatus::NeedsReview { reason, .. } => FileReconciliationAction::FlagForReview {
+            reason: reason.clone(),
+        },
+    }
+}
+
+fn build_pending_chunks(units: &[UnitWorkItem], batch_size: NonZeroUsize) -> Vec<Vec<UnitId>> {
+    let pending_ids: Vec<UnitId> = units
+        .iter()
+        .filter(|u| matches!(u.status, UnitStatus::Pending))
+        .map(|u| u.unit_id)
+        .collect();
+    pending_ids
+        .chunks(batch_size.get())
+        .map(|chunk| chunk.to_vec())
+        .collect()
 }
 
 fn build_chunks(units: &[UnitWorkItem], batch_size: NonZeroUsize) -> Vec<Vec<UnitId>> {
@@ -967,6 +1843,85 @@ fn compose_relative_path(
     }
 }
 
+fn is_safe_separator(sep: &str) -> bool {
+    !sep.contains("..")
+        && !sep.chars().any(|ch| {
+            ch.is_control()
+                || matches!(
+                    ch,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+                )
+        })
+}
+
+fn is_safe_relative_path(path: &str) -> bool {
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.ends_with('/')
+        || path.contains('\\')
+        || path.contains('\0')
+        || path.contains(':')
+    {
+        return false;
+    }
+    let mut parts = path.split('/');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    if first == ".grade-staging" {
+        return false;
+    }
+    for part in std::iter::once(first).chain(parts) {
+        if part.is_empty() || part == "." || part == ".." || part.chars().any(char::is_control) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_safe_staging_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains("..")
+        && !name.chars().any(|ch| {
+            ch.is_control()
+                || matches!(
+                    ch,
+                    '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0'
+                )
+        })
+}
+
+fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment.split('.').next().unwrap_or(segment);
+    matches!(
+        stem.to_ascii_uppercase().as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 fn sanitize_segment(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for ch in input.trim().chars() {
@@ -976,9 +1931,14 @@ fn sanitize_segment(input: &str) -> String {
             out.push(ch);
         }
     }
-    let cleaned = out.replace("..", "_").trim_matches('.').to_string();
-    if cleaned.is_empty() {
+    let cleaned = out
+        .replace("..", "_")
+        .trim_matches(|c: char| c == '.' || c.is_whitespace())
+        .to_string();
+    if cleaned.is_empty() || cleaned == ".grade-staging" {
         "_".to_string()
+    } else if is_windows_reserved_name(&cleaned) {
+        format!("{cleaned}_")
     } else {
         cleaned
     }
