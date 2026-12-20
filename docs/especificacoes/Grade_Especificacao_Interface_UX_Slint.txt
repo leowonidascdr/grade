@@ -1,0 +1,909 @@
+QUARTO DOCUMENTO DE REFERÊNCIA DO PROJETO
+
+Grade — Especificação de Interface, UX e Design System (Slint)
+
+Automatizador modular de gradeamento e personalização de vestimentas
+
+Versão 1.0 — Especificação normativa de UX, arquitetura de telas e Design System   ·   20 de dezembro de 2026
+
+Quarto documento de referência do projeto Grade — Automatizador modular de gradeamento e personalização de vestimentas. Complementa a Especificação funcional de interação (revisão 1.0), o registro Decisões tecnológicas e de licenciamento (versão 1.0) e as Diretrizes de engenharia de software (versão 1.0).
+
+Consolida toda a arquitetura de experiência do usuário (UX), o *shell* global da aplicação desktop em Slint, o Design System com suporte a tema claro, escuro e do sistema operacional, a anatomia detalhada de todas as telas dos Marcos 0 a 5, o contrato de fronteira hexagonal entre a interface Slint e o núcleo Rust, os cartões de tarefa iniciais e os guardrails contra *AI slop* e contra suposições silenciosas sobre as pendências D01–D10.
+
+| Atributo | Referência do documento |
+| Escopo | Arquitetura de informação, UX cognitiva, Design System (tokens.slint), wireframes estruturais de todas as telas, contrato UI <-> Rust e plano de implementação incremental. |
+| Relação de autoridade | Não altera regras de negócio, critérios de aceite (U01–U07, A–O), escolhas tecnológicas, metas de desempenho nem políticas de licenciamento já aprovadas. |
+| Stack de interface | Slint (Royalty-free para desktop, atribuição via AboutSlint), renderização GPU e fallback por software (CPU), sem WebView/Electron. |
+| Referência estética | Linguagem visual e microinterações inspiradas no KokonutUI (componentes abertos MIT), adaptadas para operação diária de alta densidade e baixo consumo de recursos. |
+| Temas e idioma | Alternância nativa entre Sistema, Claro e Escuro; código técnico em inglês e interface em português brasileiro (pt-BR). |
+| Pendências preservadas | Todas as decisões em aberto D01–D10 permanecem explicitamente bloqueadas ou condicionais na UI até revisão humana. |
+
+1. Fundamentos de UX e Engenharia Cognitiva Aplicados ao Grade
+
+O Grade administra um domínio de alta complexidade intrínseca: 16 blocos funcionais (PRJ-01 a REC-04) que cruzam catálogo hierárquico, importação de planilhas heterogêneas, proporções físicas, geometria vetorial por peça, comunicação IPC com editores externos, gestão adaptativa de memória/CPU e licenciamento offline com créditos emergenciais. O objetivo desta especificação não é esconder capacidades sob um minimalismo artificial, mas eliminar a carga cognitiva estranha e distribuir a complexidade em camadas previsíveis, mantendo velocidade operacional para usuários diários.
+
+1.1 Teoria da Carga Cognitiva no domínio do Grade
+
+- Carga intrínseca (inerente ao domínio): mapear tamanhos de múltiplos grupos, definir regras de cobertura com sangria assimétrica, proteger brasões enquanto o fundo cresce e validar saídas em lote. Deve ser estruturada em etapas, nunca negada.
+- Carga estranha (desperdício causado pela interface): formulários gigantes sem agrupamento, 16 menus concorrendo na mesma barra, botões desabilitados sem explicação, siglas obscuras ou mistura visual entre modo demonstração e produção real. É o alvo principal de eliminação neste documento.
+- Carga pertinente (aprendizado produtivo): padrões consistentes que ensinam o operador uma única vez (ex.: o mesmo seletor hierárquico em todo o app, o mesmo código semântico de cores e a mesma gramática de pré-voo clicável).
+
+1.2 Matriz de princípios documentados de IHC e UX
+
+| Princípio / Heurística | Fundamento | Aplicação normativa no Grade |
+| Lei de Tesler | Todo processo tem um piso de complexidade; o sistema deve absorver a parte mecânica. | O núcleo calcula escalas (COB-01), medidas percentuais (MED-02), expansão de unidades (LOT-01) e detecção de bloqueios (VAL-02), devolvendo valores prontos e ações diretas de correção. |
+| Lei de Hick e Chunking (Miller) | Decisões simultâneas excessivas lentificam o operador; a memória de trabalho retém ~4 blocos úteis. | Os 16 blocos são organizados em 4 macroetapas lineares (Demanda, Peças e Regras, Conferência, Produção) e utilitários globais isolados na barra lateral estreita. |
+| Divulgação Progressiva | Exibir primeiro o essencial e revelar controles avançados somente quando o contexto exigir. | Em GEO-01, escolher *Moldes prontos + Somente personalizar* oculta sangria, cobertura (COB) e áreas avançadas (ARE). Opção *Acrescentar vs. Substituir* (IMP-03) só aparece se a lista já tiver linhas. |
+| Reconhecimento vs. Memorização (Nielsen) | É muito mais leve reconhecer opções contextualizadas do que recordar nomes ou códigos. | Busca hierárquica preserva toda a trilha de ancestrais (CAT-03); percentuais mostram o valor físico resolvido ao lado (110% -> 55 cm); importação exibe a amostra da planilha diretamente sob os seletores de coluna (IMP-02). |
+| Lei de Jakob | Usuários trazem modelos mentais de planilhas, editores vetoriais e IDEs modernas. | Edição de lista com Tab/Enter, Ctrl+K para paleta de comandos, Esc para cancelar rascunhos, setas + Shift para mover áreas (0,1 cm / 1 cm) e convenções padrão de desktop. |
+| Efeito Von Restorff | Um elemento visualmente distinto atrai o foco primeiro; competição visual paralisa. | Cada tela possui uma única ação primária em alto contraste monocromático; avisos, bloqueios e modo simulação usam cores semânticas exclusivas e não concorrentes. |
+| Prevenção de Erros e Reversibilidade (ISO 9241-110) | Prevenir erro na origem e distinguir ações reversíveis de destrutivas reduz ansiedade. | Edições no catálogo operam em rascunho transacional (Salvar vs. Cancelar); *Retirar do projeto* (LIS-03) é neutro e reversível, enquanto *Excluir do catálogo* (CAT-07) exige guarda de integridade e confirmação explícita. |
+| Flexibilidade e Eficiência de Uso | Ajudar iniciantes não pode punir quem opera o software horas por dia. | Interface limpa combinada com navegação total por teclado, entrada sequencial de linhas, atalhos globais (Ctrl+1..4, Ctrl+K) e associação em lote (LIS-02). |
+
+1.3 Adaptação KokonutUI -> Slint (Estética vs. Desempenho)
+
+A direção estética do Grade adota a clareza geométrica e o refinamento tátil do KokonutUI (exclusivamente sua base aberta sob licença MIT, sem reaproveitar código de planos pagos nem dependências web/React). Em vez de replicar 1:1 efeitos de vitrine que penalizariam máquinas de 8 GB compartilhadas com CorelDRAW ou quebrariam no renderizador por software do Slint, aplica-se a regra de ouro: polimento visual e tátil do KokonutUI com disciplina operacional de ferramenta CAD/IDE.
+
+| Dimensão | Adotar no Grade (Nativo em Slint) | Adaptar ou Descartar (Restrição Técnica / Ergonomia) |
+| Superfícies e profundidade | Camadas neutras em escala Zinc (4 níveis) com bordas sólidas de 1px, cantos moderados (6–12px) e contraste tipográfico elevado. | Descartar backdrop-blur, *glassmorphism*, sombras extensas (drop-shadow) e fundos animados (*Caustics*, *Rain Glass*), incompatíveis com renderização por software e com a meta de GPU próxima a 0% em repouso. |
+| Microinterações úteis | *Smooth Drawer* (painel de pendências e inspetor), *Swipe/Segmented Tabs* (troca de peças e modos), *Command Palette* (Ctrl+K), *Save Status* e *Hold to Confirm* para ações irreversíveis. | Descartar animações decorativas de vitrine (*Magnet Button*, *Particle Button*, *Split Flap*, *Tear Button*), que geram fadiga visual em uso contínuo e consomem CPU em repouso (meta <= 1%). |
+| Física de transição | Transições curtas (120ms micro / 180ms painéis) com curvas ease-out ou spring sem rebote exagerado. | Operações de alta frequência (navegar células na lista, mover áreas por setas, digitar na busca do catálogo) respondem em 0ms, sem atraso animado. |
+| Degradação adaptativa | Paridade visual garantida entre renderização GPU e software (CPU) e entre tema claro e escuro. | Perfis de movimento (full, reduced, off) reagem automaticamente à preferência de acessibilidade e aos estados de pressão de recursos (Atenção e Crítico). |
+
+2. Arquitetura de Informação e Shell Global
+
+O *shell* da janela principal resolve dois problemas estruturais: impedir que o operador confunda dados globais (catálogo e biblioteca) com dados do projeto aberto, e guiar a progressão obrigatória a partir da lista (PRJ-03) sem esconder o restante do fluxo.
+
+2.1 Layout-Mestre da Janela Principal
+
+Diagrama 2.1 — Anatomia estrutural do Shell Global (resolução alvo mínima 1280x720, responsivo até 4K)
+
++---------------------------------------------------------------------------------------------------+
+| [G] Projetos v  /  Uniforme Copa 2026 [Renomear] | (1) Demanda > (2) Pecas* > (3) Conf.* > (4) Prod.* | [Ctrl+K] [2 pendencias] |
++--------+------------------------------------------------------------------+-----------------------+
+|        |                                                                  |                       |
+|  PROJ  |   HEADER CONTEXTUAL DA ETAPA ATIVA                               |   DRAWER LATERAL      |
+|  ----  |   (Titulo, seletor de vestimenta/peca quando aplicavel,          |   (Retratil / 320px)  |
+|  Catal |    e 1 acao primaria unica — Efeito Von Restorff)                |                       |
+|  Taman |                                                                  |   Exibe por contexto: |
+|  Model |   +----------------------------------------------------------+   |   * Resumo de demanda |
+|        |   |                                                          |   |     e pendencias      |
+|  ----  |   |   AREA DE TRABALHO PRINCIPAL                             |   |     clicaveis         |
+|  Edit. |   |   (Lista virtualizada, Mapeador de planilha,             |   |     (PRJ-04 / VAL-02) |
+|  Pref. |   |    Canvas/Inspetor de peca, Pre-voo ou Fila de lotes)    |   |   * Inspetor da peca  |
+|        |   |                                                          |   |     ou area ativa     |
+|        |   +----------------------------------------------------------+   |                       |
+|        |                                                                  |                       |
++--------+------------------------------------------------------------------+-----------------------+
+| [o CorelDRAW: Desconectado | Simular]   [RAM/CPU: Normal]   [Licenca: Online]   [v0.x * Slint]    |
++---------------------------------------------------------------------------------------------------+
+  * Etapas 2, 3 e 4 exibem cadeado explicavel ate existir ao menos 1 registro com tamanho (PRJ-03).
+
+2.2 Mapa de Navegação e Alocação dos 16 Blocos Funcionais
+
+| Região do Shell | Destino / Macroetapa | Blocos Alocados | Disponibilidade (PRJ-03) |
+| Barra Lateral Utilitária (64px) | Projetos | PRJ-01, PRJ-02 | Sempre acessível (tela inicial e alternador). |
+| Barra Lateral Utilitária (64px) | Catálogo de Vestimentas | CAT-01 a CAT-08 | Sempre acessível; alterações respeitam guarda de uso. |
+| Barra Lateral Utilitária (64px) | Tamanhos e Medidas | TAM-01 a TAM-03, MED-01 a MED-03 | Sempre acessível para preparação prévia de tabelas. |
+| Barra Lateral Utilitária (64px) | Biblioteca de Modelos | MOD-01 | Sempre acessível para consulta e revisões. |
+| Barra Lateral Utilitária (64px) | Editor e Diagnóstico | PLG-01, PLG-04 | Sempre acessível para conexão, capacidades e simulação. |
+| Barra Lateral Utilitária (64px) | Preferências, Licença e Sobre | PLG-03, Licenciamento §§9–11, AboutSlint | Sempre acessível; inclui tema, unidades e emergência. |
+| Trilho Superior (Projeto Ativo) | 1. Demanda | PRJ-03, IMP-01 a IMP-04, LIS-01 a LIS-04, TAM-04 | Porta de entrada imediata ao criar ou abrir projeto. |
+| Trilho Superior (Projeto Ativo) | 2. Peças e Regras | MOD-02 a MOD-04, GEO-01 a GEO-04, COB-01 a COB-04, ARE-01 a ARE-04, ELE-01 a ELE-04, MED-04 | Liberada após 1+ registro com tamanho informado (PRJ-03). |
+| Trilho Superior (Projeto Ativo) | 3. Conferência | VAL-01 a VAL-04 | Liberada com contexto técnico ativo; invalida-se sob edição (VAL-03). |
+| Trilho Superior (Projeto Ativo) | 4. Produção | SAI-01, LOT-01 a LOT-04, REC-01 a REC-04 | Configuração de saída liberada; execução real exige gate VAL-04. |
+
+2.3 Ilha de Status Global e Matriz de Transparência Operacional
+
+A barra inferior (altura fixa 32px) concentra telemetria crítica e estados globais sem interromper o trabalho com pop-ups recorrentes. Cada indicador expande um popover informativo ao clique e muda de destaque visual apenas quando exige atenção.
+
+| Sinal Global | Representação na UI | Regra Funcional / Tecnológica Garantida |
+| Bloqueio de etapa (PRJ-03) | Cadeado sutil no trilho; clicar abre popover explicativo (*"Adicione ao menos 1 registro com tamanho"*) com atalhos para *Importar planilha* ou *Adicionar linha*. | Zero botões mudos; o bloqueio sempre explica a causa e oferece o caminho de correção. |
+| Simulação vs. Produção (PLG-01, LOT-04) | Em sessão simulada, faixa fixa violeta (sim-bg/sim-border) no topo da Prévia e Produção: MODO DEMONSTRAÇÃO — Nenhuma alteração real no editor ou em arquivos. Ações mudam para *Iniciar simulação*. | Separação visual inequívoca entre simulação e resultado de produção homologado. |
+| Pendências e Invalidação (PRJ-04, VAL-03) | Pílula no topo direito (X bloqueios · Y avisos) abre o GDrawer sem trocar de tela. Cada item oferece botão Ir para a origem. Alterações pós-aprovação exibem selo *Revalidação necessária* na etapa Conferência. | Reduz carga de memória e impede operar com aprovação obsoleta. |
+| Pressão de Recursos (Seções 3.2–3.3) | Ponto verde discreto em *Normal*; pílula âmbar em *Atenção* (*"Carga alta: lotes reduzidos"*); alerta vermelho fixo na Produção em *Crítico* informando suspensão segura e salvamento de checkpoint. | Observabilidade sem alarmismo por picos transitórios; acopla MotionProfile automaticamente. |
+| Licença Online / Offline / Emergência (Seções 10–11) | Online válido: ícone neutro discreto. Offline válido: contador compacto (*"Offline: 5d"* ou *"72h — última semana"*). Expirada ou reboot sem continuidade monotônica: mantém leitura/dados intactos, bloqueia início de operações protegidas e oferece botão direto para o fluxo Desafio -> Resposta. | Nunca encerra o editor à força nem apaga projetos; orienta regularização imediata. |
+
+2.4 Navegação por Teclado e Atalhos Globais
+
+- Ctrl+K (Cmd+K no macOS): abre a Paleta de Comandos (GCommandPalette) para alternar projeto, saltar para vestimenta/peça, abrir catálogo, alternar unidade cm/mm, trocar tema ou disparar pré-voo.
+- Ctrl+1 a Ctrl+4: navega entre as 4 macroetapas do projeto ativo (se bloqueada por PRJ-03, abre o popover explicativo focado no botão de correção).
+- Ctrl+Shift+P: abre ou recolhe o GDrawer de pendências e resumo de demanda.
+- Esc: fecha popovers, menus e drawers; em edição transacional com alterações não salvas, destaca *Salvar* vs. *Descartar* sem perder dados silenciosamente.
+- Tab / Shift+Tab / Setas: ordem lógica de tabulação garantida em todas as telas, com anel de foco de 2px (border-focus) obrigatório para validação automatizada de interface.
+
+3. Design System Enxuto para Slint (tokens.slint e Primitivas)
+
+O Design System estabelece um vocabulário visual único para que toda tela implementada pelo responsável pelo produto ou por agentes de IA mantenha coerência, legibilidade em ambos os temas e conformidade estrita com as metas de memória (100 MiB em repouso / 300 MiB normal) e renderização por software.
+
+3.1 Sistema de Temas (Sistema, Claro e Escuro) e Superfícies
+
+A preferência de tema aceita três valores persistidos no SQLite global (ThemeMode::system, ThemeMode::light, ThemeMode::dark). No modo system, o token reativo Tokens.is-dark escuta o esquema do sistema operacional exposto pelo Slint (Palette.color-scheme). A hierarquia espacial utiliza quatro níveis neutros em escala Zinc separados por bordas de 1px, eliminando dependência de sombras.
+
+| Nível / Papel | Tema Claro | Tema Escuro | Função Espacial |
+| bg-canvas (Nível 0) | #f4f4f5 | #09090b | Fundo estrutural da janela, barra lateral utilitária e barra de status. |
+| bg-surface (Nível 1) | #ffffff | #111113 | Área principal de trabalho, cartões, tabelas e cabeçalhos contextuais. |
+| bg-elevated (Nível 2) | #ffffff | #18181b | Popovers, GDrawer, menus suspensos, diálogos e Paleta de Comandos. |
+| bg-subtle / bg-hover | #f8fafc / #f1f5f9 | #1f1f23 / #27272a | Cabeçalhos de tabela, faixas alternadas e feedback tátil de ponteiro. |
+| border-subtle / default | #e4e4e7 / #d4d4d8 | #27272a / #3f3f46 | Separação nítida de 1px entre painéis, células e campos. |
+| text-primary / secondary | #09090b / #52525b | #fafafa / #a1a1aa | Contraste mínimo AA/AAA para leitura prolongada. |
+
+3.2 Paleta Semântica Operacional (Regra de Significado Único)
+
+| Papel Semântico | Claro (Texto / Fundo / Borda) | Escuro (Texto / Fundo / Borda) | Uso Exclusivo no Grade |
+| Ação Primária | #fafafa sobre #18181b | #09090b sobre #fafafa | Única ação principal da tela (*Confirmar*, *Salvar*, *Iniciar produção*). |
+| Foco / Seleção | #1d4ed8 / #eff6ff / #bfdbfe | #60a5fa / #172554 / #1e40af | Anel de foco 2px, item ativo na árvore, área selecionada na prévia. |
+| Erro Crítico (Bloqueio) | #dc2626 / #fef2f2 / #fecaca | #f87171 / #450a0a / #7f1d1d | Bloqueios do pré-voo, ciclos, quantidade inválida, falha de exportação, pressão *Crítico*, licença expirada. |
+| Aviso Revisável | #b45309 / #fffbeb / #fde68a | #fbbf24 / #451a03 / #78350f | Avisos de pré-voo, nome próximo do limite, *Aguardando base*, estado desconhecido na reconciliação, pressão *Atenção*. |
+| Confirmado / Normal | #15803d / #f0fdf4 / #bbf7d0 | #4ade80 / #052e16 / #14532d | Unidade exportada e validada, editor conectado, pré-voo aprovado, pressão *Normal*. |
+| Modo Simulação (Exclusivo) | #6d28d9 / #f5f3ff / #ddd6fe | #c4b5fd / #2e1065 / #5b21b6 | Reservado estritamente para sessão simulada e demonstração (PLG-01, LOT-04). Nunca usado para avisos ou destaque comum. |
+| Ação Destrutiva | #fafafa sobre #b91c1c | #fafafa sobre #ef4444 | Exclusão definitiva do catálogo (CAT-07) ou cancelamento definitivo de produção (REC-01). |
+
+Regra de acessibilidade e redundância semântica: Nenhum estado crítico pode depender apenas de cor. Todo selo semântico combina cor + ícone geométrico distinto + rótulo textual curto ([BLOQUEIO], [AVISO], [SIMULAÇÃO], [CONFIRMADO], [DESCONHECIDO]).
+
+3.3 Tipografia Dupla, Grade de 4px e Movimento Adaptativo
+
+- Tipografia de Interface (`Inter` / sem-serifa nativa): font-xl (18px SemiBold — títulos de etapa), font-lg (15px SemiBold — títulos de bloco/seção), font-md (13px Regular — corpo e tabelas), font-sm (12px Medium — rótulos e controles compactos), font-xs (11px Medium — metadados e badges).
+- Tipografia Monoespaçada (`JetBrains Mono` / mono nativa): obrigatória em medidas (58,0 × 84,0 cm), percentuais (110%), números de vestimenta preservados como texto ("07"), contadores de lote/unidades, IDs de unidade e códigos de desafio-resposta emergenciais.
+- Grade espacial (`4px`): múltiplos exatos (4, 8, 12, 16, 24px); alturas de controle 28px (compacto em linha), 32px (padrão de barras e tabelas) e 36px (formulários e botões principais).
+- Perfis de Movimento (`MotionProfile`): full (120ms micro / 180ms painéis em pressão *Normal*), reduced (60ms / 80ms em acessibilidade ou pressão *Atenção*) e off (0ms em pressão *Crítico* ou modo desempenho máximo).
+
+3.4 Contrato Base: ui/tokens.slint
+
+Código 3.1 — Arquivo-contrato ui/tokens.slint
+
+// ui/tokens.slint
+// Design tokens for Grade — KokonutUI-inspired surfaces, software-renderer safe.
+// Verify Palette.color-scheme / ColorScheme against the pinned Slint version in Cargo.toml.
+
+import { Palette } from "std-widgets.slint";
+
+export enum ThemeMode {
+    system,
+    light,
+    dark,
+}
+
+export enum MotionProfile {
+    full,
+    reduced,
+    off,
+}
+
+export global Tokens {
+    in-out property <ThemeMode> theme-mode: ThemeMode.system;
+    in-out property <MotionProfile> motion-profile: MotionProfile.full;
+
+    out property <bool> is-dark:
+        root.theme-mode == ThemeMode.dark
+        || (root.theme-mode == ThemeMode.system && Palette.color-scheme == ColorScheme.dark);
+
+    // Surfaces (Zinc-inspired layered neutrals)
+    out property <color> bg-canvas:       root.is-dark ? #09090b : #f4f4f5;
+    out property <color> bg-surface:      root.is-dark ? #111113 : #ffffff;
+    out property <color> bg-elevated:     root.is-dark ? #18181b : #ffffff;
+    out property <color> bg-subtle:       root.is-dark ? #1f1f23 : #f8fafc;
+    out property <color> bg-hover:        root.is-dark ? #27272a : #f1f5f9;
+    out property <color> bg-active:       root.is-dark ? #3f3f46 : #e2e8f0;
+
+    // Borders (1px crisp separation, no heavy shadows)
+    out property <color> border-subtle:   root.is-dark ? #27272a : #e4e4e7;
+    out property <color> border-default:  root.is-dark ? #3f3f46 : #d4d4d8;
+    out property <color> border-strong:   root.is-dark ? #52525b : #a1a1aa;
+    out property <color> border-focus:    root.is-dark ? #3b82f6 : #2563eb;
+
+    // Text
+    out property <color> text-primary:    root.is-dark ? #fafafa : #09090b;
+    out property <color> text-secondary:  root.is-dark ? #a1a1aa : #52525b;
+    out property <color> text-muted:      root.is-dark ? #71717a : #71717a;
+    out property <color> text-inverse:    root.is-dark ? #09090b : #fafafa;
+
+    // Primary Action (High-contrast monochrome accent)
+    out property <color> accent-bg:       root.is-dark ? #fafafa : #18181b;
+    out property <color> accent-bg-hover: root.is-dark ? #e4e4e7 : #27272a;
+    out property <color> accent-fg:       root.is-dark ? #09090b : #fafafa;
+
+    // Semantic: Critical Error / Blocking
+    out property <color> danger-fg:       root.is-dark ? #f87171 : #dc2626;
+    out property <color> danger-bg:       root.is-dark ? #450a0a : #fef2f2;
+    out property <color> danger-border:   root.is-dark ? #7f1d1d : #fecaca;
+    out property <color> danger-solid:    root.is-dark ? #ef4444 : #b91c1c;
+
+    // Semantic: Reviewable Warning / Pending Base / Attention Pressure
+    out property <color> warning-fg:      root.is-dark ? #fbbf24 : #b45309;
+    out property <color> warning-bg:      root.is-dark ? #451a03 : #fffbeb;
+    out property <color> warning-border:  root.is-dark ? #78350f : #fde68a;
+
+    // Semantic: Verified Production / Normal Status
+    out property <color> success-fg:      root.is-dark ? #4ade80 : #15803d;
+    out property <color> success-bg:      root.is-dark ? #052e16 : #f0fdf4;
+    out property <color> success-border:  root.is-dark ? #14532d : #bbf7d0;
+
+    // Semantic: Simulation / Demo Mode (Strictly exclusive)
+    out property <color> sim-fg:          root.is-dark ? #c4b5fd : #6d28d9;
+    out property <color> sim-bg:          root.is-dark ? #2e1065 : #f5f3ff;
+    out property <color> sim-border:      root.is-dark ? #5b21b6 : #ddd6fe;
+
+    // Semantic: Selection / Active Focus Tint
+    out property <color> info-fg:         root.is-dark ? #60a5fa : #1d4ed8;
+    out property <color> info-bg:         root.is-dark ? #172554 : #eff6ff;
+    out property <color> info-border:     root.is-dark ? #1e40af : #bfdbfe;
+
+    // Spacing (4px base grid) & Radii
+    out property <length> space-1: 4px;
+    out property <length> space-2: 8px;
+    out property <length> space-3: 12px;
+    out property <length> space-4: 16px;
+    out property <length> space-6: 24px;
+    out property <length> radius-sm:   6px;
+    out property <length> radius-md:   8px;
+    out property <length> radius-lg:   12px;
+    out property <length> radius-pill: 999px;
+
+    // Typography & Controls
+    out property <length> font-xs: 11px;
+    out property <length> font-sm: 12px;
+    out property <length> font-md: 13px;
+    out property <length> font-lg: 15px;
+    out property <length> font-xl: 18px;
+    out property <length> control-sm: 28px;
+    out property <length> control-md: 32px;
+    out property <length> control-lg: 36px;
+
+    // Adaptive Motion Durations
+    out property <duration> dur-micro:
+        root.motion-profile == MotionProfile.full ? 120ms :
+        (root.motion-profile == MotionProfile.reduced ? 60ms : 0ms);
+    out property <duration> dur-panel:
+        root.motion-profile == MotionProfile.full ? 180ms :
+        (root.motion-profile == MotionProfile.reduced ? 80ms : 0ms);
+}
+
+3.5 Catálogo Mínimo de 10 Primitivas Reutilizáveis (YAGNI)
+
+| Primitiva | Inspiração / Comportamento | Requisitos Cobertos |
+| GButton | Variantes primary, secondary, ghost, destructive; suporte a estado bloqueado explicável (motivo em popover/tooltip) e foco 2px. | Global (todas as telas). |
+| GHoldConfirmButton | Inspirado no *Hold to Confirm* do KokonutUI; barra tátil de preenchimento ou confirmação explícita por teclado para impedir cliques impulsivos. | CAT-07, REC-01. |
+| GInput / GMeasureInput | Campo limpo com validação inline; variante numérica monoespaçada com alternador cm/mm ou % e exibição do valor resolvido ao lado. | IMP-02, LIS-01, MED-02, COB-01, ARE-01. |
+| GBadge / GStatusPill | Selos semânticos compactos (ícone + texto) com cores exclusivas por significado. | VAL-02, PLG-01, LOT-03, LOT-04, Pressão. |
+| GSegmentedTabs | Inspirado no *Swipe Tabs* do KokonutUI; indicador deslizante (dur-micro) para abas XLSX, peças, modos GEO-01 e ThemeMode. | IMP-01, GEO-01, PLG-03, Temas. |
+| GDrawer | Inspirado no *Smooth Drawer*; painel lateral direito retrátil (320px, dur-panel) para pendências clicáveis e inspetor contextual. | PRJ-04, VAL-02, ARE-01, ELE-01. |
+| GCommandPalette | Modal flutuante acionado por Ctrl+K com busca instantânea insensível a caixa/acento e navegação por setas. | Acesso rápido global. |
+| GTreeSearchSelect | Seletor hierárquico com trilha de ancestrais preservada, desduplicação por identidade de ramo e suporte completo a setas, Enter e Esc. | PRJ-02, CAT-01–CAT-03, LIS-03. |
+| GVirtualTable | Wrapper padronizado sobre ListView virtualizado do Slint com cabeçalho fixo, foco de célula e memória constante para 300+ linhas. | LIS-01, LOT-01, LOT-03, REC-04. |
+| GStatusIsland + GAboutDialog | Barra inferior expansível (Editor, Pressão, Licença) e diálogo *Sobre* incorporando obrigatoriamente o widget AboutSlint (ou badge autorizado). | PLG-01, Seções 3.2, 9, 10 e 11. |
+
+4. Especificação Tela a Tela: Utilitários Globais e Marco 2 (Dados)
+
+Esta seção detalha as quatro telas centrais do Marco 2 (projetos, importação/lista, catálogo hierárquico e tamanhos/medidas), cobrindo integralmente os aceites locais U01–U07 e o aceite de planilha flexível G.
+
+4.1 Projetos e Entrada no Trabalho (PRJ-01, PRJ-02, PRJ-04)
+
+A tela de Projetos reduz o atrito inicial: busca instantânea por nome (PRJ-01), abertura direta restaurando o contexto salvo e criação em um único diálogo limpo (PRJ-02) que já usa o catálogo compartilhado (CAT-01).
+
+Wireframe 4.1 — Lista de Projetos e Assistente de Novo Projeto (PRJ-01 e PRJ-02)
+
++---------------------------------------------------------------------------------------------------+
+| PROJETOS                                      [Buscar projeto por nome...       ]  [+ Novo projeto]|
++---------------------------------------------------------------------------------------------------+
+| +-----------------------------------------------------------------------------------------------+ |
+| | Uniforme Copa 2026           ·  Cliente: Liga Huelva    ·  CorelDRAW (pref.)                  | |
+| | 3 registros · 6 unidades     ·  2 vestimentas           ·  [2 pendencias]      [Renomear][Abrir]|
+| +-----------------------------------------------------------------------------------------------+ |
+| | Torneio Juvenil              ·  Cliente: Escola Sul     ·  Sem editor definido                | |
+| | 48 registros · 120 unidades  ·  1 vestimenta            ·  [Pronto p/ conf.]   [Renomear][Abrir]|
+| +-----------------------------------------------------------------------------------------------+ |
++---------------------------------------------------------------------------------------------------+
+
+DIALOGO: NOVO PROJETO (PRJ-02)
++-----------------------------------------------------------------------+
+| Novo projeto                                                   [x Esc]|
++-----------------------------------------------------------------------+
+| Nome do projeto *  [Uniforme Copa 2026                              ] |
+| Cliente / ref.     [Liga Huelva                                     ] |
+| Descricao          [Lote inaugural 2026                             ] |
+| Editor preferido   [Nenhum v] (salva preferencia; nao abre sessao)    |
+|                                                                       |
+| Vestimentas iniciais (opcional — mesmo catalogo de CAT-01):           |
+| Selecionadas: [Camisa esportiva x] [Calcao x]   (hover revela "x")    |
+| +-------------------------------------------------------------------+ |
+| | Caminho: Raiz / Esportiva / Parte Superior          [< Voltar]    | |
+| |  [v] Camisa esportiva     [ ] Regata      [ ] Top                 | |
+| |  [+ Nova vestimenta neste nivel]                                  | |
+| +-------------------------------------------------------------------+ |
+|                                      [Cancelar]  [Criar e abrir lista]|
++-----------------------------------------------------------------------+
+
+- Renomear seguro (`PRJ-01`): ação inline ou modal compacto no projeto ativo; nome vazio bloqueia salvar com feedback inline imediato e preserva identidade, registros e configurações.
+- Busca sem resultado (`PRJ-01`): exibe estado vazio com botão *Limpar busca*; filtros visuais não implementados (como filtro por estado do protótipo antigo) não devem ser exibidos até possuírem comportamento real no núcleo.
+- Remoção direta no rascunho (`PRJ-02`, `U01`): cada vestimenta já selecionada aparece em pílula no topo do seletor; ao apontar ou focar por teclado, revela ação de remoção direta que retira somente aquele item do rascunho.
+- Cadastro contextual preservando rascunho (`CAT-04`): acionar + Nova vestimenta neste nivel dentro do Novo Projeto cria o item no catálogo compartilhado e já o devolve selecionado no rascunho sem perder nome/descrição digitados.
+
+4.2 Importação e Lista de Registros (PRJ-03, IMP-01–04, LIS-01–04, TAM-04)
+
+Porta de entrada obrigatória do projeto. Opera em três estados progressivos: Estado Vazio (cartão limpo com *Importar planilha* e *Preencher manualmente*), Estado Ativo (blocos por vestimenta precedidos por faixa retrátil de associação em lote LIS-02) e Overlay de Importação em 2 passos (rascunho não destrutivo que preserva a lista existente em caso de cancelamento).
+
+Wireframe 4.2A — Etapa 1: Demanda (Lista virtualizada por vestimenta + Associação em lote + Drawer TAM-04)
+
++------------------------------------------------------------------------+--------------------------+
+| ETAPA 1 · DEMANDA                                                      | RESUMO DE DEMANDA        |
+| 3 registros · 6 unidades previstas  [+ Add vestimenta] [Importar]      | (TAM-04 · Drawer)        |
++------------------------------------------------------------------------+--------------------------+
+| [!] 2 conjuntos importados aguardando vestimenta (LIS-02)         [v]  | Camisa esportiva         |
+| +--------------------------------------------------------------------+ |  Jogador                 |
+| | Valor na planilha   | Linhas | Associar a vestimenta do projeto    | |   M   1 reg · 2 un       |
+| | "Camisa Masc."      | 3      | [Camisa esportiva v] [Aplicar]      | |   G   1 reg · 1 un       |
+| | "Short Goleiro"     | 2      | [Escolher... v] [+ Nova vestimenta] | |   GG  1 reg · 3 un       |
+| +--------------------------------------------------------------------+ | ------------------------ |
+|                                                                        | PENDENCIAS DA LISTA (1)  |
+| v CAMISA ESPORTIVA   3 registros · 6 unidades                          |                          |
+|   Variacoes do projeto: [Sem variacao] [Raglan x] [+ Nova variacao]    | [AVISO] Linha #2 (Lucas) |
+|   (Acao neutra a direita: [Retirar do projeto])                        | Variacao "Dry" nao       |
+| +--------------------------------------------------------------------+ | cadastrada na vestimenta |
+| | Nome          | No    | Grupo    | Tam. | Variacao  | Qtd | Estado | | [Ir para linha]          |
+| +---------------+-------+----------+------+-----------+-----+--------+ |                          |
+| | Gabriel       | 10    | Jogadorv | M  v | —       v |  2  | [OK] x | |                          |
+| | Lucas         | 07    | Jogadorv | G  v | "Dry" ! v |  1  | [Rev]x | |                          |
+| | Rafael        | 9     | Jogadorv | GG v | Raglan  v |  3  | [OK] x | |                          |
+| +---------------+-------+----------+------+-----------+-----+--------+ |                          |
+| | [+ Adicionar linha em Camisa esportiva]           (Enter / Alt+N)  | |                          |
+| +--------------------------------------------------------------------+ |                          |
+| > CALCAO   0 registros · 0 unidades       [+ Adicionar linha]          |                          |
++------------------------------------------------------------------------+--------------------------+
+
+Wireframe 4.2B — Assistente de Importação em 2 passos com mapeamento direto no cabeçalho da amostra
+
++==================================================================================================+
+| IMPORTAR PLANILHA (IMP-01 a IMP-03)                                                       [x Esc]|
+| (1) Arquivo e aba   ---   (2) Mapear colunas diretamente sobre a amostra                         |
++==================================================================================================+
+| Arquivo: pedido_copa_2026.xlsx   ·   3 linhas detectadas   ·   Aba: [Titulares | Reservas]       |
+|                                                                                                  |
+| +--------------------+--------------------+--------------------+--------------------+----------+ |
+| | Coluna: "Jogador"  | Coluna: "No"       | Coluna: "Tam."     | Coluna: "Qtd."     | "Obs."   | |
+| | [-> Nome        v] | [-> Numero (txt) v]| [-> Tamanho *   v] | [-> Quantidade   v]| [Ignorar]| |
+| +--------------------+--------------------+--------------------+--------------------+----------+ |
+| | Gabriel            | 10                 | M                  | 2                  | Gola V   | |
+| | Lucas              | 07  [zero mantido] | G                  | 1                  | —        | |
+| | Rafael             | 9                  | GG                 | 3                  | —        | |
+| +--------------------+--------------------+--------------------+--------------------+----------+ |
+|                                                                                                  |
+| PRE-CONFERENCIA DA IMPORTACAO                                                                    |
+| * Obrigatorio atendido: coluna "Tamanho" mapeada. Previsto: 3 registros · 6 unidades.            |
+| * [AVISO] Celulas de "Qtd." vazias/invalidas entram em revisao (nunca recebem 1 silenciosamente).|
+|                                                                                                  |
+| (Exibido SOMENTE se o projeto ja possuir registros — IMP-03):                                    |
+| Ja existem 12 registros na lista atual. Como aplicar esta importacao?                            |
+|  (o) Acrescentar a lista existente   ( ) Substituir todos os registros atuais [! acao ampla]     |
+|                                                 [Cancelar]    [Confirmar importacao (3 linhas)]  |
++==================================================================================================+
+
+| Interação / Regra | Comportamento Normativo na UI | Requisitos / Aceite |
+| Mapeamento exclusivo (IMP-02) | Cada destino (exceto Ignorar) aceita apenas 1 coluna. Ao escolher destino já ocupado, exibe opção explícita *"Já em Coluna X — mover para cá?"*. Exige coluna Tamanho para liberar confirmação. | IMP-02, G. |
+| Zero à esquerda e quantidade (ENG-EX01) | Coluna Número usa fonte monoespaçada e destaca preservação de "07". Sem coluna Quantidade, resumo informa padrão 1; com coluna mapeada, célula vazia ou inválida entra como linha em revisão (nunca recebe 1 silencioso). | IMP-02, IMP-03, G. |
+| Edição inline rápida (LIS-01) | Tab/Shift+Tab navega células; Enter na última célula da última linha adiciona nova linha no mesmo bloco. Botão + Adicionar linha permanece fixo após a última linha. | LIS-01, U05. |
+| Troca de Grupo (LIS-01, U05) | Ao trocar Grupo em linha preenchida, limpa Tamanho se incompatível, aplica borda âmbar e abre imediatamente os tamanhos válidos do novo grupo. | LIS-01, U05. |
+| Variações por vestimenta (LIS-04) | Variações existem somente na vestimenta daquele projeto (ex.: Raglan cadastrada na Camisa). Texto importado sem correspondência fica entre aspas com selo âmbar ("Dry" !) para associar ou cadastrar. | LIS-04, U05. |
+| Retirar vestimenta (LIS-03) | Ação neutra (nunca vermelha) com confirmação explicando que os registros permanecem para reorganização e que o catálogo global fica intacto. | LIS-03, U04. |
+| Trava D06 (IMP-04) | Mapeamento reutilizável por cliente, desambiguação automática de homônimas e chave de duplicidade permanecem ocultos/encaminhados para revisão manual até fechamento de D06. | IMP-04, D06. |
+
+4.3 Catálogo Hierárquico Compartilhado (CAT-01 a CAT-08)
+
+A tela de gerenciamento do catálogo aplica navegação estrita por nível (CAT-02), edição transacional em painel lateral (CAT-05, CAT-06) e guarda rigorosa de exclusão (CAT-07). O mesmo conjunto de dados alimenta o componente reutilizável GTreeSearchSelect usado em Novo Projeto, Lista e Tamanhos.
+
+Wireframe 4.3 — Gerenciamento do Catálogo Compartilhado por Nível + Editor Transacional Lateral
+
++-------------------------------------------------------------------+-------------------------------+
+| CATALOGO DE VESTIMENTAS   [Buscar secao ou vestimenta... (CAT-03)]| EDICAO EM RASCUNHO (CAT-05/06)|
+| Trilha: [Raiz] / [Esportiva] / Parte Superior         [< Voltar]  | Vestimenta: Camisa esportiva  |
++-------------------------------------------------------------------+-------------------------------+
+| Filhos imediatos de "Parte Superior"                              | Nome *                        |
+|                                [+ Nova secao]  [+ Nova vestimenta]| [Camisa esportiva           ] |
+| +---------------------------------------------------------------+ |                               |
+| | [Icone] Camisa esportiva   3 grupos · Em uso (2 proj.) [Edit] | | Representacao visual:         |
+| | [Icone] Regata             1 grupo  · Sem uso          [Edit] | | (o) Icone Lucide [Buscar...]  |
+| | [Icone] Top                1 grupo  · Sem uso          [Edit] | | ( ) Imagem PNG/JPG/WebP <=400K|
+| +---------------------------------------------------------------+ |                               |
+|                                                                   | Secao pai (CAT-06):           |
+| [!] Revisao de cadastros legados (CAT-08) — 1 grupo pendente      | [Esportiva / Parte Superior v]|
+|     "Sem vestimenta (revisar)" -> [Mover para vestimenta...]      | (arraste ou teclado; bloqueia |
+|                                                                   |  ciclos e raiz p/ vestimenta) |
+|                                                                   |                               |
+|                                                                   | [Cancelar]  [Salvar alterac.] |
+|                                                                   | ----------------------------- |
+|                                                                   | ZONA DESTRUTIVA (CAT-07)      |
+|                                                                   | [Excluir definitivamente...]  |
+|                                                                   | (Bloqueado: em uso em 2 proj.)|
++-------------------------------------------------------------------+-------------------------------+
+
+- Separação entre entrar e editar (`CAT-02`): clicar no corpo de uma seção entra no nível; o botão explícito [Editar] à direita abre o rascunho lateral sem alterar a navegação.
+- Busca hierárquica com ancestrais (`CAT-03`, `U02`): ignora caixa e acentos, aceita termos fora de ordem, exibe cada seção pai uma única vez por identidade de ramo e mantém a árvore ancestral mesmo para resultado único. Setas navegam exclusivamente pelas vestimentas na ordem exibida; Enter seleciona; Esc fecha restaurando a seleção anterior.
+- Edição 100% reversível (`CAT-05`, `CAT-06`, `U03`): troca de nome, ícone Lucide, imagem (rejeitando formato fora de PNG/JPEG/WebP ou tamanho > 400 KB) e seção pai atuam apenas no rascunho. Cancelar ou fechar descarta tudo; Salvar alterações aplica mantendo identidade estável e propagando para todos os seletores.
+- Prevenção de ciclos (`CAT-06`, `U03`): no seletor de seção pai (e durante arraste), a própria seção e todos os seus descendentes aparecem desabilitados com motivo *"Não é possível mover para dentro de si mesma"*; para vestimentas, a Raiz fica indisponível.
+- Exclusão definitiva protegida (`CAT-07`, `U04`): fisicamente separada de *Cancelar* e *Salvar*. Verifica referências antes de pedir confirmação; bloqueia se seção tiver filhos, se for a última vestimenta ou se estiver em uso em qualquer projeto. Quando permitida, exige confirmação explícita com alcance e irreversibilidade (*"Sim, tenho certeza"*, com suporte a GHoldConfirmButton + teclado).
+- Revisão de dados legados (`CAT-08`): o painel *"Sem vestimenta (revisar)"* aparece apenas enquanto houver grupos órfãos legados e desaparece automaticamente após a resolução do último; nunca aparece como opção de montagem de projeto.
+
+4.4 Tamanhos, Grupos e Medidas (TAM-01 a TAM-04, MED-01 a MED-04)
+
+Esta tela elimina ambiguidades matemáticas deixando visíveis, lado a lado, o tipo de entrada (valor físico vs. percentual), a unidade ativa (cm ou mm) e o valor físico resolvido em tempo real.
+
+Wireframe 4.4 — Gestão de Grupos, Tamanhos, Dimensões e Cálculo Proporcional em Tempo Real (TAM/MED)
+
++---------------------------------------------------------------------------------------------------+
+| TAMANHOS E MEDIDAS                                                                                |
+| Vestimenta: [Esportiva / Parte Superior / Camisa esportiva  v] (GTreeSearchSelect · CAT-03)       |
+| Unidade de exibicao deste grupo: [ cm | mm ]                                                      |
++---------------------------+-----------------------------------------------------------------------+
+| GRUPOS DA VESTIMENTA      | GRUPO: JOGADOR    [Renomear] [Mover p/ vestimenta...] [Remover grupo] |
+| [+ Novo grupo]            | Tamanho de referencia (base): [ M v ]    [+ Adicionar dimensao]       |
+|                           |                                                                       |
+| > Jogador (5 tam.) [Ativo]| +--------+------------------------+------------------------+--------+ |
+|   Goleiro (5 tam.)        | | Tam.   | Largura                | Altura                 | Acoes  | |
+|   Reserva (5 tam.)        | +--------+------------------------+------------------------+--------+ |
+|                           | | PP     | [ 90 ] [%|cm] -> 45 cm | [ 92 ] [%|cm] -> 64,4cm| [x]    | |
+|                           | | P      | [ 95 ] [%|cm] -> 47,5cm| [ 96 ] [%|cm] -> 67,2cm| [x]    | |
+|                           | | M [BAS]| [50,0] [cm]   (Base)   | [70,0] [cm]   (Base)   | [Base] | |
+|                           | | G      | [110 ] [%|cm] -> 55 cm | [105 ] [%|cm] -> 73,5cm| [x]    | |
+|                           | | GG     | [120 ] [%|cm] -> 60 cm | [ -- ] [cm] (Nao inf.) | [x]    | |
+|                           | +--------+------------------------+------------------------+--------+ |
+|                           | [+ Adicionar tamanho (alfabetico, infantil, numerico ou custom)]    |
+|                           |                                                                       |
+|                           | (Quando base de Largura e limpa — U06):                               |
+|                           | [AVISO] Largura da base M nao informada -> PP, P, G, GG: "Aguardando  |
+|                           |         base" (nunca substituido por 0).                              |
++---------------------------+-----------------------------------------------------------------------+
+
+- Criação de grupo (`TAM-01`): nome único por vestimenta e escolha explícita entre começar vazio ou com série padrão PP, P, M, G, GG (M como base, medidas vazias — nunca preenchidas com dimensões inventadas).
+- Cálculo físico e percentual (`MED-01`, `MED-02`, `U06`): cada célula aceita valor físico finito e positivo em cm/mm ou percentual da mesma dimensão na base (Medida = Base × % ÷ 100). A linha de referência ([BASE]) bloqueia entrada percentual sobre si própria. Trocar cm <-> mm converte apenas a representação preservando o comprimento físico real (55 cm <-> 550 mm).
+- **Estado *Aguardando base* (MED-02, MED-03, U06):** limpar uma dimensão na referência marca os tamanhos dependentes com selo âmbar Aguardando base — jamais substitui valor ausente por 0.
+- Troca segura de referência (`MED-03`): promover um tamanho que possui percentuais ativos é bloqueado com instrução clara (*"Converta os percentuais de G para medidas físicas antes de torná-lo base"*). Ao trocar a base com proporções ativas, exibe resumo comparativo (*Base anterior -> Nova base*) e avisa sobre invalidação de prévia e pré-voo (VAL-03).
+- Exclusão segura (`TAM-02`, `TAM-03`): tamanho de referência com proporções ativas não pode ser excluído antes da troca de base; remover grupo ou tamanho nunca apaga registros da lista — apenas sinaliza linhas afetadas para revisão.
+
+5. Especificação Tela a Tela: Marco 3 (Peças, Regras e Conferência)
+
+O Marco 3 concentra a maior densidade técnica do produto (MOD, GEO, COB, ARE, ELE, VAL). A interface aplica divulgação progressiva rígida a partir da combinação escolhida em GEO-01, garantindo que uma configuração simples (*Moldes prontos + Somente personalizar*) não exiba controles irrelevantes de sangria, cobertura ou zonas.
+
+5.1 Biblioteca de Modelos, Peças por Vestimenta e Vínculos (MOD-01 a MOD-04)
+
+- Biblioteca de Modelos (`MOD-01`): lista pesquisável exibindo revisões explícitas (v1, v2), data e peças incluídas. Aplicar a um projeto registra a revisão escolhida; editar um modelo salvo gera nova revisão sem quebrar projetos anteriores. (Migração de formato de projeto permanece vinculada a D01.)
+- Peças independentes (`MOD-02`, `Aceite O`): na Etapa 2 (*Peças e Regras*), a barra superior seleciona primeiro a Vestimenta do projeto e depois a Peça (Frente, Costas, Manga, Cós). Frente da Camisa e Frente do Calção possuem configurações totalmente isoladas e mostram os tamanhos demandados na lista para aquela vestimenta, incluindo o grupo de origem (MED-04).
+- Vínculos com o editor (`MOD-03`): painel de associação exibe o documento mestre selecionado, página, camada e objetos vinculados com suas dimensões reais lidas do editor. Sem sessão conectada ou capacidade válida, exibe o estado real (*Desconectado* / *Simulado* / *Capacidade indisponível*) e atalho direto para *Editor e Diagnóstico*.
+- Resolução de objeto ausente/alterado (`MOD-04`, `Aceite M`): ao reabrir um projeto cujo documento mestre perdeu ou alterou um objeto (ex.: Brasão), exibe cartão de conflito listando vínculos quebrados e todas as áreas/prévias dependentes. Nunca substitui automaticamente por objeto parecido; exige reassociação explícita pelo operador e marca prévia/pré-voo para revisão.
+
+5.2 Origem Geométrica, Operação e Cobertura (GEO-01 a GEO-04, COB-01 a COB-04)
+
+No topo da Etapa 2, dois seletores segmentados (GSegmentedTabs) combinam independentemente Origem Geométrica e Operação da Peça (GEO-01). O corpo da tela adapta-se instantaneamente à matriz abaixo:
+
+| Origem Geométrica | Operação Combinada | Painéis Revelados na UI (Divulgação Progressiva) |
+| Moldes prontos (GEO-02) | Somente personalizar | 1) Matriz Tamanho Demandado -> Molde vinculado (P, M, G, GG); 2) Vínculos de texto Nome/Número (ELE-03–04). Oculta Cobertura, Sangria e Áreas avançadas. |
+| Moldes prontos (GEO-02) | Adaptar arte / Adaptar e personalizar | 1) Matriz de Moldes; 2) Cobertura e Recorte (COB-01–04); 3) Classificação de Objetos e Áreas (ELE-01–02, ARE-01–04); 4) Texto (ELE-03–04, se aplicável). |
+| Retângulo de impressão (GEO-04) | Adaptar arte / Adaptar e personalizar | 1) Dimensões físicas por tamanho + Orientação + Sangria 4 lados (COB-01); 2) Alinhamento e conferência de cobertura (COB-02); 3) Alternador *Saída integral* vs. *Recortar no contorno* (COB-04, condicionado a contorno + capacidade); 4) Objetos/Áreas e Texto. |
+| Base com graduação (GEO-03) | Qualquer operação | Exibe tabela de medidas consultadas (MED-04) e estado explícito da trava D04: se método/tabela não estiver homologado ou faltar capacidade do editor, bloqueia geração real explicando o motivo e impedindo escala uniforme silenciosa. |
+
+Wireframe 5.2 — Configuração de Peça (Exemplo Aceite C: 50x70 -> 58x84 cm resultando em 60x84 cm com 1 cm lateral)
+
++---------------------------------------------------------------------------------------------------+
+| ETAPA 2 · PECAS E REGRAS   | Vestimenta: [Camisa esportiva v]   Peca: [Frente *] [Costas] [+ Peca]|
++---------------------------------------------------------------------------------------------------+
+| ORIGEM GEOMETRICA (GEO-01):   [ Moldes prontos | Base + graduacao | * Retangulo de impressao * ]  |
+| OPERACAO DESTA PECA:          [ Somente personalizar | Adaptar arte | * Adaptar e personalizar * ]|
++-------------------------------------------------------------------+-------------------------------+
+| COBERTURA E SANGRIA (COB-01 / COB-02)                             | INSPETOR DA PECA (GDrawer)    |
+| Arte origem (Wa x Ha):  50,0 x 70,0 cm                            | Demanda (Camisa / Jogador):   |
+| Alvo tamanho G (Wm x Hm): 58,0 x 84,0 cm                          |  M (2 un) · G (1 un) · GG (3) |
+| Sangrias (cm):  Esq [0,0]  Dir [0,0]  Sup [0,0]  Inf [0,0]        |                               |
+|                                                                   | Transformacao (COB-03):       |
+| RESULTADO CALCULADO (monoespacado):                               | ( ) Global proporcional       |
+|  Escala S = 1,20x   ·   Arte final: 60,0 x 84,0 cm                | (o) Individual (proteger      |
+|  Alinhamento: [Centro horizontal v]  [Base inferior v]            |     brasao/numero/patrocinio) |
+|  Excedentes:  Esq 1,0 cm · Dir 1,0 cm · Sup 0,0 cm · Inf 0,0 cm   |                               |
+|                                                                   | Recorte no molde (COB-04):    |
+|  +--------------------------+                                     | [ ] Recortar no contorno      |
+|  | 1cm |  Alvo 58x84  | 1cm |  (Visualizacao esquematica          |     (Exige contorno vinculado |
+|  |     |  Base alinh. |     |   de cobertura e sobras)            |      e capacidade PowerClip)  |
+|  +--------------------------+                                     |                               |
++-------------------------------------------------------------------+-------------------------------+
+
+5.3 Áreas Inteligentes, Âncoras e Personalização (ARE-01 a ARE-04, ELE-01 a ELE-04)
+
+Para posicionar elementos protegidos (brasão, patrocínio, número) e personalizar textos sem perder precisão física, a interface divide a tela em Canvas de Prévia Calibrada (esquerda) e Inspetor de Regras (direita).
+
+- Prévia calibrada e ajuste fino (`ARE-01`, `ARE-02`, `Aceite F`): o canvas exibe réguas na unidade ativa (cm/mm), controles de zoom e badge de calibração. Quando não calibrado pelo editor real, mostra aviso explícito *"Modo ilustrativo — inserção precisa indisponível sem calibração"*. Mover uma área selecionada com setas desloca o passo configurado nas preferências (padrão 0,1 cm; Shift+seta 1,0 cm) e atualiza X, Y, Largura, Altura sem atraso animado (0ms).
+- Âncoras e herança por tamanho (`ARE-03`): permite escolher referência anatômica/geométrica (Base da gola, Peito, Centro da manga, Costura, Eixo, Barra), origem manual ou calculada e política por tamanho (*Acompanhar âncora*, *Proporcional* ou *Exceção manual*). Quando falta geometria para derivar no destino, marca o tamanho como pendente de mapeamento manual.
+- Encaixe de objeto em área (`ARE-04`): exibe seletor explícito de modo — Ajustar dentro (preserva proporção sem corte), Preencher (preserva proporção admitindo recorte) e Dimensão exata (verifica contra espaço útil descontadas as margens internas e sinaliza conflito se exceder).
+- Classificação de arte existente (`ELE-01`, `ELE-02`, `Aceites E e N`): lista os objetos do documento com papel atribuível em lote (Arte-base, Protegido, Adaptativo, Variável). Para elementos protegidos/adaptativos, oferece regra de tamanho (*Fixa em cm/mm*, *Proporcional*, *Tabela por tamanho*, *Híbrida com mín/máx*) separada da posição. Trava do Aceite N: se o usuário tentar proteger elemento contido em imagem rasterizada/achatada (PNG/JPG), a UI bloqueia com explicação clara: *"Este objeto é uma imagem achatada; forneça o brasão como ativo vetorial separado para proteção independente"*.
+- Personalização de Nome e Número e política de texto longo (`ELE-03`, `ELE-04`, `Aceite H`): vincula campos a objetos de texto editáveis, configurando fonte, altura, alinhamento, caixa e limites (Largura máxima, Altura mínima). Exibe seletor explícito de política para transbordamento: *Avisar e revisar*, *Ajustar dentro dos limites* ou *Bloquear*. Nunca comprime texto abaixo da altura mínima nem aprova silenciosamente.
+
+5.4 Conferência: Prévia, Pré-voo e Autorização de Produção (VAL-01 a VAL-04)
+
+Wireframe 5.4 — Etapa 3: Conferência (Prévia Contextual + Pré-voo Classificado + Gate VAL-04)
+
++===================================================================================================+
+| [FAIXA VIOLETA — EXIBIDA SOMENTE SE SESSAO SIMULADA]:                                             |
+| MODO DEMONSTRACAO — Previa ilustrativa; nenhuma verificacao ou alteracao real no CorelDRAW        |
++===================================================================================================+
+| ETAPA 3 · CONFERENCIA     [Filtro: Camisa v | Frente v | Tam: G v | Lucas (#07) v | Raglan v]     |
++------------------------------------------------------+--------------------------------------------+
+| PREVIA DA COMPOSICAO (VAL-01)                        | PRE-VOO DO PROJETO (VAL-02)   [Reexecutar] |
+|                                                      |                                            |
+|  +------------------------------------------------+  | Contagem: 3 registros · 6 un · 12 pecas    |
+|  |                                                |  |                                            |
+|  |        [Renderizacao calibrada do editor]      |  | ERROS CRITICOS (1 — bloqueia inicio)       |
+|  |        Nome: LUCAS   No: 07                    |  | [BLOQUEIO] Molde GG ausente (Costas)       |
+|  |        Brasao: 8,0 cm (protegido)              |  |   Camisa / Jogador / GG                    |
+|  |        Cobertura: 60,0 x 84,0 cm               |  |   [Ir para origem -> Pecas e Regras]       |
+|  |                                                |  |                                            |
+|  +------------------------------------------------+  | AVISOS REVISAVEIS (1 — exige decisao)      |
+|  Status: [Aguardando aprovacao desta combinacao]     | [AVISO] Nome "ALEXANDRE JUNIOR" perto do   |
+|  [Comparar com outro tamanho]  [Aprovar previa]      |   limite maximo (96% da largura util)      |
+|                                                      |   [Ver previa]  [ ] Revisado e aceito      |
+|                                                      |                                            |
+|                                                      | ------------------------------------------ |
+|                                                      | GATE DE AUTORIZACAO (VAL-04):              |
+|                                                      | [x] Previa aprovada   [ ] 0 erros criticos |
+|                                                      | [ ] Avisos decididos  [x] Sessao valida    |
+|                                                      | [x] Perfil de saida   [Autorizar producao] |
++------------------------------------------------------+--------------------------------------------+
+
+- Invalidação transparente (`VAL-03`): qualquer mudança posterior em lista, medidas, revisão de modelo, fonte ou vínculo invalida automaticamente a aprovação anterior e exibe badge âmbar *"Alterado após aprovação — nova conferência necessária"*.
+- Separação rigorosa de gravidade (`VAL-02`): Erros Críticos (vermelho) bloqueiam o botão Autorizar produção apontando o pré-requisito faltante; Avisos (âmbar) exigem marcação consciente de revisão pelo usuário antes da liberação.
+- Salto direto para origem (`PRJ-04`, `VAL-02`): cada cartão do pré-voo leva diretamente à célula da lista, à medida do grupo ou ao vínculo da peça responsável pelo problema.
+
+6. Especificação Tela a Tela: Marcos 4 e 5 (Produção, Editor e Licença)
+
+6.1 Perfil de Saída, Fila e Execução em Lotes (SAI-01, LOT-01 a LOT-04)
+
+A Etapa 4 (*Produção*) separa claramente a configuração de destino/nomenclatura, a fila virtualizada de unidades expandidas e o controle de execução com estado de pressão de hardware.
+
+Wireframe 6.1 — Etapa 4: Produção (Saída SAI-01, Fila Virtualizada 300+ unidades e Painel de Controle Seguro)
+
++===================================================================================================+
+| [FAIXA VIOLETA SOMENTE EM SIMULACAO]: MODO DEMONSTRACAO — Contador ilustrativo; sem arquivos reais|
++===================================================================================================+
+| ETAPA 4 · PRODUCAO     Perfil de lote: [ Economico | * Equilibrado/Auto * | Desempenho | Manual ] |
++---------------------------------------------------------+-----------------------------------------+
+| PERFIL DE SAIDA (SAI-01)                                | CONTROLE DA EXECUCAO (LOT-02 / REC-01)  |
+| Pasta destino: C:\Producao\Copa2026\  [Escolher...]     | Estado: [EXECUTANDO]   Lote 2 de 31     |
+| Formato: [PDF Vetorial (confirmado pelo plugin) v]      | Pressao hardware: [Normal · RAM 42%]    |
+| Organizar por: [Tamanho / Peca v]                       |                                         |
+| Modelo de nome: {tamanho}_{numero}_{nome}_{peca}_{id}   | [==========>                    ] 38%   |
+| Previa real:    G_07_Lucas_Frente_004.pdf               |                                         |
+| Colisoes: (o) Bloquear  ( ) Nome unico  ( ) Substituir  | Total:      306 un    Pendentes:  184   |
+|                                                         | Em curso:     2 un    Confirmadas: 118  |
+| FILA EXPANDIDA (GVirtualTable — LOT-01 / LOT-03)        | Falhas:       1 un    Desconhecido:  1  |
+| +-----+-----------+------+--------+-------------------+ |                                         |
+| | ID  | Registro  | Tam. | Peca   | Estado            | | [Pausar em ponto seguro]                |
+| +-----+-----------+------+--------+-------------------+ | [Cancelar execucao...] (confirmacao)    |
+| | 001 | Gabriel   | M    | Frente | [CONFIRMADO]      | |                                         |
+| | 002 | Gabriel#2 | M    | Frente | [CONFIRMADO]      | | (Ao solicitar pausa — REC-01):          |
+| | 003 | Lucas     | G    | Frente | [EM ANDAMENTO...] | | [AVISO] Pausa solicitada: aguardando    |
+| | 004 | Rafael    | GG   | Costas | [FALHA -> Ver]    | | ponto seguro da unidade 003 e           |
+| | 005 | Rafael#2  | GG   | Costas | [DESCONHECIDO]    | | gravacao de checkpoint.                 |
+| +-----+-----------+------+--------+-------------------+ +-----------------------------------------+
+
+- Contagens separadas e honestas (`LOT-01`, `LOT-03`): o painel exibe os 6 estados reais do motor (Total, Pendentes, Em andamento, Confirmadas, Falhas, Estado desconhecido), nunca agrupando *Desconhecido* como *Concluído* nem confundindo número de unidades com número de arquivos exportados.
+- Máquina de estados da execução e simulação (`LOT-04`, `REC-01`): transições explícitas Aguardando -> Executando -> Pausa solicitada -> Pausado -> Executando, além de Cancelado e Concluído. Enquanto em Pausa solicitada, o botão *Retomar* permanece desabilitado explicando que aguarda a conclusão segura do comando atual no editor.
+- Sinal de pressão adaptativa (Seções 3.2–3.3): em estado *Atenção*, mostra nota discreta *"Lotes ajustados para preservar responsividade"*; em *Crítico*, destaca suspensão automática de novas emissões até liberação de memória e estabilização de 15 segundos, jamais encerrando o editor à força.
+
+6.2 Reconciliação Pós-Queda, Falhas Isoladas e Histórico (REC-01 a REC-04)
+
+- Tela de Reconciliação (`REC-02`, `Aceites J e K`): ao reabrir um projeto com execução interrompida por queda de energia, fechamento ou falha do conector, o Grade abre automaticamente um painel estruturado comparando o último checkpoint do SQLite com os arquivos reais no disco, separando em 3 grupos: Confirmadas e válidas (preservadas, nunca reexportadas), Parciais / ausentes / divergentes (enfileiradas para reprocessamento) e Saída presente sem confirmação (aguardando verificação explícita do usuário). A mensagem destaca que o documento mestre permanece intacto.
+- Isolamento e reprocessamento seletivo (`REC-03`): clicar em uma unidade com [FALHA] mostra registro, unidade, peça, revisão, etapa, erro sanitizado e caminho de destino. Permite ação Reprocessar somente falhas/pendentes selecionadas sem reexecutar unidades já confirmadas.
+- Histórico e Resultados (`REC-04`): tabela virtualizada com rastreabilidade completa (Registro -> Unidade -> Peça -> Revisão -> Arquivo final), botão Abrir pasta e Exportar relatório. Em modo simulação (LOT-04), esses dois botões ficam bloqueados com explicação clara de que contadores simulados não geram arquivos reais.
+
+6.3 Sessão de Editor, Capacidades e Preferências Globais (PLG-01 a PLG-04)
+
+| Tela Utilitária | Elementos Essenciais | Regras de UX e Proteção |
+| Editor & Diagnóstico (PLG-01, PLG-04) | Seletor de editor (CorelDRAW prioritário; Illustrator em expansão), estado explícito (Desconectado, Sessão simulada, Conectado, Incompatível), versões (editor, plugin, contrato), matriz de capacidades (Leitura, Prévia calibrada, Texto, PowerClip/Recorte, Exportação) e visualização de logs stderr sanitizados. | Distinção inequívoca entre *Capacidade confirmada*, *Indisponível* e *Não verificada*. Botão explícito *Iniciar/Encerrar simulação* na cor violeta. Em queda de sessão (PLG-04), preserva projeto e oferece *Reconectar e reconciliar*. |
+| Preferências & Sobre (PLG-03, Seção 9) | Aparência: Tema (Seguir sistema | Claro | Escuro) e Movimento (Completo | Reduzido | Desligado). Trabalho: unidade global (cm/mm), precisão decimal, passo das setas (0,1 cm / 1,0 cm), perfil de lote padrão. Aba/Diálogo Sobre: versão do Grade, avisos gerados por cargo-about e widget obrigatório AboutSlint. | Alteração de tema ou unidade aplica imediatamente via Tokens sem reiniciar. Preferências globais nunca sobrescrevem exceções explícitas configuradas em um projeto ou grupo (PLG-03). |
+
+6.4 Licenciamento Online, Offline e Fluxo Emergencial (Seções 10 e 11)
+
+O licenciamento nunca interrompe o trabalho com alarmes desnecessários durante o uso regular online, mas oferece clareza absoluta quando o computador fica offline, entra na última semana ou perde continuidade monotônica após reinicialização.
+
+Wireframe 6.4 — Fluxo Guiado de Autorização Emergencial Desafio -> Resposta (sem internet no cliente)
+
++===================================================================================================+
+| AUTORIZACAO EMERGENCIAL SEM INTERNET (Secao 11.2)                                         [x Esc] |
+| Motivo: Prazo offline expirado / reinicializacao sem continuidade temporal comprovada             |
+| Seus projetos, listas e arquivos exportados estao preservados em modo leitura.                    |
++===================================================================================================+
+| PASSO 1 · ENVIE ESTE DESAFIO UNICO AO ADMINISTRADOR                                               |
+| +-----------------------------------------------------------------------+  [Copiar codigo]        |
+| | GRD-CHAL-9F4A-2C1B-8E7D-01A9-7B3C  (vinculado a este dispositivo)     |                         |
+| +-----------------------------------------------------------------------+                         |
+|                                                                                                   |
+| PASSO 2 · COLE A RESPOSTA ASSINADA FORNECIDA PELO ADMINISTRADOR                                   |
+| +-----------------------------------------------------------------------------------------------+ |
+| | Cole aqui o bloco assinado de autorizacao emergencial...                                      | |
+| +-----------------------------------------------------------------------------------------------+ |
+|                                                                                                   |
+| PASSO 3 · VALIDAR E RETOMAR OPERACOES                                                             |
+| Nota: A concessao possui prazo fixo definido pelo servidor (24h, 72h ou 7d). Reaplicar um codigo  |
+| anterior nao reinicia o contador.                                                                 |
+|                                          [Tentar validar online]    [Validar resposta assinada]   |
++===================================================================================================+
+
+- Indicador discreto de estado (Seção 10.2): online válido não exibe texto invasivo; offline válido exibe contador restante (7 dias ou 72h na última semana comercial); expiração durante uma produção exibe aviso de suspensão segura (conclui etapa segura atual, grava checkpoint, preserva originais/exportações e bloqueia novas operações).
+- Regras de segurança na UI (Seção 10.4 e 11.1): a interface nunca exibe nem permite ao usuário escolher ou consumir créditos emergenciais localmente — a decisão e o consumo atômico dos 3 créditos (24h, 72h, 7d) residem exclusivamente no servidor administrativo. A validação de licença ocorre no núcleo e nos plugins; a UI apenas reflete o estado autorizado e apresenta mensagens claras em caso de assinatura inválida, desafio incompatível, replay ou revogação.
+
+7. Contrato de Fronteira UI (Slint) <-> Núcleo Rust
+
+Para preservar a arquitetura hexagonal aprovada (onde o núcleo Rust não depende de Slint, SQLite ou APIs de editores), a camada .slint funciona estritamente como projeção reativa de ViewModels imutáveis + emissão de intenções via callbacks. Nenhuma regra de domínio (cálculo de cobertura, cálculo de medidas percentuais, validação de ciclos, regras de quantidade ou verificação de licença) pode ser implementada em lógica Slint.
+
+7.1 Organização Sugerida de Diretórios da Interface
+
+Diagrama 7.1 — Separação hexagonal do adaptador Slint dentro do Cargo Workspace
+
+crates/
+  grade-domain/         # Regras puras, tipos fortes, invariantes (zero Slint/SQLite/Tokio)
+  grade-app/            # Casos de uso, orquestracao, portas (traits estreitas)
+  grade-ui-slint/       # Adaptador de interface (ViewModels + traducao de comandos)
+    src/
+      lib.rs            # Inicializacao do loop principal + ponte Tokio -> Slint
+      shell_vm.rs       # Estado global, tema, pressao, licenca, navegacao PRJ-03
+      records_vm.rs     # ModelRc virtualizado para lista e rascunho de importacao
+      catalog_vm.rs     # Arvore compartilhada, busca CAT-03 e rascunho transacional
+      measures_vm.rs    # Grupos, tamanhos, medidas fisicas/percentuais
+      pieces_vm.rs      # Pecas, GEO/COB/ARE/ELE, previa e pre-voo
+      production_vm.rs  # Saida, fila virtualizada 300+ un, pausa e reconciliacao
+    ui/
+      tokens.slint      # Design tokens, ThemeMode, MotionProfile
+      primitives/       # 10 primitivas base (GButton, GVirtualTable, GDrawer, etc.)
+      shell/            # MainWindow, TopStepper, SideRail, StatusIsland, CommandPalette
+      views/            # Telas por dominio (projects, demand, catalog, measures, pieces, conference, production, editor, prefs)
+
+7.2 Contratos de Dados (Structs, Enums, Models e Callbacks)
+
+Código 7.1 — Contratos essenciais de fronteira Slint <-> Rust (projeção pura + callbacks assíncronos)
+
+// Contrato conceitual da fronteira Slint <-> Rust (ui/contracts.slint)
+// Todos os tipos de dominio chegam ja validados e formatados pelo adaptador Rust.
+
+export enum ActiveStage { demand, pieces, conference, production }
+export enum UtilityView { none, projects, catalog, measures, models, editor, preferences }
+export enum Severity { info, warning, critical }
+export enum PressureLevel { normal, attention, critical }
+export enum SessionState { disconnected, simulated, connected, incompatible }
+export enum LicenseUiState { valid_online, valid_offline, offline_last_week, blocked_expired, blocked_reboot_check }
+
+export struct PendingIssueItem {
+    id: string,
+    severity: Severity,
+    title: string,
+    context_label: string,   // Ex.: "Camisa / Jogador / Linha #2"
+    target_route: string,    // Rota para salto direto "Ir para origem"
+    requires_decision: bool,
+    acknowledged: bool,
+}
+
+export struct RecordRowItem {
+    row_id: string,
+    garment_id: string,
+    name: string,
+    number_text: string,     // Sempre texto (preserva "07")
+    group_label: string,
+    size_label: string,
+    variation_label: string,
+    variation_unresolved: bool,
+    quantity_text: string,   // Texto exibido; erro vem em quantity_error
+    quantity_error: string,
+    needs_review: bool,
+}
+
+export struct UnresolvedImportGroup {
+    source_value: string,
+    row_count: int,
+}
+
+export struct ProductionUnitItem {
+    unit_id: string,
+    record_label: string,
+    size_label: string,
+    piece_label: string,
+    status_code: string,     // "pending" | "running" | "confirmed" | "failed" | "unknown"
+    error_summary: string,
+}
+
+export global AppBridge {
+    // Estado global reativo
+    in property <string> active_project_name;
+    in property <bool> technical_stages_unlocked;       // Regra PRJ-03
+    in property <string> lock_reason_message;
+    in property <ActiveStage> active_stage;
+    in property <UtilityView> active_utility;
+    in property <SessionState> session_state;
+    in property <PressureLevel> pressure_level;
+    in property <LicenseUiState> license_state;
+    in property <string> license_countdown_label;
+    in property <[PendingIssueItem]> pending_issues;
+
+    // Modelos virtualizados (VecModel / ModelRc no Rust)
+    in property <[UnresolvedImportGroup]> unresolved_garment_groups;
+    in property <[RecordRowItem]> visible_records;
+    in property <[ProductionUnitItem]> production_units;
+
+    // Callbacks (intencoes enviadas ao adaptador Rust; nunca bloqueiam a UI)
+    callback request_navigate_stage(ActiveStage);
+    callback request_open_utility(UtilityView);
+    callback request_jump_to_issue(string /* issue_id */);
+    callback request_set_theme(ThemeMode);
+    callback request_open_import_dialog();
+    callback request_confirm_import(bool /* replace_existing */);
+    callback request_edit_record_cell(string /* row_id */, string /* field */, string /* value */);
+    callback request_assign_unresolved_group(string /* source_value */, string /* garment_id */);
+    callback request_authorize_production();
+    callback request_pause_production();
+    callback request_cancel_production_confirmed();
+    callback request_submit_emergency_response(string /* signed_payload */);
+}
+
+7.3 Regras de Concorrência Tokio -> Slint e Orçamento de Memória
+
+- Thread principal inviolável: callbacks disparados no Slint apenas enfileiram comandos em canais limitados (tokio::sync::mpsc::channel(N)) e retornam imediatamente. Leituras SQLite, parsing XLSX/CSV, chamadas IPC JSON-RPC e verificação criptográfica jamais rodam na thread da interface.
+- Coalescência de eventos para UI: durante produção de 300+ unidades (Aceite I) ou monitoramento a cada 2 segundos (sysinfo), o adaptador agrupa atualizações visuais (ex.: taxa máxima de 15–30 Hz via slint::invoke_from_event_loop) para impedir tempestade de redesenhos e manter CPU do automatizador abaixo de 15%.
+- Virtualização estrita (`ModelRc`): listas de registros, resultados de busca no catálogo, pré-voo e fila de unidades usam ModelRc ligado a ListView no Slint; itens fora da viewport não são materializados.
+- Orçamento de prévias em disco/RAM: miniaturas e prévias calibradas recebem orçamento explícito em quick_cache e são descartadas imediatamente ao receber sinal de pressão Atenção ou Crítico.
+
+8. Plano de Execução por Fatias, Cartões de Tarefa e Revisão
+
+Seguindo o desenvolvimento incremental orientado por especificação (SDD) e os limites de PR (~300 linhas de lógica) definidos nas Diretrizes de Engenharia de Software, a interface é dividida em 16 fatias verticais pequenas (`UI-01` a `UI-16`) alinhadas aos Marcos 0 a 5.
+
+8.1 Backlog Ordenado da Interface por Marco
+
+| ID | Marco | Fatia Vertical de Interface | Requisitos / Aceites | Travas / Pendências |
+| UI-01 | Marco 0 | tokens.slint, alternância de temas (Sistema/Claro/Escuro), MotionProfile, GButton e Shell vazio com AboutSlint. | Fundação, Seção 9 | Validar Palette.color-scheme na versão fixada do Slint. |
+| UI-02 | Marco 1 | Tela *Editor & Diagnóstico* (PLG-01, PLG-04), GStatusIsland e faixa exclusiva violeta de Modo Simulação. | PLG-01, PLG-04, LOT-04 | Consumir contrato real do experimento CorelDRAW (D07). |
+| UI-03 | Marco 2 | Tela *Projetos* + Diálogo *Novo Projeto* (PRJ-01, PRJ-02) e bloqueio explicável de etapas (PRJ-03). | PRJ-01–03, U01 | Sem filtro por estado fictício. |
+| UI-04 | Marco 2 | Componente GTreeSearchSelect + Tela *Catálogo Hierárquico* (navegação, busca CAT-03, criação contextual, edição transacional e exclusão protegida). | CAT-01–08, U02–U04 | Testar impedimento de ciclos e imagem <= 400 KB. |
+| UI-05 | Marco 2 | Assistente de Importação CSV/XLSX em 2 passos (IMP-01–03) com cabeçalho mapeável sobre amostra ao vivo. | IMP-01–03, U07, G, ENG-EX01 | Preservar "07" e quantidade inválida; manter IMP-04 sob D06. |
+| UI-06 | Marco 2 | Etapa 1 *Demanda*: GVirtualTable de registros por vestimenta, cartão de associação em lote (LIS-02), variações (LIS-04) e GDrawer de demanda (TAM-04). | LIS-01–04, TAM-04, U04, U05 | Testar navegação Tab/Enter e virtualização 300+ linhas. |
+| UI-07 | Marco 2 | Tela *Tamanhos, Grupos e Medidas* com GMeasureInput, cálculo físico/percentual, selo *Aguardando base* e troca segura de referência. | TAM-01–03, MED-01–03, U06 | Impedir percentual na própria base e exclusão da base em uso. |
+| UI-08 | Marco 3 | Etapa 2 *Peças e Regras*: seletor Vestimenta -> Peça, GEO-01 progressivo e painel de *Moldes prontos* (GEO-02) + *Vínculos* (MOD-02–04). | MOD-02–04, GEO-01–02, A, M, O | Resolução explícita de objeto ausente (D02). |
+| UI-09 | Marco 3 | Painel de *Retângulo de impressão*, calculadora de Cobertura/Sangria (COB-01–04) e modo de transformação global/individual. | GEO-04, COB-01–04, C, D, O | Aguardar D03 para sangria assimétrica/rotação avançada. |
+| UI-10 | Marco 3 | Canvas calibrado de *Áreas Inteligentes*, âncoras, modos de encaixe (ARE-01–04), classificação de objetos e personalização de texto (ELE-01–04). | ARE-01–04, ELE-01–04, E, F, H, N | Trava explícita de imagem achatada (N) e D03/D05. |
+| UI-11 | Marco 3 | Etapa 3 *Conferência*: *Prévia* contextual, *Pré-voo* (Bloqueios vs. Avisos), salto para origem, invalidação (VAL-03) e gate VAL-04. | VAL-01–04, PRJ-04, H, M | Nunca confundir atualização local com capacidade verificada. |
+| UI-12 | Marco 4 | Etapa 4 *Produção*: *Perfil de Saída* (SAI-01), *Fila virtualizada* (LOT-01), perfis de lote e *Controle de Execução* com simulação isolada (LOT-04). | SAI-01, LOT-01–04, I | Testar fluidez com 300+ unidades (D08/D09). |
+| UI-13 | Marco 4 | Fluxos de *Pausa segura*, *Cancelamento confirmado*, tela de *Reconciliação pós-queda*, *Reprocessamento seletivo* e *Histórico*. | REC-01–04, J, K | Garantir distinção visual de Estado desconhecido. |
+| UI-14 | Marco 4 | Telemetria de *Pressão de Recursos* na GStatusIsland e acoplamento automático ao MotionProfile (Normal/Atenção/Crítico). | Seções 3.1–3.3 | Limiares calibráveis vêm do núcleo (D08). |
+| UI-15 | Marco 5 | Tela *Preferências* completa, GCommandPalette (Ctrl+K) e fluxos de *Licenciamento Online/Offline/Emergencial* (Desafio -> Resposta). | PLG-03, Seções 10–11 | Verificação real reside no núcleo/servidor; zero bypass local. |
+| UI-16 | Expansão | Painéis de *Graduação construtiva avançada* (GEO-03/B), *Biblioteca versionada completa* (MOD-01) e equivalência *Illustrator* (L). | GEO-03, MOD-01, B, L | Condicionados a D01, D04, D07 e D10. |
+
+8.2 Cartões de Tarefa Prontos (Modelo Normativo 14.1)
+
+Os quatro cartões abaixo estão prontos para entrada imediata no quadro Kanban (seguindo exatamente a seção 14.1 das Diretrizes de Engenharia de Software) e podem ser entregues diretamente a qualquer agente de implementação assistida acompanhados do AGENTS.md.
+
+Cartão 8.1 — UI-01 (Fundação do Design System e Shell Global)
+
+===================================================================================================
+CARTAO UI-01 — Fundacao Visual: tokens.slint, Temas (Sistema/Claro/Escuro), Shell e AboutSlint
+===================================================================================================
+Tipo / prioridade:       Funcionalidade (Marco 0) / Alta
+Requisitos e ADRs:       Decisoes Tecnologicas §§1, 3.1, 9; Especificacao UI §§2–3
+Objetivo observavel:     Abrir a janela principal do Grade em Slint com barra lateral utilitaria
+                         (64px), trilho superior de 4 etapas, ilha de status inferior, dialogo Sobre
+                         exibindo AboutSlint e alternancia imediata entre Sistema, Claro e Escuro.
+Fora do escopo:          Persistencia real de projetos, chamadas a editor vetorial, licenciamento real.
+Dependencias/pendencias: Toolchain Rust fixada, versao de Slint definida no Cargo.toml.
+Dado / Quando / Entao:
+  - Dado o aplicativo aberto com ThemeMode::system; quando o esquema do SO mudar para escuro;
+    entao Tokens.is-dark torna-se true e todas as superficies atualizam sem reiniciar.
+  - Dado MotionProfile::off ativado; quando abrir o GDrawer; entao dur-panel e 0ms.
+  - Dado o menu Sobre aberto; quando inspecionado; entao o widget AboutSlint esta visivel e legivel.
+Casos negativos/invar.:  Nenhum drop-shadow ou backdrop-blur usado nos componentes base; renderizacao
+                         por software (CPU) e por GPU devem apresentar contraste legivel e layout
+                         integro em 1280x720 e 1920x1080.
+Verificacao:             cargo fmt/check/clippy/test/deny; ensaio visual em GPU e software renderer
+                         nos 3 modos de tema; teste automatizado de foco por Tab.
+Riscos + recuperacao:    Diferenca de API Palette.color-scheme entre versoes menores do Slint ->
+                         verificar na documentacao oficial da versao exata antes de codificar.
+
+Cartão 8.2 — UI-05 (Assistente de Importação)
+
+===================================================================================================
+CARTAO UI-05 — Assistente de Importacao CSV/XLSX com Mapeamento Direto na Amostra
+===================================================================================================
+Tipo / prioridade:       Funcionalidade (Marco 2) / Alta
+Requisitos e ADRs:       IMP-01, IMP-02, IMP-03, ENG-EX01; Aceites U07 e G
+Objetivo observavel:     Permitir selecionar CSV/XLSX, alternar abas, mapear colunas diretamente no
+                         cabecalho da tabela de amostra, visualizar preservacao de "07" e revisao de
+                         quantidades invalidas, escolher Acrescentar/Substituir quando ja houver
+                         registros e confirmar ou cancelar sem efeitos colaterais no cancelamento.
+Fora do escopo:          IMP-04 (mapeamento reutilizavel por cliente, duplicados suspeitos — D06).
+Dependencias/pendencias: Parser de dominio e adaptador de importacao (ENG-EX01) prontos e testados.
+Dado / Quando / Entao:
+  - Dada planilha com Jogador/No/Tam./Qtd. (Gabriel/10/M/2, Lucas/07/G/1, Rafael/9/GG/3);
+    quando mapeada e confirmada; entao a UI propaga 3 registros e 6 unidades preservando "07".
+  - Dada coluna Quantidade mapeada com celula vazia; quando pre-visualizada; entao a UI destaca
+    revisao obrigatoria e nunca exibe valor implicito 1.
+  - Dado projeto ja contendo linhas; quando abrir confirmacao; entao exige escolha explicita entre
+    Acrescentar (padrao) ou Substituir; Cancelar conserva a lista anterior intacta.
+Casos negativos/invar.:  Arquivo ilegivel exibe mensagem clara e permite escolher outro; destino
+                         unico (exceto Ignorar); sem coluna Tamanho o botao Confirmar explica o
+                         motivo do bloqueio; nenhum calculo de parsing roda na thread do Slint.
+Verificacao:             Testes de callbacks/estados do adaptador Slint + teste manual roteirizado
+                         com fixtures sinteticas CSV/XLSX (incluindo UTF-8, aspas e multiplas abas).
+Riscos + recuperacao:    Planilha muito grande travar a UI -> limitar amostra exibida (ex.: 50 linhas)
+                         e executar leitura integral em thread bloqueante dedicada via Tokio.
+
+Cartão 8.3 — UI-06 (Lista Virtualizada e Gestão de Demanda)
+
+===================================================================================================
+CARTAO UI-06 — Etapa 1 (Demanda): Lista Virtualizada por Vestimenta, Lote LIS-02 e Variacoes
+===================================================================================================
+Tipo / prioridade:       Funcionalidade (Marco 2) / Alta
+Requisitos e ADRs:       PRJ-03, LIS-01, LIS-02, LIS-03, LIS-04, TAM-04; Aceites U04, U05, U07
+Objetivo observavel:     Exibir blocos de registros por vestimenta do projeto com GVirtualTable,
+                         cartao retratil de associacao em lote para vestimentas nao reconhecidas,
+                         gestao de variacoes por vestimenta, contadores separados (registros vs.
+                         unidades) e liberacao das etapas tecnicas apos 1+ registro com tamanho.
+Fora do escopo:          Configuracao de pecas, editor vetorial e exportacao.
+Dependencias/pendencias: Dominio de projeto/lista e UI-04 (seletor GTreeSearchSelect).
+Dado / Quando / Entao:
+  - Dado bloco Camisa esportiva; quando pressionar Enter na ultima celula da ultima linha;
+    entao nova linha e inserida herdando a vestimenta e mantendo "+ Adicionar linha" ao final.
+  - Dada linha com Grupo Jogador e Tamanho M; quando trocar Grupo para Goleiro; entao Tamanho
+    incompativel e limpo e destacado para selecao entre os tamanhos validos do novo grupo.
+  - Dada acao "Retirar do projeto" confirmada; entao os registros permanecem para reorganizacao
+    e a vestimenta segue disponivel no catalogo global (sem exclusao definitiva CAT-07).
+Casos negativos/invar.:  Quantidade <= 0 ou nao inteira e bloqueada inline; variacao de outra
+                         vestimenta nao e sugerida; 500 linhas virtuais nao excedem meta de RAM.
+Verificacao:             Testes de navegacao por teclado (Tab/Enter), testes de callbacks e
+                         benchmark simples de rolagem com fixture sintetica de 500 linhas.
+Riscos + recuperacao:    Perda de foco em edicao inline dentro de ListView virtualizado -> validar
+                         padrao de foco/edicao do Slint antes de escalar para outras tabelas.
+
+Cartão 8.4 — UI-04 (Catálogo Hierárquico e Busca CAT-03)
+
+===================================================================================================
+CARTAO UI-04 — Catalogo Hierarquico Compartilhado e Busca CAT-03 (GTreeSearchSelect)
+===================================================================================================
+Tipo / prioridade:       Funcionalidade (Marco 2) / Alta
+Requisitos e ADRs:       CAT-01 a CAT-08; Aceites U02, U03, U04
+Objetivo observavel:     Disponibilizar o seletor hierarquico compartilhado (busca insensivel a
+                         caixa/acento preservando ancestrais sem duplicar ramos, teclado completo)
+                         e a tela de gestao do catalogo com rascunho transacional e exclusao segura.
+Fora do escopo:          Associacao com editor vetorial e biblioteca de modelos.
+Dependencias/pendencias: Dominio de catalogo e persistencia SQLite global.
+Dado / Quando / Entao:
+  - Dadas Camisa esportiva, Regata e Top em Esportiva / Parte Superior; quando buscar "top";
+    entao Esportiva e Parte Superior aparecem uma unica vez cada mantendo a hierarquia.
+  - Dada edicao com troca de icone e de secao pai; quando clicar Cancelar; entao ambos revertem.
+  - Dada tentativa de mover secao para seu proprio descendente ou excluir secao com filhos /
+    vestimenta em uso; entao a UI impede a acao explicando o motivo.
+Casos negativos/invar.:  Imagem fora de PNG/JPEG/WebP ou acima de 400 KB e rejeitada com mensagem
+                         clara; "Sem vestimenta (revisar)" (CAT-08) nunca aparece como destino de
+                         novo projeto; exclusao definitiva exige confirmacao explicita "Sim, tenho
+                         certeza" separada de Cancelar/Salvar.
+Verificacao:             Testes automatizados de teclado (setas/Enter/Esc) e cenarios U02–U04.
+Riscos + recuperacao:    Arvores profundas quebrarem largura do popover -> aplicar truncamento
+                         inteligente na trilha de ancestrais com tooltip do caminho completo.
+
+8.3 Checklist de Revisão Heurística e Prevenção de AI Slop (Antes do Merge)
+
+Todo Pull Request que altere arquivos .slint ou o adaptador grade-ui-slint deve ser revisado pelo humano contra este checklist objetivo:
+
+- Fronteira hexagonal limpa: existe algum cálculo de medida, cobertura, validação de duplicidade, leitura de arquivo ou regra de licença escrito dentro de .slint? Se sim, rejeitar e mover para grade-domain / grade-app.
+- Zero suposição sobre D01–D10: a tela inventa comportamento para mapeamento por cliente (D06), graduação construtiva (D04), múltiplos documentos (D02) ou sobrescrita automática (D09)? Se sim, remover ou bloquear explicitamente.
+- Semântica visual intacta: a cor violeta foi usada apenas para Modo Simulação? Ações reversíveis (*Retirar do projeto*) estão visualmente separadas de destrutivas (*Excluir do catálogo*)? Nenhum estado depende apenas de cor?
+- Zero botões mudos: todo controle desabilitado ou bloqueado informa claramente o motivo e aponta o caminho de correção?
+- Paridade de temas e software renderer: a tela foi conferida em modo Claro, modo Escuro e renderização por software (sem drop-shadow ou backdrop-blur ocultos)?
+- Ergonomia de teclado e foco: é possível percorrer e confirmar o fluxo principal via Tab, setas, Enter e Esc com anel de foco visível de 2px?
+- Idioma e glossário: nomes técnicos e identificadores estão em inglês; textos visíveis estão em português brasileiro claro, diferenciando rigorosamente *registro*, *unidade*, *peça*, *molde*, *modelo*, *variação* e *lote*?
+- Desempenho e thread principal: listas grandes usam ListView/ModelRc virtualizado e nenhum callback executa I/O ou trabalho bloqueante na thread da interface?
+
+8.4 Matriz de Acoplamento com Decisões em Aberto (D01–D10)
+
+| Pendência | Impacto na Interface | Regra de Contenção Atual na UI |
+| D01 Identidade e persistência | Biblioteca de modelos (MOD-01) e reabertura/migração de projetos. | Exibir revisão escolhida e aviso de migração/vínculo pendente sem assumir incorporação automática de arquivos gráficos. |
+| D02 Documento e seleção | Vínculos com editor (MOD-03, MOD-04) e grupos transformados. | Exibir apenas objetos e propriedades devolvidos pelo contrato real do conector; nunca substituir objeto desaparecido automaticamente. |
+| D03 Coordenadas e sangria | Cobertura (COB-02) e canvas de Áreas (ARE-01–02). | Zonas inicialmente retangulares; bloquear inserção precisa sem calibração confirmada e exigir revisão em sangria assimétrica/rotação. |
+| D04 Graduação construtiva | Origem *Base com graduação* (GEO-03, Aceite B). | Manter consulta de medidas (MED-04) ativa, porém bloquear execução de graduação avançada até homologação de método/tabela. |
+| D05 Texto e fidelidade | Personalização (ELE-03–04) e equivalência visual. | Sinalizar fonte ausente ou texto em curvas como bloqueio/revisão explícita; nunca reduzir fonte abaixo da altura mínima. |
+| D06 Reconciliação de dados | Importação (IMP-04) e homônimos. | Encaminhar homônimos para associação explícita (LIS-02); manter mapeamento por cliente e chave de duplicidade ocultos até decisão. |
+| D07 Contrato de plugins | Tela *Editor & Diagnóstico* (PLG-01–04). | Renderizar dinamicamente a tabela de capacidades retornada pelo plugin; ocultar/bloquear operações cuja capacidade não foi confirmada. |
+| D08 Carga e temporários | Perfis de lote (LOT-01–03) e Pressão. | Exibir apenas estado (Normal/Atenção/Crítico) e perfil escolhido; manter limiares e política de lote no núcleo configurável. |
+| D09 Arquivo e confirmação | Perfil de saída (SAI-01) e reconciliação (REC-02–03). | Exigir confirmação explícita para sobrescrita e exibir Estado desconhecido separadamente de Confirmado e Falha. |
+| D10 Fases propostas | Escopo de entrega de telas. | Priorizar fluxo essencial 100% offline/local (sem IA ou serviço de rede obrigatório) nos Marcos 1–4; expansões apenas em UI-16. |
+
+Revisão e evolução deste documento: Assim como os três documentos anteriores do Grade, esta especificação é versionada no repositório junto às ADRs em docs/. Qualquer alteração em comportamento de tela, token semântico ou contrato de fronteira deve atualizar o documento, os testes de interface e os cartões correspondentes na mesma entrega.

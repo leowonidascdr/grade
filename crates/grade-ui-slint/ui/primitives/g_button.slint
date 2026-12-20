@@ -1,0 +1,106 @@
+// ui/primitives/g_button.slint
+// Reusable button primitive: monochrome primary accent, semantic variants,
+// explainable blocked state (zero silent buttons), and mandatory 2px focus ring.
+
+import { Tokens } from "../tokens.slint";
+import { ButtonVariant, ButtonSize } from "../contracts.slint";
+
+export component GButton inherits Rectangle {
+    in property <string> label;
+    in property <string> accessible-name: root.label;
+    in property <ButtonVariant> variant: ButtonVariant.secondary;
+    in property <ButtonSize> size: ButtonSize.md;
+    in property <bool> blocked: false;
+    in property <string> blocked-reason: "";
+    in property <bool> show-icon: false;
+    in property <image> icon;
+
+    out property <bool> has-focus: focus-scope.has-focus;
+    forward-focus: focus-scope;
+
+    callback clicked();
+    callback blocked-clicked(string);
+
+    height: root.size == ButtonSize.sm ? Tokens.control-sm
+        : (root.size == ButtonSize.lg ? Tokens.control-lg : Tokens.control-md);
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : root.blocked ? Tokens.border-subtle
+        : root.variant == ButtonVariant.primary ? Tokens.accent-bg
+        : root.variant == ButtonVariant.destructive ? Tokens.danger-solid
+        : root.variant == ButtonVariant.ghost ? transparent
+        : Tokens.border-default;
+    background: root.blocked ? Tokens.bg-subtle
+        : root.variant == ButtonVariant.primary ? (touch.has-hover || touch.pressed ? Tokens.accent-bg-hover : Tokens.accent-bg)
+        : root.variant == ButtonVariant.destructive ? (touch.has-hover || touch.pressed ? Tokens.danger-solid-hover : Tokens.danger-solid)
+        : root.variant == ButtonVariant.ghost ? (touch.has-hover || touch.pressed ? Tokens.bg-hover : transparent)
+        : (touch.has-hover || touch.pressed ? Tokens.bg-hover : Tokens.bg-surface);
+
+    animate background { duration: Tokens.dur-micro; easing: ease-out; }
+    animate border-color { duration: Tokens.dur-micro; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: root.accessible-name;
+    accessible-description: root.blocked ? root.blocked-reason : "";
+    accessible-action-default => {
+        root.activate();
+    }
+
+    function activate() {
+        if (root.blocked) {
+            root.blocked-clicked(root.blocked-reason);
+        } else {
+            root.clicked();
+        }
+    }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.activate();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.blocked ? not-allowed : pointer;
+        clicked => {
+            focus-scope.focus();
+            root.activate();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: root.size == ButtonSize.sm ? Tokens.space-2 : Tokens.space-3;
+        padding-right: root.size == ButtonSize.sm ? Tokens.space-2 : Tokens.space-3;
+        spacing: Tokens.space-2;
+        alignment: center;
+
+        if root.show-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 14px;
+                height: 14px;
+                colorize: root.blocked ? Tokens.text-muted
+                    : root.variant == ButtonVariant.primary ? Tokens.accent-fg
+                    : root.variant == ButtonVariant.destructive ? #fafafa
+                    : Tokens.text-primary;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: root.size == ButtonSize.sm ? Tokens.font-sm : Tokens.font-md;
+            font-weight: 500;
+            vertical-alignment: center;
+            color: root.blocked ? Tokens.text-muted
+                : root.variant == ButtonVariant.primary ? Tokens.accent-fg
+                : root.variant == ButtonVariant.destructive ? #fafafa
+                : Tokens.text-primary;
+        }
+    }
+}

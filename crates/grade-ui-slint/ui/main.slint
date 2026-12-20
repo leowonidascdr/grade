@@ -1,0 +1,450 @@
+// ui/main.slint
+// UI-01 Global Shell entry point: SideRail (64px), TopBar (4-stage stepper),
+// Workspace surface, retractable GDrawer (320px), StatusIsland (32px), and GAboutDialog.
+
+import { Tokens, OsColorScheme, ThemeMode, MotionProfile } from "tokens.slint";
+import { ActiveStage, UtilityView, ButtonVariant, ButtonSize, AppBridge } from "contracts.slint";
+import { GButton } from "primitives/g_button.slint";
+import { GSegmentedThree } from "primitives/g_segmented_tabs.slint";
+import { GDrawer } from "primitives/g_drawer.slint";
+import { SideRail } from "shell/side_rail.slint";
+import { TopBar } from "shell/top_bar.slint";
+import { StatusIsland } from "shell/status_island.slint";
+import { GAboutDialog } from "shell/about_dialog.slint";
+
+export { Tokens, OsColorScheme, ThemeMode, MotionProfile, ActiveStage, UtilityView, AppBridge }
+
+export component MainWindow inherits Window {
+    title: "Grade — Fundação Visual";
+    min-width: 1280px;
+    min-height: 720px;
+    preferred-width: 1280px;
+    preferred-height: 760px;
+    background: Tokens.bg-canvas;
+    forward-focus: window-keys;
+
+    init => {
+        window-keys.focus();
+    }
+
+    // Global keyboard handler wrapping the window so Esc, Ctrl+Shift+P, and Ctrl+1..4
+    // work at startup and bubble from any focused child control without creating a Tab stop.
+    window-keys := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (AppBridge.about-dialog-open) {
+                    AppBridge.request-close-about();
+                    window-keys.focus();
+                    return accept;
+                }
+                if (AppBridge.drawer-open) {
+                    AppBridge.request-close-drawer();
+                    window-keys.focus();
+                    return accept;
+                }
+                if (AppBridge.stage-notice-message != "") {
+                    AppBridge.request-dismiss-notice();
+                    return accept;
+                }
+            }
+            if (!AppBridge.about-dialog-open
+                && (event.modifiers.control || event.modifiers.meta)) {
+                if (event.modifiers.shift && (event.text == "p" || event.text == "P")) {
+                    AppBridge.request-toggle-drawer();
+                    if (!AppBridge.drawer-open) {
+                        window-keys.focus();
+                    }
+                    return accept;
+                }
+                if (!event.modifiers.shift) {
+                    if (event.text == "1") {
+                        AppBridge.request-navigate-stage(ActiveStage.demand);
+                        return accept;
+                    }
+                    if (event.text == "2") {
+                        AppBridge.request-navigate-stage(ActiveStage.pieces);
+                        return accept;
+                    }
+                    if (event.text == "3") {
+                        AppBridge.request-navigate-stage(ActiveStage.conference);
+                        return accept;
+                    }
+                    if (event.text == "4") {
+                        AppBridge.request-navigate-stage(ActiveStage.production);
+                        return accept;
+                    }
+                }
+            }
+            return reject;
+        }
+
+        VerticalLayout {
+            spacing: 0px;
+
+            TopBar {
+                active-project-name: AppBridge.active-project-name;
+                active-stage: AppBridge.active-stage;
+                active-utility: AppBridge.active-utility;
+                technical-stages-unlocked: AppBridge.technical-stages-unlocked;
+                drawer-open: AppBridge.drawer-open;
+                navigate-stage(stage) => { AppBridge.request-navigate-stage(stage); }
+                open-projects => { AppBridge.request-open-utility(UtilityView.projects); }
+                toggle-drawer => {
+                    AppBridge.request-toggle-drawer();
+                    if (!AppBridge.drawer-open) {
+                        window-keys.focus();
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 0px;
+
+                SideRail {
+                    active-utility: AppBridge.active-utility;
+                    select-utility(view) => { AppBridge.request-open-utility(view); }
+                }
+
+                // Main working surface (Level 1)
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Tokens.bg-surface;
+
+                    VerticalLayout {
+                        padding: Tokens.space-6;
+                        spacing: Tokens.space-4;
+
+                        // Contextual view header (1 primary monochrome action — Von Restorff)
+                        HorizontalLayout {
+                            spacing: Tokens.space-4;
+                            alignment: space-between;
+
+                            VerticalLayout {
+                                spacing: Tokens.space-1;
+                                horizontal-stretch: 1;
+
+                                Text {
+                                    text: AppBridge.view-title;
+                                    font-size: Tokens.font-xl;
+                                    font-weight: 600;
+                                    color: Tokens.text-primary;
+                                }
+
+                                Text {
+                                    text: AppBridge.view-subtitle;
+                                    font-size: Tokens.font-md;
+                                    color: Tokens.text-secondary;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                GButton {
+                                    label: "Sobre e licença";
+                                    accessible-name: "Abrir diálogo Sobre o Grade";
+                                    variant: ButtonVariant.primary;
+                                    size: ButtonSize.md;
+                                    show-icon: true;
+                                    icon: @image-url("icons/info.svg");
+                                    clicked => { AppBridge.request-open-about(); }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Tokens.border-subtle;
+                        }
+
+                        // Explainable block notice (PRJ-03 / blocked GButton — redundant icon + color + text)
+                        if AppBridge.stage-notice-message != "": FocusScope {
+                            focus-on-tab-navigation: false;
+
+                            key-pressed(event) => {
+                                if (event.text == Key.Escape) {
+                                    AppBridge.request-dismiss-notice();
+                                    window-keys.focus();
+                                    return accept;
+                                }
+                                return reject;
+                            }
+
+                            Rectangle {
+                                border-radius: Tokens.radius-md;
+                                border-width: 1px;
+                                border-color: Tokens.warning-border;
+                                background: Tokens.warning-bg;
+
+                                HorizontalLayout {
+                                    padding: Tokens.space-3;
+                                    spacing: Tokens.space-3;
+                                    alignment: space-between;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Image {
+                                            source: @image-url("icons/alert-triangle.svg");
+                                            width: 18px;
+                                            height: 18px;
+                                            colorize: Tokens.warning-fg;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 2px;
+                                        horizontal-stretch: 1;
+
+                                        Text {
+                                            text: "[AVISO] " + AppBridge.stage-notice-title;
+                                            font-size: Tokens.font-sm;
+                                            font-weight: 600;
+                                            color: Tokens.warning-fg;
+                                        }
+
+                                        Text {
+                                            text: AppBridge.stage-notice-message;
+                                            font-size: Tokens.font-md;
+                                            color: Tokens.text-primary;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        GButton {
+                                            label: "Entendi";
+                                            accessible-name: "Dispensar aviso de bloqueio";
+                                            variant: ButtonVariant.secondary;
+                                            size: ButtonSize.sm;
+                                            clicked => {
+                                                AppBridge.request-dismiss-notice();
+                                                window-keys.focus();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Foundation appearance & motion verification card (UI-01)
+                        Rectangle {
+                            border-radius: Tokens.radius-lg;
+                            border-width: 1px;
+                            border-color: Tokens.border-default;
+                            background: Tokens.bg-subtle;
+
+                            VerticalLayout {
+                                padding: Tokens.space-4;
+                                spacing: Tokens.space-4;
+
+                                VerticalLayout {
+                                    spacing: Tokens.space-1;
+
+                                    Text {
+                                        text: "Aparência e movimento (Fundação UI-01)";
+                                        font-size: Tokens.font-lg;
+                                        font-weight: 600;
+                                        color: Tokens.text-primary;
+                                    }
+
+                                    Text {
+                                        text: "Alternância imediata de tema e transições adaptativas sem reiniciar a aplicação, compatível com GPU e renderização por software.";
+                                        font-size: Tokens.font-md;
+                                        color: Tokens.text-secondary;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: Tokens.space-4;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: Tokens.space-2;
+
+                                        Text {
+                                            text: "Tema da interface";
+                                            font-size: Tokens.font-sm;
+                                            font-weight: 600;
+                                            color: Tokens.text-primary;
+                                        }
+
+                                        GSegmentedThree {
+                                            option-0: "Sistema";
+                                            option-1: "Claro";
+                                            option-2: "Escuro";
+                                            accessible-prefix: "Tema";
+                                            current-index: Tokens.theme-mode == ThemeMode.system ? 0
+                                                : (Tokens.theme-mode == ThemeMode.light ? 1 : 2);
+                                            selected(idx) => {
+                                                if (idx == 0) {
+                                                    AppBridge.request-set-theme(ThemeMode.system);
+                                                } else if (idx == 1) {
+                                                    AppBridge.request-set-theme(ThemeMode.light);
+                                                } else {
+                                                    AppBridge.request-set-theme(ThemeMode.dark);
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: Tokens.space-2;
+
+                                        Text {
+                                            text: "Perfil de movimento";
+                                            font-size: Tokens.font-sm;
+                                            font-weight: 600;
+                                            color: Tokens.text-primary;
+                                        }
+
+                                        GSegmentedThree {
+                                            option-0: "Completo";
+                                            option-1: "Reduzido";
+                                            option-2: "Desligado";
+                                            accessible-prefix: "Movimento";
+                                            current-index: Tokens.motion-profile == MotionProfile.full ? 0
+                                                : (Tokens.motion-profile == MotionProfile.reduced ? 1 : 2);
+                                            selected(idx) => {
+                                                if (idx == 0) {
+                                                    AppBridge.request-set-motion(MotionProfile.full);
+                                                } else if (idx == 1) {
+                                                    AppBridge.request-set-motion(MotionProfile.reduced);
+                                                } else {
+                                                    AppBridge.request-set-motion(MotionProfile.off);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HorizontalLayout {
+                                    spacing: Tokens.space-4;
+
+                                    Text {
+                                        text: Tokens.is-dark ? "Superfície ativa: Escuro" : "Superfície ativa: Claro";
+                                        font-size: Tokens.font-sm;
+                                        font-weight: 500;
+                                        color: Tokens.text-secondary;
+                                    }
+
+                                    Text {
+                                        text: Tokens.motion-profile == MotionProfile.full
+                                            ? "Transições: 120 ms micro · 180 ms painel"
+                                            : (Tokens.motion-profile == MotionProfile.reduced
+                                                ? "Transições: 60 ms micro · 80 ms painel"
+                                                : "Transições: 0 ms micro · 0 ms painel");
+                                        font-size: Tokens.font-sm;
+                                        font-weight: 500;
+                                        color: Tokens.text-secondary;
+                                    }
+                                }
+                            }
+                        }
+
+                        // Button primitive & focus verification card (GButton variants + explainable block)
+                        Rectangle {
+                            border-radius: Tokens.radius-lg;
+                            border-width: 1px;
+                            border-color: Tokens.border-default;
+                            background: Tokens.bg-subtle;
+
+                            VerticalLayout {
+                                padding: Tokens.space-4;
+                                spacing: Tokens.space-3;
+
+                                Text {
+                                    text: "Controles base e foco por teclado (Tab / Enter / Esc)";
+                                    font-size: Tokens.font-lg;
+                                    font-weight: 600;
+                                    color: Tokens.text-primary;
+                                }
+
+                                Text {
+                                    text: "Ação primária monocromática, variantes secundárias, abertura do painel lateral e bloqueio explicável sem botões mudos.";
+                                    font-size: Tokens.font-md;
+                                    color: Tokens.text-secondary;
+                                    wrap: word-wrap;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: Tokens.space-2;
+                                    alignment: start;
+
+                                    GButton {
+                                        label: AppBridge.drawer-open ? "Fechar painel lateral" : "Testar painel lateral";
+                                        accessible-name: "Alternar painel lateral GDrawer";
+                                        variant: ButtonVariant.secondary;
+                                        size: ButtonSize.md;
+                                        show-icon: true;
+                                        icon: @image-url("icons/panel-right.svg");
+                                        clicked => {
+                                            AppBridge.request-toggle-drawer();
+                                            if (!AppBridge.drawer-open) {
+                                                window-keys.focus();
+                                            }
+                                        }
+                                    }
+
+                                    GButton {
+                                        label: "Ação bloqueada (PRJ-03)";
+                                        accessible-name: "Ação bloqueada de demonstração de PRJ-03";
+                                        variant: ButtonVariant.secondary;
+                                        size: ButtonSize.md;
+                                        blocked: true;
+                                        blocked-reason: AppBridge.technical-stage-lock-reason;
+                                        show-icon: true;
+                                        icon: @image-url("icons/lock.svg");
+                                        blocked-clicked(reason) => {
+                                            AppBridge.request-blocked-explanation("Ação indisponível", reason);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                        }
+                    }
+                }
+
+                GDrawer {
+                    open: AppBridge.drawer-open;
+                    title: AppBridge.drawer-title;
+                    body-text: AppBridge.drawer-body;
+                    close-requested => {
+                        AppBridge.request-close-drawer();
+                        window-keys.focus();
+                    }
+                }
+            }
+
+            StatusIsland {
+                editor-status-label: AppBridge.editor-status-label;
+                resource-status-label: AppBridge.resource-status-label;
+                license-status-label: AppBridge.license-status-label;
+                app-version: AppBridge.app-version;
+                open-editor => { AppBridge.request-open-utility(UtilityView.editor); }
+                open-about => { AppBridge.request-open-about(); }
+            }
+        }
+
+        if AppBridge.about-dialog-open: GAboutDialog {
+            width: 100%;
+            height: 100%;
+            app-version: AppBridge.app-version;
+            close-requested => {
+                AppBridge.request-close-about();
+                window-keys.focus();
+            }
+        }
+    }
+}

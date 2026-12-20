@@ -8,6 +8,15 @@ ignore = [
     # revoke immediately if any exploitable CVE or unsound advisory is filed.
     { id = "RUSTSEC-2026-0192", reason = "Experimental Phase 1-4 TraceDraw engine dependency (ttf-parser 0.25.1); no active CVE." },
     { id = "RUSTSEC-2026-0206", reason = "Experimental Phase 1-4 TraceDraw engine dependency (rustybuzz 0.20.1); no active CVE." },
+
+    # Targeted unmaintained exceptions approved in UI-01 (2026-12-20) for pinned Slint 1.19.1.
+    # All five advisories are informational `unmaintained` with zero active CVEs or unsoundness; mandatory review
+    # on every Slint version bump and before commercial release; revoke immediately if any CVE/unsound advisory opens.
+    { id = "RUSTSEC-2026-0543", reason = "Transitive Slint 1.19.1 core dependency (chrono 0.4.46); unmaintained only, no active CVE." },
+    { id = "RUSTSEC-2026-0441", reason = "Transitive Slint 1.19.1 dependency via spin_on (pin-utils 0.1.1); unmaintained only, no active CVE." },
+    { id = "RUSTSEC-2026-0370", reason = "Transitive Slint 1.19.1 Linux winit dependency via zbus 5 (zvariant 5.15.1); unmaintained only, no active CVE." },
+    { id = "RUSTSEC-2026-0371", reason = "Transitive Slint 1.19.1 Linux winit dependency via zbus 5 (zbus_names 4.3.5); unmaintained only, no active CVE." },
+    { id = "RUSTSEC-2026-0372", reason = "Transitive Slint 1.19.1 Linux winit dependency via zbus 5 (zvariant_derive 5.15.1); unmaintained only, no active CVE." },
 ]
 
 [bans]
@@ -32,6 +41,53 @@ exceptions = [
     { crate = "zlib-rs@=0.6.9", allow = ["Zlib"] },
     { crate = "unicode-ident@=1.0.27", allow = ["Unicode-3.0"] },
     { crate = "unicode-properties@=0.1.5", allow = ["Unicode-3.0"] },
+
+    # Slint 1.19.1 desktop royalty-free attribution license (approved in Tech Decisions §9 & UI-01, 2026-12-20; AboutSlint widget displayed).
+    { crate = "i-slint-backend-selector@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-backend-testing@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-backend-winit@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-common@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-compiler@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-core@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-core-macros@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-renderer-femtovg@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    # Declared by i-slint-backend-winit for non-macOS Apple targets (iOS); not compiled on desktop targets,
+    # but evaluated by unfiltered `cargo deny check` in `scripts/verify.sh`.
+    { crate = "i-slint-renderer-skia@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "i-slint-renderer-software@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "slint@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "slint-build@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+    { crate = "slint-macros@=1.19.1", allow = ["LicenseRef-Slint-Royalty-free-2.0"] },
+
+    # Individually approved permissive transitive dependencies for Slint 1.19.1 (UI-01, 2026-12-20).
+    { crate = "clipboard-win@=5.5.0", allow = ["BSL-1.0"] },
+    { crate = "error-code@=3.4.0", allow = ["BSL-1.0"] },
+    { crate = "libloading@=0.8.9", allow = ["ISC"] },
+    { crate = "foldhash@=0.2.0", allow = ["Zlib"] },
+    { crate = "fixed_decimal@=0.7.3", allow = ["Unicode-3.0"] },
+    { crate = "icu_collections@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_decimal@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_decimal_data@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_locale_core@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_locale_fallback@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_normalizer@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_normalizer_data@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_properties@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_properties_data@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_provider@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_segmenter@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "icu_segmenter_data@=2.4.0", allow = ["Unicode-3.0"] },
+    { crate = "litemap@=0.8.3", allow = ["Unicode-3.0"] },
+    { crate = "potential_utf@=0.1.6", allow = ["Unicode-3.0"] },
+    { crate = "tinystr@=0.8.5", allow = ["Unicode-3.0"] },
+    { crate = "writeable@=0.6.4", allow = ["Unicode-3.0"] },
+    { crate = "yoke@=0.8.4", allow = ["Unicode-3.0"] },
+    { crate = "yoke-derive@=0.8.4", allow = ["Unicode-3.0"] },
+    { crate = "zerofrom@=0.1.8", allow = ["Unicode-3.0"] },
+    { crate = "zerofrom-derive@=0.1.8", allow = ["Unicode-3.0"] },
+    { crate = "zerotrie@=0.2.5", allow = ["Unicode-3.0"] },
+    { crate = "zerovec@=0.11.9", allow = ["Unicode-3.0"] },
+    { crate = "zerovec-derive@=0.11.7", allow = ["Unicode-3.0"] },
 ]
 
 [licenses.private]

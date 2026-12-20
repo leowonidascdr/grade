@@ -1,0 +1,281 @@
+// ui/shell/top_bar.slint
+// Top project context bar, 4-stage linear stepper with explainable PRJ-03 locks, and drawer toggle.
+
+import { Tokens } from "../tokens.slint";
+import { ActiveStage, UtilityView, ButtonVariant, ButtonSize } from "../contracts.slint";
+import { GButton } from "../primitives/g_button.slint";
+
+component StageStep inherits Rectangle {
+    in property <string> step-number;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> locked: false;
+
+    out property <bool> has-focus: focus-scope.has-focus;
+
+    callback clicked();
+
+    height: Tokens.control-sm;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : root.active ? Tokens.info-border
+        : root.locked ? Tokens.border-subtle
+        : Tokens.border-default;
+    background: root.active ? Tokens.info-bg
+        : root.locked ? Tokens.bg-subtle
+        : (touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface);
+
+    animate background { duration: Tokens.dur-micro; easing: ease-out; }
+    animate border-color { duration: Tokens.dur-micro; easing: ease-out; }
+
+    accessible-role: tab;
+    accessible-label: root.locked
+        ? "Etapa \{root.step-number}: \{root.label} (bloqueada)"
+        : "Etapa \{root.step-number}: \{root.label}";
+    accessible-item-selected: root.active;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus-scope.focus();
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        spacing: 6px;
+        alignment: center;
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: Tokens.radius-pill;
+                background: root.active ? Tokens.info-fg : Tokens.bg-active;
+
+                Text {
+                    text: root.step-number;
+                    font-size: Tokens.font-xs;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    color: root.active ? Tokens.text-inverse : Tokens.text-secondary;
+                }
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: Tokens.font-sm;
+            font-weight: root.active ? 600 : 500;
+            vertical-alignment: center;
+            color: root.active ? Tokens.info-fg
+                : root.locked ? Tokens.text-muted : Tokens.text-primary;
+        }
+
+        if root.locked: VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../icons/lock.svg");
+                width: 12px;
+                height: 12px;
+                colorize: Tokens.text-muted;
+            }
+        }
+    }
+}
+
+export component TopBar inherits Rectangle {
+    in property <string> active-project-name: "Nenhum projeto aberto";
+    in property <ActiveStage> active-stage: ActiveStage.demand;
+    in property <UtilityView> active-utility: UtilityView.projects;
+    in property <bool> technical-stages-unlocked: false;
+    in property <bool> drawer-open: false;
+
+    callback navigate-stage(ActiveStage);
+    callback open-projects();
+    callback toggle-drawer();
+
+    height: 48px;
+    background: Tokens.bg-canvas;
+
+    // 1px bottom structural border
+    Rectangle {
+        x: 0px;
+        y: parent.height - 1px;
+        width: 100%;
+        height: 1px;
+        background: Tokens.border-subtle;
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        spacing: Tokens.space-3;
+        alignment: space-between;
+
+        // Left: Grade brand mark & active project context
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: Tokens.radius-sm;
+                        background: Tokens.accent-bg;
+
+                        Text {
+                            text: "G";
+                            font-size: Tokens.font-lg;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            color: Tokens.accent-fg;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    GButton {
+                        label: "Projetos";
+                        accessible-name: "Ir para lista de projetos";
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.sm;
+                        clicked => { root.open-projects(); }
+                    }
+                }
+
+                Text {
+                    text: "/";
+                    font-size: Tokens.font-md;
+                    color: Tokens.text-muted;
+                    vertical-alignment: center;
+                }
+
+                Text {
+                    text: root.active-project-name;
+                    font-size: Tokens.font-md;
+                    font-weight: 600;
+                    color: Tokens.text-primary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Center: 4 linear macro-stages (PRJ-03)
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: center;
+
+                VerticalLayout {
+                    alignment: center;
+                    StageStep {
+                        step-number: "1";
+                        label: "Demanda";
+                        active: root.active-utility == UtilityView.none && root.active-stage == ActiveStage.demand;
+                        locked: false;
+                        clicked => { root.navigate-stage(ActiveStage.demand); }
+                    }
+                }
+
+                Text {
+                    text: "›";
+                    font-size: Tokens.font-md;
+                    color: Tokens.text-muted;
+                    vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    StageStep {
+                        step-number: "2";
+                        label: "Peças e Regras";
+                        active: root.active-utility == UtilityView.none && root.active-stage == ActiveStage.pieces;
+                        locked: !root.technical-stages-unlocked;
+                        clicked => { root.navigate-stage(ActiveStage.pieces); }
+                    }
+                }
+
+                Text {
+                    text: "›";
+                    font-size: Tokens.font-md;
+                    color: Tokens.text-muted;
+                    vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    StageStep {
+                        step-number: "3";
+                        label: "Conferência";
+                        active: root.active-utility == UtilityView.none && root.active-stage == ActiveStage.conference;
+                        locked: !root.technical-stages-unlocked;
+                        clicked => { root.navigate-stage(ActiveStage.conference); }
+                    }
+                }
+
+                Text {
+                    text: "›";
+                    font-size: Tokens.font-md;
+                    color: Tokens.text-muted;
+                    vertical-alignment: center;
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    StageStep {
+                        step-number: "4";
+                        label: "Produção";
+                        active: root.active-utility == UtilityView.none && root.active-stage == ActiveStage.production;
+                        locked: !root.technical-stages-unlocked;
+                        clicked => { root.navigate-stage(ActiveStage.production); }
+                    }
+                }
+            }
+        }
+
+        // Right: Drawer toggle
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                alignment: end;
+
+                GButton {
+                    label: root.drawer-open ? "Ocultar painel" : "Painel lateral";
+                    accessible-name: root.drawer-open ? "Ocultar painel lateral" : "Abrir painel lateral";
+                    variant: ButtonVariant.secondary;
+                    size: ButtonSize.sm;
+                    show-icon: true;
+                    icon: @image-url("../icons/panel-right.svg");
+                    clicked => { root.toggle-drawer(); }
+                }
+            }
+        }
+    }
+}

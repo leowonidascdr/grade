@@ -1,0 +1,73 @@
+// ui/contracts.slint
+// UI-01 hexagonal boundary contracts (pure projection + user intent callbacks).
+
+import { ThemeMode, MotionProfile } from "tokens.slint";
+
+export enum ActiveStage {
+    demand,
+    pieces,
+    conference,
+    production,
+}
+
+export enum UtilityView {
+    none,
+    projects,
+    catalog,
+    measures,
+    models,
+    editor,
+    preferences,
+}
+
+export enum ButtonVariant {
+    primary,
+    secondary,
+    ghost,
+    destructive,
+}
+
+export enum ButtonSize {
+    sm,
+    md,
+    lg,
+}
+
+export global AppBridge {
+    // Shell state projected by Rust adapter (`shell_vm.rs`)
+    in-out property <string> app-version: "0.1.0";
+    in-out property <string> active-project-name: "Nenhum projeto aberto";
+    in-out property <bool> technical-stages-unlocked: false;
+    in-out property <ActiveStage> active-stage: ActiveStage.demand;
+    in-out property <UtilityView> active-utility: UtilityView.projects;
+
+    // Contextual feedback & overlays (zero silent disabled buttons)
+    in-out property <string> stage-notice-title: "";
+    in-out property <string> stage-notice-message: "";
+    in-out property <string> technical-stage-lock-reason: "";
+    in-out property <bool> drawer-open: false;
+    in-out property <bool> about-dialog-open: false;
+
+    // Honest foundation status labels (no real editor or license calls in UI-01)
+    in-out property <string> editor-status-label: "TraceDraw: Desconectado";
+    in-out property <string> resource-status-label: "Recursos: Normal";
+    in-out property <string> license-status-label: "Licença: Fundação local";
+
+    // Contextual header labels for the active destination
+    in-out property <string> view-title: "Projetos";
+    in-out property <string> view-subtitle: "Fundação visual do Grade (UI-01). A listagem e a criação de projetos entram no cartão UI-03.";
+    in-out property <string> drawer-title: "Resumo e pendências";
+    in-out property <string> drawer-body: "Nenhuma pendência registrada nesta etapa da fundação visual (UI-01). Nos próximos cartões este painel exibirá o resumo de demanda e pendências clicáveis com salto para a origem.";
+
+    // Intent callbacks handled in Rust (`shell_vm.rs`)
+    callback request-navigate-stage(ActiveStage);
+    callback request-open-utility(UtilityView);
+    callback request-dismiss-notice();
+    callback request-toggle-drawer();
+    callback request-close-drawer();
+    callback request-open-about();
+    callback request-close-about();
+    callback request-set-theme(ThemeMode);
+    callback request-set-motion(MotionProfile);
+    callback request-blocked-explanation(string, string);
+}

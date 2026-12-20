@@ -195,6 +195,39 @@ A fila segue a redução de risco das [Diretrizes de engenharia §13](../especif
 - Próximas etapas e pré-condições — execução da **Fase 4** (injeção de falhas pré/pós-mutação e staging, autorização comercial em duas camadas no núcleo e no worker com controle monotônico e proteção anti-replay, cancelamento cooperativo e reconciliação pós-queda) e **Fase 5** (homologação multiplataforma incluindo máquina de referência `8 GB RAM`, Windows/macOS, Apple Silicon nativo, CorelDRAW real para `.cdr`, SBOM `cargo-about`, assinatura/notarização e revisão jurídica) e encerramento das decisões abertas `D01–D10` antes de qualquer liberação comercial.
 - Verificação e reversão — TDD Red/Green, 37 testes do workspace (`--locked`), benchmarks `release` documentados em [VERIFICACAO.md](VERIFICACAO.md#eng-004--fase-3-benchmarks-controlados-em-release-e-telemetria-separada-de-ram), `sh scripts/verify.sh` e `cargo-deny` nos 4 alvos homologados. O contrato universal `grade-connector-ipc` preserva reversão limpa sem tocar `grade-core`. [Evidências da Fase 3](VERIFICACAO.md#eng-004--fase-3-benchmarks-controlados-em-release-e-telemetria-separada-de-ram) · [Evidências da Fase 2](VERIFICACAO.md#eng-004--fase-2-spike-de-equivalência-funcional-e-tipográfica).
 
+## UI-01 — Fundação Visual: `tokens.slint`, Temas (Sistema/Claro/Escuro), Shell e `AboutSlint`
+
+- Tipo — funcionalidade (interface desktop Slint). Prioridade — marco 0 (1.º cartão da fila oficial de UI).
+- Estado — Em revisão local na branch `feat/ui-01-fundacao-visual` sobre `main` (`725edf2`). Aguardando revisão humana visual (GPU e software) e de diff, commit, PR e CI remota em Ubuntu 24.04 e Windows 2022.
+- Vínculos — [Especificação de Interface, UX e Design System (Slint) §§2–3, §7 e §8](../especificacoes/Grade_Especificacao_Interface_UX_Slint.txt), [Decisões tecnológicas §§1, 3.1 e 9](../especificacoes/decisoes_tecnologicas_e_licenciamento.txt), [Manifesto](../especificacoes/MANIFESTO.md) (deliberação 20/12/2026) e PRJ-03 (bloqueio explicável das etapas 2–4).
+- Escopo — novo crate `crates/grade-ui-slint` (`slint = "=1.19.1"` com `backend-winit`, `renderer-femtovg` para GPU OpenGL/GLES em Rust puro e `renderer-software` para fallback CPU, mais `fontique = "=0.12.0"` com `fontconfig-dlopen` no Linux); `ui/tokens.slint` (escala Zinc Claro/Escuro, `ThemeMode`, `MotionProfile`, `Palette.color-scheme`), primitivas base (`GButton`, `GSegmentedThree`, `GDrawer`), Shell Global (`SideRail` 64px, `TopBar` com 4 macroetapas e cadeado explicável `PRJ-03`, `StatusIsland` 32px listando TraceDraw como editor prioritário, `GAboutDialog` com `AboutSlint` legível nas 6 combinações SO × Tema), atalhos globais (`Tab`, `Shift+Tab`, `Enter`, `Space`, `Esc`, `Ctrl+Shift+P`, `Ctrl+1..4`, setas em abas segmentadas e captura/aprisionamento de foco no modal) e exceções aprovadas em `deny.toml` (Royalty-free 2.0, transitivas permissivas e 5 advisories `unmaintained` sem CVE nem `unsound`). Inclui o registro oficial do quarto documento de referência em `docs/especificacoes/` e o descarte definitivo da interface web temporária.
+- Fora do escopo — persistência real de projetos (`UI-03`), conexão/simulação de editor (`UI-02`), importação/lista (`UI-05`/`UI-06`), catálogo (`UI-04`), medidas (`UI-07`), peças/conferência/produção (`UI-08`–`UI-14`), licenciamento real (`UI-15`) e grupos legados (`CAT-08`, dispensados em 15/12/2026).
+- Verificação — testes automatizados headless (`crates/grade-ui-slint/tests/ui_01_foundation.rs`), paridade em renderizador real por software em `1280x720` e `1920x1080` cobrindo todas as 6 combinações SO × Tema e contraste do `AboutSlint` (`crates/grade-ui-slint/tests/software_render_parity.rs`), inspeção visual dos quadros gerados, revisão independente somente leitura contra o Checklist 8.3, `sh scripts/verify.sh` e `cargo deny` nos quatro alvos homologados. [Evidências](VERIFICACAO.md#ui-01--fundação-visual-tokensslint-temas-shell-e-aboutslint).
+- Reversão — retirar a branch/PR (removendo `crates/grade-ui-slint` e as exceções do Slint em `deny.toml`), sem alterar `grade-core`, persistência ou contrato IPC.
+
+## Fila oficial ordenada da interface Slint (`UI-01` a `UI-16`)
+
+Deliberada em 20/12/2026 conforme [Especificação de Interface Slint §8.1](../especificacoes/Grade_Especificacao_Interface_UX_Slint.txt), executada **um cartão por vez** e harmonizada com Emendas 1.1–1.5 (TraceDraw como 1.º editor, `CAT-08` dispensado e `D01` já integrada em `grade-store`):
+
+| Cartão | Marco | Fatia vertical | Estado |
+|---|---|---|---|
+| `UI-01` | Marco 0 | `tokens.slint`, temas (Sistema/Claro/Escuro), `MotionProfile`, `GButton`, `GDrawer`, Shell Global e `AboutSlint` | Em revisão local |
+| `UI-02` | Marco 1 | Tela *Editor e Diagnóstico* (TraceDraw prioritário), `GStatusIsland` completa e faixa violeta de Modo Simulação | Backlog |
+| `UI-03` | Marco 2 | Tela *Projetos* + Diálogo *Novo Projeto* (`PRJ-01–03`, `U01`) ligada ao `WorkspaceStore` | Backlog |
+| `UI-04` | Marco 2 | `GTreeSearchSelect` + Tela *Catálogo Hierárquico* (`CAT-01–07`, `U02–04`; sem `CAT-08`) | Backlog |
+| `UI-05` | Marco 2 | Assistente de Importação CSV/XLSX em 2 passos sobre amostra ao vivo (`IMP-01–03`, `U07`, `G`) | Backlog |
+| `UI-06` | Marco 2 | Etapa 1 *Demanda*: lista virtualizada por vestimenta, lote `LIS-02`, variações `LIS-04` e drawer `TAM-04` | Backlog |
+| `UI-07` | Marco 2 | Tela *Tamanhos, Grupos e Medidas* (`TAM-01–03`, `MED-01–03`, `U06`) | Backlog |
+| `UI-08` | Marco 3 | Etapa 2 *Peças e Regras*: seletor Vestimenta → Peça, `GEO-01` progressivo, *Moldes prontos* e *Vínculos* (`MOD-02–04`) | Backlog |
+| `UI-09` | Marco 3 | Painel *Retângulo de impressão*, Cobertura/Sangria (`COB-01–04`) e modo global/individual | Backlog |
+| `UI-10` | Marco 3 | Canvas calibrado de *Áreas Inteligentes*, âncoras, encaixe (`ARE-01–04`) e classificação/texto (`ELE-01–04`) | Backlog |
+| `UI-11` | Marco 3 | Etapa 3 *Conferência*: *Prévia*, *Pré-voo* clicável, invalidação (`VAL-03`) e gate `VAL-04` | Backlog |
+| `UI-12` | Marco 4 | Etapa 4 *Produção*: *Perfil de Saída* (`SAI-01`), fila virtualizada (`LOT-01`), perfis de lote e execução | Backlog |
+| `UI-13` | Marco 4 | *Pausa segura*, *Cancelamento confirmado*, *Reconciliação pós-queda*, reprocessamento seletivo e histórico (`REC-01–04`) | Backlog |
+| `UI-14` | Marco 4 | Telemetria de *Pressão de Recursos* na `GStatusIsland` acoplada ao `MotionProfile` | Backlog |
+| `UI-15` | Marco 5 | Tela *Preferências* completa, `GCommandPalette` (`Ctrl+K`) e fluxos de *Licenciamento Online/Offline/Emergencial* | Backlog |
+| `UI-16` | Expansão | Graduação construtiva avançada (`GEO-03`/`B`), biblioteca versionada completa (`MOD-01`) e equivalência com CorelDRAW/Illustrator (`L`) | Backlog |
+
 ## Marcos seguintes
 
 As prioridades refletem a ordem dos marcos. As ADRs específicas futuras serão abertas quando houver decisão correspondente.

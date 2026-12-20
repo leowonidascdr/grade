@@ -8,5 +8,6 @@ members = [
     "crates/grade-xlsx",
     "crates/grade-connector-ipc",
     "crates/grade-connector-tracedraw",
+    "crates/grade-ui-slint",
 ]
 resolver = "3"

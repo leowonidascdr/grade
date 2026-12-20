@@ -1,0 +1,144 @@
+// ui/primitives/g_segmented_tabs.slint
+// KokonutUI-inspired 3-option segmented control with micro-transition and full keyboard support.
+
+import { Tokens } from "../tokens.slint";
+
+component SegmentItem inherits Rectangle {
+    in property <string> label;
+    in property <string> accessible-name: root.label;
+    in property <bool> selected: false;
+
+    out property <bool> has-focus: focus-scope.has-focus;
+    forward-focus: focus-scope;
+
+    callback activated();
+    callback step-previous();
+    callback step-next();
+
+    height: Tokens.control-sm;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : root.selected ? Tokens.border-default : transparent;
+    background: root.selected ? Tokens.bg-surface
+        : (touch.has-hover ? Tokens.bg-hover : transparent);
+
+    animate background { duration: Tokens.dur-micro; easing: ease-out; }
+    animate border-color { duration: Tokens.dur-micro; easing: ease-out; }
+
+    accessible-role: tab;
+    accessible-label: root.accessible-name;
+    accessible-item-selected: root.selected;
+    accessible-action-default => {
+        root.activated();
+    }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.activated();
+                return accept;
+            }
+            if (event.text == Key.LeftArrow) {
+                root.step-previous();
+                return accept;
+            }
+            if (event.text == Key.RightArrow) {
+                root.step-next();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus-scope.focus();
+            root.activated();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        alignment: center;
+
+        Text {
+            text: root.label;
+            font-size: Tokens.font-sm;
+            font-weight: root.selected ? 600 : 500;
+            vertical-alignment: center;
+            color: root.selected ? Tokens.text-primary : Tokens.text-secondary;
+        }
+    }
+}
+
+export component GSegmentedThree inherits Rectangle {
+    in property <string> option-0;
+    in property <string> option-1;
+    in property <string> option-2;
+    in property <string> accessible-prefix: "";
+    in property <int> current-index: 0;
+
+    callback selected(int);
+
+    height: Tokens.control-lg;
+    border-radius: Tokens.radius-md;
+    border-width: 1px;
+    border-color: Tokens.border-subtle;
+    background: Tokens.bg-subtle;
+
+    HorizontalLayout {
+        padding: Tokens.space-1;
+        spacing: Tokens.space-1;
+
+        seg-0 := SegmentItem {
+            horizontal-stretch: 1;
+            label: root.option-0;
+            accessible-name: root.accessible-prefix == "" ? root.option-0 : "\{root.accessible-prefix}: \{root.option-0}";
+            selected: root.current-index == 0;
+            activated => { root.selected(0); }
+            step-previous => {
+                seg-2.focus();
+                root.selected(2);
+            }
+            step-next => {
+                seg-1.focus();
+                root.selected(1);
+            }
+        }
+
+        seg-1 := SegmentItem {
+            horizontal-stretch: 1;
+            label: root.option-1;
+            accessible-name: root.accessible-prefix == "" ? root.option-1 : "\{root.accessible-prefix}: \{root.option-1}";
+            selected: root.current-index == 1;
+            activated => { root.selected(1); }
+            step-previous => {
+                seg-0.focus();
+                root.selected(0);
+            }
+            step-next => {
+                seg-2.focus();
+                root.selected(2);
+            }
+        }
+
+        seg-2 := SegmentItem {
+            horizontal-stretch: 1;
+            label: root.option-2;
+            accessible-name: root.accessible-prefix == "" ? root.option-2 : "\{root.accessible-prefix}: \{root.option-2}";
+            selected: root.current-index == 2;
+            activated => { root.selected(2); }
+            step-previous => {
+                seg-1.focus();
+                root.selected(1);
+            }
+            step-next => {
+                seg-0.focus();
+                root.selected(0);
+            }
+        }
+    }
+}

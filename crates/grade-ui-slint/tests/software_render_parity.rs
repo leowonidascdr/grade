@@ -1,0 +1,182 @@
+#![forbid(unsafe_code)]
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use grade_ui_slint::{
+    AppBridge, MotionProfile, OsColorScheme, ThemeMode, Tokens, create_main_window,
+};
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Platform, PlatformError, WindowAdapter};
+use slint::{ComponentHandle, PhysicalSize, Rgb8Pixel};
+
+thread_local! {
+    static CURRENT_SW_WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
+}
+
+struct SoftwareTestPlatform;
+
+impl Platform for SoftwareTestPlatform {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        CURRENT_SW_WINDOW.with(|slot| {
+            *slot.borrow_mut() = Some(window.clone());
+        });
+        Ok(window)
+    }
+}
+
+fn render_frame(width: u32, height: u32) -> Vec<Rgb8Pixel> {
+    let sw = CURRENT_SW_WINDOW
+        .with(|slot| slot.borrow().clone())
+        .expect("MinimalSoftwareWindow must be active");
+    sw.set_size(PhysicalSize::new(width, height));
+    slint::platform::update_timers_and_animations();
+    let mut buffer = vec![Rgb8Pixel::new(0, 0, 0); (width * height) as usize];
+    sw.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, width as usize);
+    });
+    buffer
+}
+
+fn pixel_at(buffer: &[Rgb8Pixel], width: u32, x: u32, y: u32) -> (u8, u8, u8) {
+    let p = buffer[(y * width + x) as usize];
+    (p.r, p.g, p.b)
+}
+
+fn color_distance_max_channel(a: (u8, u8, u8), b: (u8, u8, u8)) -> u8 {
+    a.0.abs_diff(b.0)
+        .max(a.1.abs_diff(b.1))
+        .max(a.2.abs_diff(b.2))
+}
+
+#[test]
+fn software_renderer_verifies_all_six_theme_combinations_about_slint_contrast_and_resolutions() {
+    slint::platform::set_platform(Box::new(SoftwareTestPlatform))
+        .expect("software test platform should install cleanly");
+
+    let window = create_main_window().expect("MainWindow should instantiate on software renderer");
+    let tokens = window.global::<Tokens>();
+    let bridge = window.global::<AppBridge>();
+
+    // Use MotionProfile::Off so drawer expansion settles deterministically in 0ms.
+    tokens.set_motion_profile(MotionProfile::Off);
+
+    // 1. Verify all 6 combinations of (OS Light/Dark) x (ThemeMode System/Light/Dark) at 1280x720,
+    // including exact surface tokens and AboutSlint badge background + contrasting logo foreground.
+    let combinations = [
+        (
+            OsColorScheme::Light,
+            ThemeMode::System,
+            false,
+            (0xff, 0xff, 0xff),
+        ),
+        (
+            OsColorScheme::Light,
+            ThemeMode::Light,
+            false,
+            (0xff, 0xff, 0xff),
+        ),
+        (
+            OsColorScheme::Light,
+            ThemeMode::Dark,
+            true,
+            (0xff, 0xff, 0xff),
+        ),
+        (
+            OsColorScheme::Dark,
+            ThemeMode::System,
+            true,
+            (0x11, 0x11, 0x13),
+        ),
+        (
+            OsColorScheme::Dark,
+            ThemeMode::Light,
+            false,
+            (0x11, 0x11, 0x13),
+        ),
+        (
+            OsColorScheme::Dark,
+            ThemeMode::Dark,
+            true,
+            (0x11, 0x11, 0x13),
+        ),
+    ];
+
+    for (os_scheme, theme_mode, expect_dark, expect_about_badge_bg) in combinations {
+        tokens.invoke_apply_palette_scheme(os_scheme);
+        tokens.set_theme_mode(theme_mode);
+
+        let expected_canvas = if expect_dark {
+            (0x09, 0x09, 0x0b)
+        } else {
+            (0xf4, 0xf4, 0xf5)
+        };
+        let expected_surface = if expect_dark {
+            (0x11, 0x11, 0x13)
+        } else {
+            (0xff, 0xff, 0xff)
+        };
+
+        let frame = render_frame(1280, 720);
+        assert_eq!(
+            pixel_at(&frame, 1280, 2, 2),
+            expected_canvas,
+            "bg-canvas mismatch for os={os_scheme:?}, mode={theme_mode:?}"
+        );
+        assert_eq!(
+            pixel_at(&frame, 1280, 1200, 650),
+            expected_surface,
+            "bg-surface mismatch for os={os_scheme:?}, mode={theme_mode:?}"
+        );
+
+        // Open GAboutDialog and verify both the AboutSlint badge container background
+        // and strongly contrasting foreground pixels inside the logo area (no white-on-white / black-on-black).
+        bridge.set_about_dialog_open(true);
+        let about_frame = render_frame(1280, 720);
+        assert_ne!(frame, about_frame);
+
+        // Modal card is 440x360 centered in 1280x720 => x in [420..860], y in [180..540].
+        // Badge box inner top-left corner sits near (452, 355), and AboutSlint logo sits near center (640, 380..445).
+        let badge_bg = pixel_at(&about_frame, 1280, 452, 355);
+        assert_eq!(
+            badge_bg, expect_about_badge_bg,
+            "AboutSlint badge background mismatch for os={os_scheme:?}, mode={theme_mode:?}"
+        );
+
+        let mut high_contrast_pixels = 0usize;
+        for y in 360..460 {
+            for x in 500..780 {
+                let p = pixel_at(&about_frame, 1280, x, y);
+                if color_distance_max_channel(p, badge_bg) >= 120 {
+                    high_contrast_pixels += 1;
+                }
+            }
+        }
+        assert!(
+            high_contrast_pixels >= 500,
+            "AboutSlint logo/text must render legibly with high contrast for os={os_scheme:?}, mode={theme_mode:?} (found {high_contrast_pixels} contrasting pixels)"
+        );
+        bridge.set_about_dialog_open(false);
+    }
+
+    // 2. Opening GDrawer alters the right 320px region (#18181b bg-elevated in dark mode).
+    tokens.set_theme_mode(ThemeMode::Dark);
+    let dark_closed = render_frame(1280, 720);
+    bridge.set_drawer_open(true);
+    let dark_drawer = render_frame(1280, 720);
+    assert_eq!(pixel_at(&dark_drawer, 1280, 1200, 650), (0x18, 0x18, 0x1b));
+    assert_ne!(dark_closed, dark_drawer);
+    bridge.set_drawer_open(false);
+
+    // 3. Responsive layout at 1920x1080 in both Light and Dark themes.
+    tokens.set_theme_mode(ThemeMode::Light);
+    let light_1080 = render_frame(1920, 1080);
+    assert_eq!(pixel_at(&light_1080, 1920, 2, 2), (0xf4, 0xf4, 0xf5));
+    assert_eq!(pixel_at(&light_1080, 1920, 1850, 980), (0xff, 0xff, 0xff));
+
+    tokens.set_theme_mode(ThemeMode::Dark);
+    let dark_1080 = render_frame(1920, 1080);
+    assert_eq!(pixel_at(&dark_1080, 1920, 2, 2), (0x09, 0x09, 0x0b));
+    assert_eq!(pixel_at(&dark_1080, 1920, 1850, 980), (0x11, 0x11, 0x13));
+}
