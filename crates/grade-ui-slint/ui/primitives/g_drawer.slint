@@ -1,0 +1,105 @@
+// ui/primitives/g_drawer.slint
+// KokonutUI-inspired smooth right-side retractable drawer (320px, adaptive Tokens.dur-panel).
+
+import { Tokens } from "../tokens.slint";
+import { ButtonVariant, ButtonSize } from "../contracts.slint";
+import { GButton } from "g_button.slint";
+
+export component GDrawer inherits Rectangle {
+    in property <bool> open: false;
+    in property <string> title: "Resumo e pendências";
+    in property <string> body-text: "";
+
+    callback close-requested();
+
+    width: root.open ? 320px : 0px;
+    clip: true;
+    background: Tokens.bg-elevated;
+
+    animate width { duration: Tokens.dur-panel; easing: ease-out; }
+
+    // Crisp 1px left divider (no drop-shadow)
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: root.open ? 1px : 0px;
+        height: 100%;
+        background: Tokens.border-default;
+    }
+
+    // Fixed 320px inner layout prevents text reflow jitter during width animation.
+    if root.open: VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: 320px;
+        height: 100%;
+        padding: Tokens.space-4;
+        spacing: Tokens.space-4;
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+            alignment: space-between;
+
+            Text {
+                text: root.title;
+                font-size: Tokens.font-lg;
+                font-weight: 600;
+                color: Tokens.text-primary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+
+            GButton {
+                label: "Fechar";
+                accessible-name: "Fechar painel lateral";
+                variant: ButtonVariant.ghost;
+                size: ButtonSize.sm;
+                show-icon: true;
+                icon: @image-url("../icons/x.svg");
+                clicked => { root.close-requested(); }
+            }
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Tokens.border-subtle;
+        }
+
+        Rectangle {
+            border-radius: Tokens.radius-md;
+            border-width: 1px;
+            border-color: Tokens.border-subtle;
+            background: Tokens.bg-subtle;
+
+            VerticalLayout {
+                padding: Tokens.space-3;
+                spacing: Tokens.space-2;
+
+                Text {
+                    text: "Estado do painel";
+                    font-size: Tokens.font-sm;
+                    font-weight: 600;
+                    color: Tokens.text-primary;
+                }
+
+                Text {
+                    text: root.body-text;
+                    font-size: Tokens.font-md;
+                    color: Tokens.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+        }
+
+        Text {
+            text: "Atalho: Ctrl+Shift+P ou Esc para recolher.";
+            font-size: Tokens.font-xs;
+            color: Tokens.text-muted;
+            wrap: word-wrap;
+        }
+    }
+}

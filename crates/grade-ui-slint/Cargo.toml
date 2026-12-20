@@ -1,0 +1,18 @@
+[package]
+name = "grade-ui-slint"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Load libfontconfig at runtime via dlopen so Linux builds do not require libfontconfig-dev headers.
+fontique = { version = "=0.12.0", default-features = false, features = ["fontconfig-dlopen"] }
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
+
+[build-dependencies]
+slint-build = "=1.19.1"

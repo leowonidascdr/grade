@@ -1,0 +1,126 @@
+// ui/tokens.slint
+// Design tokens for Grade — KokonutUI-inspired Zinc surfaces, software-renderer safe.
+// Verified against Slint 1.19.1 (`Palette.color-scheme` and `ColorScheme` in `std-widgets.slint`).
+
+import { Palette } from "std-widgets.slint";
+
+export enum OsColorScheme {
+    unknown,
+    light,
+    dark,
+}
+
+export enum ThemeMode {
+    system,
+    light,
+    dark,
+}
+
+export enum MotionProfile {
+    full,
+    reduced,
+    off,
+}
+
+export global Tokens {
+    in-out property <ThemeMode> theme-mode: ThemeMode.system;
+    in-out property <MotionProfile> motion-profile: MotionProfile.full;
+
+    out property <bool> is-dark:
+        root.theme-mode == ThemeMode.dark
+        || (root.theme-mode == ThemeMode.system && Palette.color-scheme == ColorScheme.dark);
+
+    // Drives Slint's built-in `Palette.color-scheme` via public Slint syntax (used in headless
+    // verification and software-renderer tests without touching unstable Rust internals).
+    public function apply-palette-scheme(scheme: OsColorScheme) {
+        if (scheme == OsColorScheme.dark) {
+            Palette.color-scheme = ColorScheme.dark;
+        } else if (scheme == OsColorScheme.light) {
+            Palette.color-scheme = ColorScheme.light;
+        } else {
+            Palette.color-scheme = ColorScheme.unknown;
+        }
+    }
+
+    // Surfaces (Zinc-inspired layered neutrals, 4 spatial levels)
+    out property <color> bg-canvas: root.is-dark ? #09090b : #f4f4f5;
+    out property <color> bg-surface: root.is-dark ? #111113 : #ffffff;
+    out property <color> bg-elevated: root.is-dark ? #18181b : #ffffff;
+    out property <color> bg-subtle: root.is-dark ? #1f1f23 : #f8fafc;
+    out property <color> bg-hover: root.is-dark ? #27272a : #f1f5f9;
+    out property <color> bg-active: root.is-dark ? #3f3f46 : #e2e8f0;
+    out property <color> bg-backdrop: root.is-dark ? #00000099 : #09090b66;
+
+    // Borders (1px crisp separation, no drop-shadows)
+    out property <color> border-subtle: root.is-dark ? #27272a : #e4e4e7;
+    out property <color> border-default: root.is-dark ? #3f3f46 : #d4d4d8;
+    out property <color> border-strong: root.is-dark ? #52525b : #a1a1aa;
+    out property <color> border-focus: root.is-dark ? #3b82f6 : #2563eb;
+
+    // Text
+    out property <color> text-primary: root.is-dark ? #fafafa : #09090b;
+    out property <color> text-secondary: root.is-dark ? #a1a1aa : #52525b;
+    out property <color> text-muted: #71717a;
+    out property <color> text-inverse: root.is-dark ? #09090b : #fafafa;
+
+    // Primary Action (High-contrast monochrome accent)
+    out property <color> accent-bg: root.is-dark ? #fafafa : #18181b;
+    out property <color> accent-bg-hover: root.is-dark ? #e4e4e7 : #27272a;
+    out property <color> accent-fg: root.is-dark ? #09090b : #fafafa;
+
+    // Semantic: Critical Error / Blocking
+    out property <color> danger-fg: root.is-dark ? #f87171 : #dc2626;
+    out property <color> danger-bg: root.is-dark ? #450a0a : #fef2f2;
+    out property <color> danger-border: root.is-dark ? #7f1d1d : #fecaca;
+    out property <color> danger-solid: root.is-dark ? #ef4444 : #b91c1c;
+    out property <color> danger-solid-hover: root.is-dark ? #dc2626 : #991b1b;
+
+    // Semantic: Reviewable Warning / Pending Base / Attention Pressure
+    out property <color> warning-fg: root.is-dark ? #fbbf24 : #b45309;
+    out property <color> warning-bg: root.is-dark ? #451a03 : #fffbeb;
+    out property <color> warning-border: root.is-dark ? #78350f : #fde68a;
+
+    // Semantic: Verified Production / Normal Status
+    out property <color> success-fg: root.is-dark ? #4ade80 : #15803d;
+    out property <color> success-bg: root.is-dark ? #052e16 : #f0fdf4;
+    out property <color> success-border: root.is-dark ? #14532d : #bbf7d0;
+
+    // Semantic: Simulation / Demo Mode (Strictly exclusive — never used outside simulation)
+    out property <color> sim-fg: root.is-dark ? #c4b5fd : #6d28d9;
+    out property <color> sim-bg: root.is-dark ? #2e1065 : #f5f3ff;
+    out property <color> sim-border: root.is-dark ? #5b21b6 : #ddd6fe;
+
+    // Semantic: Selection / Active Focus Tint
+    out property <color> info-fg: root.is-dark ? #60a5fa : #1d4ed8;
+    out property <color> info-bg: root.is-dark ? #172554 : #eff6ff;
+    out property <color> info-border: root.is-dark ? #1e40af : #bfdbfe;
+
+    // Spacing (4px base grid) & Radii
+    out property <length> space-1: 4px;
+    out property <length> space-2: 8px;
+    out property <length> space-3: 12px;
+    out property <length> space-4: 16px;
+    out property <length> space-6: 24px;
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 12px;
+    out property <length> radius-pill: 999px;
+
+    // Typography & Control Heights
+    out property <length> font-xs: 11px;
+    out property <length> font-sm: 12px;
+    out property <length> font-md: 13px;
+    out property <length> font-lg: 15px;
+    out property <length> font-xl: 18px;
+    out property <length> control-sm: 28px;
+    out property <length> control-md: 32px;
+    out property <length> control-lg: 36px;
+
+    // Adaptive Motion Durations
+    out property <duration> dur-micro:
+        root.motion-profile == MotionProfile.full ? 120ms :
+        (root.motion-profile == MotionProfile.reduced ? 60ms : 0ms);
+    out property <duration> dur-panel:
+        root.motion-profile == MotionProfile.full ? 180ms :
+        (root.motion-profile == MotionProfile.reduced ? 80ms : 0ms);
+}

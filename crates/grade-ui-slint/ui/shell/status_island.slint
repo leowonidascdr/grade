@@ -1,0 +1,181 @@
+// ui/shell/status_island.slint
+// Fixed 32px bottom global status island with redundant icon+text semantics and About trigger.
+
+import { Tokens } from "../tokens.slint";
+
+component StatusButton inherits Rectangle {
+    in property <string> label;
+    in property <string> accessible-name: root.label;
+    in property <bool> show-info-icon: false;
+
+    out property <bool> has-focus: focus-scope.has-focus;
+
+    callback clicked();
+
+    height: 24px;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus : transparent;
+    background: touch.has-hover || touch.pressed ? Tokens.bg-hover : transparent;
+
+    animate background { duration: Tokens.dur-micro; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: root.accessible-name;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus-scope.focus();
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        spacing: 6px;
+        alignment: center;
+
+        if root.show-info-icon: VerticalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("../icons/info.svg");
+                width: 12px;
+                height: 12px;
+                colorize: Tokens.text-secondary;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: Tokens.font-xs;
+            font-weight: 500;
+            vertical-alignment: center;
+            color: Tokens.text-secondary;
+        }
+    }
+}
+
+export component StatusIsland inherits Rectangle {
+    in property <string> editor-status-label: "TraceDraw: Desconectado";
+    in property <string> resource-status-label: "Recursos: Normal";
+    in property <string> license-status-label: "Licença: Fundação local";
+    in property <string> app-version: "0.1.0";
+
+    callback open-editor();
+    callback open-about();
+
+    height: 32px;
+    background: Tokens.bg-canvas;
+
+    // 1px top structural border
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 1px;
+        background: Tokens.border-subtle;
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        spacing: Tokens.space-3;
+        alignment: space-between;
+
+        // Left telemetry & status indicators (color + geometric mark + short text)
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: Tokens.space-3;
+                alignment: start;
+
+                VerticalLayout {
+                    alignment: center;
+                    StatusButton {
+                        label: "○ " + root.editor-status-label;
+                        accessible-name: "Abrir diagnóstico do editor: \{root.editor-status-label}";
+                        clicked => { root.open-editor(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 1px;
+                        height: 14px;
+                        background: Tokens.border-subtle;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: center;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 8px;
+                                height: 8px;
+                                border-radius: Tokens.radius-pill;
+                                background: Tokens.success-fg;
+                            }
+                        }
+
+                        Text {
+                            text: root.resource-status-label;
+                            font-size: Tokens.font-xs;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                            color: Tokens.text-secondary;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 1px;
+                        height: 14px;
+                        background: Tokens.border-subtle;
+                    }
+                }
+
+                Text {
+                    text: "◇ " + root.license-status-label;
+                    font-size: Tokens.font-xs;
+                    font-weight: 500;
+                    vertical-alignment: center;
+                    color: Tokens.text-secondary;
+                }
+            }
+        }
+
+        // Right version & mandatory Slint attribution trigger
+        VerticalLayout {
+            alignment: center;
+            StatusButton {
+                label: "v\{root.app-version} · Sobre";
+                accessible-name: "Sobre o Grade e atribuição Slint";
+                show-info-icon: true;
+                clicked => { root.open-about(); }
+            }
+        }
+    }
+}

@@ -1,0 +1,182 @@
+#![forbid(unsafe_code)]
+//! View-model coordinator for the UI-01 Global Shell.
+//!
+//! Keeps all navigation guards, explainable lock notices, theme/motion updates, and
+//! overlay transitions in Rust, leaving `.slint` strictly as reactive projection.
+
+use slint::ComponentHandle;
+
+use crate::{ActiveStage, AppBridge, MainWindow, MotionProfile, ThemeMode, Tokens, UtilityView};
+
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Explains why technical stages 2–4 remain locked until a project has at least one sized record (`PRJ-03`).
+pub const TECHNICAL_STAGE_LOCK_REASON: &str = "Adicione ao menos 1 registro com tamanho na etapa Demanda para liberar Peças e Regras, Conferência e Produção (PRJ-03).";
+
+/// Wires all `AppBridge` user intents to Rust handlers and initializes default shell copy.
+pub fn bind_shell_callbacks(window: &MainWindow) {
+    let bridge = window.global::<AppBridge>();
+    bridge.set_app_version(APP_VERSION.into());
+    bridge.set_technical_stage_lock_reason(TECHNICAL_STAGE_LOCK_REASON.into());
+    apply_utility_copy(&bridge, UtilityView::Projects);
+
+    let weak = window.as_weak();
+    bridge.on_request_navigate_stage(move |stage| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let bridge = window.global::<AppBridge>();
+        if stage != ActiveStage::Demand && !bridge.get_technical_stages_unlocked() {
+            let title = format!("Etapa bloqueada: {}", stage_label(stage));
+            bridge.set_stage_notice_title(title.into());
+            bridge.set_stage_notice_message(TECHNICAL_STAGE_LOCK_REASON.into());
+            return;
+        }
+        bridge.set_active_utility(UtilityView::None);
+        bridge.set_active_stage(stage);
+        clear_notice(&bridge);
+        apply_stage_copy(&bridge, stage);
+    });
+
+    let weak = window.as_weak();
+    bridge.on_request_open_utility(move |view| {
+        let Some(window) = weak.upgrade() else {
+            return;
+        };
+        let bridge = window.global::<AppBridge>();
+        bridge.set_active_utility(view);
+        clear_notice(&bridge);
+        apply_utility_copy(&bridge, view);
+    });
+
+    let weak = window.as_weak();
+    bridge.on_request_dismiss_notice(move || {
+        if let Some(window) = weak.upgrade() {
+            clear_notice(&window.global::<AppBridge>());
+        }
+    });
+
+    let weak = window.as_weak();
+    bridge.on_request_toggle_drawer(move || {
+        if let Some(window) = weak.upgrade() {
+            let bridge = window.global::<AppBridge>();
+            bridge.set_drawer_open(!bridge.get_drawer_open());
+        }
+    });
+
+    let weak = window.as_weak();
+    bridge.on_request_close_drawer(move || {
+        if let Some(window) = weak.upgrade() {
+            window.global::<AppBridge>().set_drawer_open(false);
+        }
+    });
+
+    let weak = window.as_weak();
+    bridge.on_request_open_about(move || {
+        if let Some(window) = weak.upgrade() {
+            window.global::<AppBridge>().set_about_dialog_open(true);
+        }
+    });
+
+    let weak = window.as_weak();
+    bridge.on_request_close_about(move || {
+        if let Some(window) = weak.upgrade() {
+            window.global::<AppBridge>().set_about_dialog_open(false);
+        }
+    });
+
+    let weak = window.as_weak();
+    bridge.on_request_set_theme(move |mode: ThemeMode| {
+        if let Some(window) = weak.upgrade() {
+            window.global::<Tokens>().set_theme_mode(mode);
+        }
+    });
+
+    let weak = window.as_weak();
+    bridge.on_request_set_motion(move |profile: MotionProfile| {
+        if let Some(window) = weak.upgrade() {
+            window.global::<Tokens>().set_motion_profile(profile);
+        }
+    });
+
+    let weak = window.as_weak();
+    bridge.on_request_blocked_explanation(move |title, reason| {
+        if let Some(window) = weak.upgrade() {
+            let bridge = window.global::<AppBridge>();
+            bridge.set_stage_notice_title(title);
+            bridge.set_stage_notice_message(reason);
+        }
+    });
+}
+
+fn clear_notice(bridge: &AppBridge<'_>) {
+    bridge.set_stage_notice_title("".into());
+    bridge.set_stage_notice_message("".into());
+}
+
+fn stage_label(stage: ActiveStage) -> &'static str {
+    match stage {
+        ActiveStage::Demand => "Demanda",
+        ActiveStage::Pieces => "Peças e Regras",
+        ActiveStage::Conference => "Conferência",
+        ActiveStage::Production => "Produção",
+    }
+}
+
+fn apply_stage_copy(bridge: &AppBridge<'_>, stage: ActiveStage) {
+    let (title, subtitle) = match stage {
+        ActiveStage::Demand => (
+            "Etapa 1 · Demanda",
+            "Porta de entrada do projeto (PRJ-03). A importação e a lista virtualizada entram nos cartões UI-05 e UI-06.",
+        ),
+        ActiveStage::Pieces => (
+            "Etapa 2 · Peças e Regras",
+            "Configuração geométrica, cobertura, áreas e personalização entram nos cartões UI-08 a UI-10.",
+        ),
+        ActiveStage::Conference => (
+            "Etapa 3 · Conferência",
+            "Prévia contextual, pré-voo e autorização de produção entram no cartão UI-11.",
+        ),
+        ActiveStage::Production => (
+            "Etapa 4 · Produção",
+            "Perfil de saída, fila virtualizada e reconciliação pós-queda entram nos cartões UI-12 a UI-14.",
+        ),
+    };
+    bridge.set_view_title(title.into());
+    bridge.set_view_subtitle(subtitle.into());
+}
+
+fn apply_utility_copy(bridge: &AppBridge<'_>, view: UtilityView) {
+    let (title, subtitle) = match view {
+        UtilityView::None => {
+            apply_stage_copy(bridge, bridge.get_active_stage());
+            return;
+        }
+        UtilityView::Projects => (
+            "Projetos",
+            "Fundação visual do Grade (UI-01). A listagem e a criação de projetos entram no cartão UI-03.",
+        ),
+        UtilityView::Catalog => (
+            "Catálogo de Vestimentas",
+            "Árvore compartilhada, busca hierárquica e rascunho transacional entram no cartão UI-04.",
+        ),
+        UtilityView::Measures => (
+            "Tamanhos e Medidas",
+            "Grupos de tamanhos, dimensões físicas e cálculo proporcional entram no cartão UI-07.",
+        ),
+        UtilityView::Models => (
+            "Biblioteca de Modelos",
+            "Revisões versionadas e consulta de modelos entram nos cartões UI-08 e UI-16.",
+        ),
+        UtilityView::Editor => (
+            "Editor e Diagnóstico",
+            "Conexão com TraceDraw (prioridade oficial), capacidades e modo simulação entram no cartão UI-02.",
+        ),
+        UtilityView::Preferences => (
+            "Preferências e Sobre",
+            "Configure tema e perfil de movimento em tempo real ou consulte a atribuição oficial do Slint.",
+        ),
+    };
+    bridge.set_view_title(title.into());
+    bridge.set_view_subtitle(subtitle.into());
+}

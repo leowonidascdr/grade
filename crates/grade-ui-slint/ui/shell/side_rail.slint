@@ -1,0 +1,162 @@
+// ui/shell/side_rail.slint
+// Fixed 64px global utility navigation rail with crisp SVG icons and 2px focus ring.
+
+import { Tokens } from "../tokens.slint";
+import { UtilityView } from "../contracts.slint";
+
+component RailItem inherits Rectangle {
+    in property <string> label;
+    in property <string> accessible-name;
+    in property <image> icon;
+    in property <bool> active: false;
+
+    out property <bool> has-focus: focus-scope.has-focus;
+
+    callback clicked();
+
+    width: 56px;
+    height: 48px;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : root.active ? Tokens.info-border : transparent;
+    background: root.active ? Tokens.info-bg
+        : (touch.has-hover || touch.pressed ? Tokens.bg-hover : transparent);
+
+    animate background { duration: Tokens.dur-micro; easing: ease-out; }
+    animate border-color { duration: Tokens.dur-micro; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: root.accessible-name;
+    accessible-item-selected: root.active;
+    accessible-action-default => {
+        root.clicked();
+    }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus-scope.focus();
+            root.clicked();
+        }
+    }
+
+    VerticalLayout {
+        padding-top: 6px;
+        padding-bottom: 5px;
+        spacing: 3px;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+            Image {
+                source: root.icon;
+                width: 18px;
+                height: 18px;
+                colorize: root.active ? Tokens.info-fg : Tokens.text-secondary;
+            }
+        }
+
+        Text {
+            text: root.label;
+            font-size: Tokens.font-xs;
+            font-weight: root.active ? 600 : 500;
+            horizontal-alignment: center;
+            overflow: elide;
+            color: root.active ? Tokens.info-fg : Tokens.text-secondary;
+        }
+    }
+}
+
+export component SideRail inherits Rectangle {
+    in property <UtilityView> active-utility: UtilityView.projects;
+
+    callback select-utility(UtilityView);
+
+    width: 64px;
+    background: Tokens.bg-canvas;
+
+    // 1px right structural border
+    Rectangle {
+        x: parent.width - 1px;
+        y: 0px;
+        width: 1px;
+        height: 100%;
+        background: Tokens.border-subtle;
+    }
+
+    VerticalLayout {
+        padding-top: Tokens.space-2;
+        padding-bottom: Tokens.space-2;
+        padding-left: Tokens.space-1;
+        padding-right: Tokens.space-1;
+        spacing: Tokens.space-1;
+
+        RailItem {
+            label: "Projetos";
+            accessible-name: "Projetos";
+            icon: @image-url("../icons/folder.svg");
+            active: root.active-utility == UtilityView.projects;
+            clicked => { root.select-utility(UtilityView.projects); }
+        }
+
+        RailItem {
+            label: "Catálogo";
+            accessible-name: "Catálogo de Vestimentas";
+            icon: @image-url("../icons/layers.svg");
+            active: root.active-utility == UtilityView.catalog;
+            clicked => { root.select-utility(UtilityView.catalog); }
+        }
+
+        RailItem {
+            label: "Tamanhos";
+            accessible-name: "Tamanhos e Medidas";
+            icon: @image-url("../icons/ruler.svg");
+            active: root.active-utility == UtilityView.measures;
+            clicked => { root.select-utility(UtilityView.measures); }
+        }
+
+        RailItem {
+            label: "Modelos";
+            accessible-name: "Biblioteca de Modelos";
+            icon: @image-url("../icons/book.svg");
+            active: root.active-utility == UtilityView.models;
+            clicked => { root.select-utility(UtilityView.models); }
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Tokens.border-subtle;
+        }
+
+        RailItem {
+            label: "Editor";
+            accessible-name: "Editor e Diagnóstico";
+            icon: @image-url("../icons/plug.svg");
+            active: root.active-utility == UtilityView.editor;
+            clicked => { root.select-utility(UtilityView.editor); }
+        }
+
+        RailItem {
+            label: "Pref.";
+            accessible-name: "Preferências e Sobre";
+            icon: @image-url("../icons/sliders.svg");
+            active: root.active-utility == UtilityView.preferences;
+            clicked => { root.select-utility(UtilityView.preferences); }
+        }
+    }
+}

@@ -1,0 +1,146 @@
+// ui/shell/about_dialog.slint
+// Modal About dialog displaying mandatory AboutSlint widget with guaranteed contrast
+// across all combinations of OS color scheme and user ThemeMode override, plus strict
+// keyboard focus capture and Tab/Shift+Tab trapping.
+
+import { AboutSlint, Palette } from "std-widgets.slint";
+import { Tokens } from "../tokens.slint";
+import { ButtonVariant, ButtonSize } from "../contracts.slint";
+import { GButton } from "../primitives/g_button.slint";
+
+export component GAboutDialog inherits Rectangle {
+    in property <string> app-version: "0.1.0";
+
+    callback close-requested();
+
+    forward-focus: footer-close;
+    background: Tokens.bg-backdrop;
+
+    init => {
+        footer-close.focus();
+    }
+
+    // Modal keyboard focus trap: Tab/Shift+Tab cycle strictly between the dialog's
+    // own close controls and never leak behind the backdrop.
+    modal-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-requested();
+                return accept;
+            }
+            if (event.text == Key.Tab || event.text == Key.Backtab) {
+                if (header-close.has-focus) {
+                    footer-close.focus();
+                } else {
+                    header-close.focus();
+                }
+                return accept;
+            }
+            return reject;
+        }
+
+        // Catch clicks outside the modal card so backdrop is modal
+        TouchArea {
+            clicked => { root.close-requested(); }
+        }
+
+        // Center card (crisp 1px border, zero drop-shadow, software-renderer safe)
+        Rectangle {
+            width: 440px;
+            height: 360px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: Tokens.border-default;
+            background: Tokens.bg-elevated;
+
+            // Prevent clicks inside card from closing the modal
+            TouchArea { }
+
+            VerticalLayout {
+                padding: Tokens.space-4;
+                spacing: Tokens.space-3;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Tokens.space-2;
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+
+                        Text {
+                            text: "Sobre o Grade";
+                            font-size: Tokens.font-xl;
+                            font-weight: 600;
+                            color: Tokens.text-primary;
+                        }
+
+                        Text {
+                            text: "Versão \{root.app-version} · Interface desktop nativa (Slint)";
+                            font-size: Tokens.font-sm;
+                            color: Tokens.text-secondary;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        header-close := GButton {
+                            label: "Fechar";
+                            accessible-name: "Fechar diálogo Sobre";
+                            variant: ButtonVariant.ghost;
+                            size: ButtonSize.sm;
+                            show-icon: true;
+                            icon: @image-url("../icons/x.svg");
+                            clicked => { root.close-requested(); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                Text {
+                    text: "Automatizador modular de gradeamento e personalização de vestimentas. Construído em Rust com renderização nativa por GPU e fallback por software (sem WebView ou Electron).";
+                    font-size: Tokens.font-md;
+                    color: Tokens.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                // Dedicated badge surface synced to Palette.color-scheme so AboutSlint's SVG
+                // logo and text remain legible under every OS x ThemeMode combination.
+                Rectangle {
+                    border-radius: Tokens.radius-md;
+                    border-width: 1px;
+                    border-color: Tokens.border-default;
+                    background: Palette.color-scheme == ColorScheme.dark ? #111113 : #ffffff;
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        alignment: center;
+                        AboutSlint { }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+
+                    footer-close := GButton {
+                        label: "Fechar";
+                        accessible-name: "Confirmar fechamento do diálogo Sobre";
+                        variant: ButtonVariant.primary;
+                        size: ButtonSize.md;
+                        clicked => { root.close-requested(); }
+                    }
+                }
+            }
+        }
+    }
+}
