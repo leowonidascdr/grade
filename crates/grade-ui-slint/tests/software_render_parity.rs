@@ -4,7 +4,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use grade_ui_slint::{
-    AppBridge, MotionProfile, OsColorScheme, ThemeMode, Tokens, create_main_window,
+    ActiveStage, AppBridge, MotionProfile, OsColorScheme, StatusPopoverKind, ThemeMode, Tokens,
+    UiSessionState, UtilityView, create_main_window,
 };
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PlatformError, WindowAdapter};
@@ -179,4 +180,63 @@ fn software_renderer_verifies_all_six_theme_combinations_about_slint_contrast_an
     let dark_1080 = render_frame(1920, 1080);
     assert_eq!(pixel_at(&dark_1080, 1920, 2, 2), (0x09, 0x09, 0x0b));
     assert_eq!(pixel_at(&dark_1080, 1920, 1850, 980), (0x11, 0x11, 0x13));
+
+    // 4. UI-02 EditorView, exclusive violet SimulationBanner, and StatusIslandPopover parity
+    // on the real CPU software renderer (Light and Dark themes).
+    bridge.set_technical_stages_unlocked(true);
+    bridge.invoke_request_open_utility(UtilityView::Editor);
+    tokens.set_theme_mode(ThemeMode::Light);
+    let editor_light = render_frame(1280, 720);
+    tokens.set_theme_mode(ThemeMode::Dark);
+    let editor_dark = render_frame(1280, 720);
+    assert_ne!(editor_light, editor_dark);
+
+    // Start Simulation Mode and open Conference stage -> pinned violet SimulationBanner must render
+    // exact sim-bg pixels (#f5f3ff Light / #2e1065 Dark) near top of workspace (x=100, y=82).
+    bridge.invoke_request_start_simulation();
+    assert_eq!(bridge.get_session_state(), UiSessionState::Simulated);
+    bridge.invoke_request_navigate_stage(ActiveStage::Conference);
+
+    tokens.set_theme_mode(ThemeMode::Light);
+    let sim_conf_light = render_frame(1280, 720);
+    assert_eq!(
+        pixel_at(&sim_conf_light, 1280, 700, 82),
+        (0xf5, 0xf3, 0xff),
+        "SimulationBanner in Light mode must render Tokens.sim-bg (#f5f3ff)"
+    );
+
+    tokens.set_theme_mode(ThemeMode::Dark);
+    let sim_conf_dark = render_frame(1280, 720);
+    assert_eq!(
+        pixel_at(&sim_conf_dark, 1280, 700, 82),
+        (0x2e, 0x10, 0x65),
+        "SimulationBanner in Dark mode must render Tokens.sim-bg (#2e1065)"
+    );
+
+    // Open Editor popover in StatusIsland -> elevated card (#18181b in Dark) must sit above the 32px bar
+    // while the bottom 32px StatusIsland canvas (#09090b) remains unobstructed.
+    bridge.invoke_request_toggle_status_popover(StatusPopoverKind::Editor);
+    let popover_dark = render_frame(1280, 720);
+    assert_ne!(sim_conf_dark, popover_dark);
+    assert_eq!(
+        pixel_at(&popover_dark, 1280, 24, 670),
+        (0x18, 0x18, 0x1b),
+        "StatusIslandPopover card must render Tokens.bg-elevated above the 32px bottom bar"
+    );
+    assert_eq!(
+        pixel_at(&popover_dark, 1280, 2, 710),
+        (0x09, 0x09, 0x0b),
+        "Bottom 32px StatusIsland must remain visible beneath StatusIslandPopover"
+    );
+
+    // Stop Simulation Mode -> violet banner disappears and surface returns to bg-surface (#111113 Dark).
+    bridge.invoke_request_close_status_popover();
+    bridge.invoke_request_stop_simulation();
+    assert_eq!(bridge.get_session_state(), UiSessionState::Disconnected);
+    let normal_conf_dark = render_frame(1280, 720);
+    assert_eq!(
+        pixel_at(&normal_conf_dark, 1280, 700, 82),
+        (0x11, 0x11, 0x13),
+        "After stopping Simulation Mode, top workspace must return to normal bg-surface"
+    );
 }

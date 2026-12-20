@@ -1,0 +1,620 @@
+// ui/views/editor_view.slint
+// UI-02 Editor & Diagnostics screen (PLG-01, PLG-04, LOT-04, Amendment 1.1, ADR-0002 v2).
+// Pure reactive projection: zero IPC or business rules in Slint.
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Tokens } from "../tokens.slint";
+import {
+    ButtonSize,
+    ButtonVariant,
+    CapabilityRow,
+    UiCapabilityStatus,
+    UiEditorKind,
+    UiSessionState,
+} from "../contracts.slint";
+import { GButton } from "../primitives/g_button.slint";
+import { GSegmentedThree } from "../primitives/g_segmented_tabs.slint";
+
+component SimulationToggleButton inherits Rectangle {
+    in property <bool> active: false;
+
+    callback clicked();
+
+    height: Tokens.control-md;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus : Tokens.sim-border;
+    background: root.active
+        ? (touch.has-hover ? Tokens.bg-hover : Tokens.sim-bg)
+        : (touch.has-hover ? Tokens.sim-bg : Tokens.bg-surface);
+
+    animate background { duration: Tokens.dur-micro; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: root.active ? "Encerrar modo simulação" : "Iniciar modo simulação";
+    accessible-action-default => { root.clicked(); }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus-scope.focus();
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        spacing: Tokens.space-2;
+        alignment: center;
+
+        Text {
+            text: root.active ? "◈ Encerrar simulação" : "◈ Iniciar simulação";
+            font-size: Tokens.font-md;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: Tokens.sim-fg;
+        }
+    }
+}
+
+component MetadataCell inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+
+    spacing: 2px;
+    horizontal-stretch: 1;
+
+    Text {
+        text: root.label;
+        font-size: Tokens.font-xs;
+        font-weight: 500;
+        color: Tokens.text-muted;
+    }
+
+    Text {
+        text: root.value;
+        font-size: Tokens.font-sm;
+        font-weight: 500;
+        font-family: "monospace";
+        color: Tokens.text-primary;
+        overflow: elide;
+    }
+}
+
+export component EditorView inherits VerticalLayout {
+    in property <UiEditorKind> selected-editor: UiEditorKind.tracedraw;
+    in property <UiSessionState> session-state: UiSessionState.disconnected;
+    in property <string> state-badge: "[DESCONECTADO]";
+    in property <string> status-detail: "";
+    in property <string> recovery-hint: "";
+    in property <string> last-known-step: "";
+    in property <string> engine-label: "—";
+    in property <string> connector-label: "—";
+    in property <string> contract-label: "Esperado 0.3.0-phase3";
+    in property <string> session-id: "—";
+    in property <string> last-ping-label: "—";
+    in property <string> stderr-log: "";
+    in property <[CapabilityRow]> capabilities: [];
+    in property <int> verified-count: 0;
+    in property <int> unverified-count: 0;
+    in property <int> unavailable-count: 0;
+    in property <bool> can-connect: true;
+    in property <string> connect-blocked-reason: "";
+
+    callback select-editor(UiEditorKind);
+    callback connect-editor();
+    callback disconnect-editor();
+    callback ping-editor();
+    callback reconnect-editor();
+    callback start-simulation();
+    callback stop-simulation();
+    callback explain-blocked(string, string);
+
+    spacing: Tokens.space-3;
+
+    // 1. Official priority editor selector (Amendment 1.1: 1. TraceDraw -> 2. CorelDRAW -> 3. Illustrator)
+    HorizontalLayout {
+        spacing: Tokens.space-3;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Tokens.space-1;
+
+            Text {
+                text: "Editor vetorial (ordem oficial de prioridade)";
+                font-size: Tokens.font-sm;
+                font-weight: 600;
+                color: Tokens.text-primary;
+            }
+
+            GSegmentedThree {
+                option-0: "TraceDraw (1.º)";
+                option-1: "CorelDRAW (2.º)";
+                option-2: "Illustrator (3.º)";
+                accessible-prefix: "Editor";
+                current-index: root.selected-editor == UiEditorKind.tracedraw ? 0
+                    : (root.selected-editor == UiEditorKind.coreldraw ? 1 : 2);
+                selected(idx) => {
+                    if (idx == 0) {
+                        root.select-editor(UiEditorKind.tracedraw);
+                    } else if (idx == 1) {
+                        root.select-editor(UiEditorKind.coreldraw);
+                    } else {
+                        root.select-editor(UiEditorKind.illustrator);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Session state card & explicit controls (1 primary monochrome action + violet simulation toggle)
+    Rectangle {
+        border-radius: Tokens.radius-lg;
+        border-width: 1px;
+        border-color: root.session-state == UiSessionState.simulated ? Tokens.sim-border
+            : root.session-state == UiSessionState.connected ? Tokens.success-border
+            : (root.session-state == UiSessionState.incompatible || root.session-state == UiSessionState.session_dropped)
+                ? Tokens.danger-border
+            : root.session-state == UiSessionState.unavailable ? Tokens.warning-border
+            : Tokens.border-default;
+        background: root.session-state == UiSessionState.simulated ? Tokens.sim-bg : Tokens.bg-subtle;
+
+        VerticalLayout {
+            padding: Tokens.space-4;
+            spacing: Tokens.space-3;
+
+            HorizontalLayout {
+                spacing: Tokens.space-3;
+                alignment: space-between;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Tokens.space-1;
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+                        alignment: start;
+
+                        // Redundant semantic badge (color + geometric symbol + short uppercase tag)
+                        Rectangle {
+                            border-radius: Tokens.radius-sm;
+                            border-width: 1px;
+                            border-color: root.session-state == UiSessionState.simulated ? Tokens.sim-border
+                                : root.session-state == UiSessionState.connected ? Tokens.success-border
+                                : (root.session-state == UiSessionState.incompatible || root.session-state == UiSessionState.session_dropped)
+                                    ? Tokens.danger-border
+                                : root.session-state == UiSessionState.unavailable ? Tokens.warning-border
+                                : root.session-state == UiSessionState.connecting ? Tokens.info-border
+                                : Tokens.border-default;
+                            background: root.session-state == UiSessionState.simulated ? Tokens.bg-surface
+                                : root.session-state == UiSessionState.connected ? Tokens.success-bg
+                                : (root.session-state == UiSessionState.incompatible || root.session-state == UiSessionState.session_dropped)
+                                    ? Tokens.danger-bg
+                                : root.session-state == UiSessionState.unavailable ? Tokens.warning-bg
+                                : root.session-state == UiSessionState.connecting ? Tokens.info-bg
+                                : Tokens.bg-surface;
+
+                            HorizontalLayout {
+                                padding-left: Tokens.space-2;
+                                padding-right: Tokens.space-2;
+                                padding-top: 2px;
+                                padding-bottom: 2px;
+                                spacing: 4px;
+
+                                Text {
+                                    text: root.session-state == UiSessionState.simulated ? "◈ " + root.state-badge
+                                        : root.session-state == UiSessionState.connected ? "● " + root.state-badge
+                                        : (root.session-state == UiSessionState.incompatible || root.session-state == UiSessionState.session_dropped)
+                                            ? "✕ " + root.state-badge
+                                        : root.session-state == UiSessionState.unavailable ? "▲ " + root.state-badge
+                                        : root.session-state == UiSessionState.connecting ? "◌ " + root.state-badge
+                                        : "○ " + root.state-badge;
+                                    font-size: Tokens.font-xs;
+                                    font-weight: 700;
+                                    color: root.session-state == UiSessionState.simulated ? Tokens.sim-fg
+                                        : root.session-state == UiSessionState.connected ? Tokens.success-fg
+                                        : (root.session-state == UiSessionState.incompatible || root.session-state == UiSessionState.session_dropped)
+                                            ? Tokens.danger-fg
+                                        : root.session-state == UiSessionState.unavailable ? Tokens.warning-fg
+                                        : root.session-state == UiSessionState.connecting ? Tokens.info-fg
+                                        : Tokens.text-secondary;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: root.selected-editor == UiEditorKind.tracedraw
+                                ? "TraceDraw (Worker Rust headless isolado)"
+                                : (root.selected-editor == UiEditorKind.coreldraw
+                                    ? "CorelDRAW (2.ª prioridade oficial)"
+                                    : "Adobe Illustrator (3.ª prioridade · expansão)");
+                            font-size: Tokens.font-md;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            color: Tokens.text-primary;
+                        }
+                    }
+
+                    Text {
+                        text: root.status-detail;
+                        font-size: Tokens.font-sm;
+                        color: root.session-state == UiSessionState.simulated ? Tokens.sim-fg : Tokens.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
+
+                // Action bar: single monochrome primary action + secondary disconnect + violet Simulation toggle
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    alignment: end;
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        if root.session-state == UiSessionState.session_dropped: GButton {
+                            label: "Reconectar e reconciliar";
+                            accessible-name: "Reconectar e reconciliar";
+                            variant: ButtonVariant.primary;
+                            size: ButtonSize.md;
+                            show-icon: true;
+                            icon: @image-url("../icons/plug.svg");
+                            clicked => { root.reconnect-editor(); }
+                        }
+
+                        if root.session-state == UiSessionState.connected: GButton {
+                            label: "Verificar sessão (Ping)";
+                            accessible-name: "Verificar sessão (Ping)";
+                            variant: ButtonVariant.primary;
+                            size: ButtonSize.md;
+                            clicked => { root.ping-editor(); }
+                        }
+
+                        if root.session-state != UiSessionState.connected && root.session-state != UiSessionState.session_dropped: GButton {
+                            label: root.session-state == UiSessionState.connecting ? "Conectando…"
+                                : (root.selected-editor == UiEditorKind.tracedraw ? "Conectar TraceDraw"
+                                    : (root.selected-editor == UiEditorKind.coreldraw ? "Conectar CorelDRAW" : "Conectar Illustrator"));
+                            accessible-name: "Conectar editor selecionado";
+                            variant: ButtonVariant.primary;
+                            size: ButtonSize.md;
+                            blocked: !root.can-connect;
+                            blocked-reason: root.connect-blocked-reason;
+                            show-icon: true;
+                            icon: root.can-connect ? @image-url("../icons/plug.svg") : @image-url("../icons/lock.svg");
+                            clicked => { root.connect-editor(); }
+                            blocked-clicked(reason) => {
+                                root.explain-blocked("Conexão indisponível", reason);
+                            }
+                        }
+                    }
+
+                    if root.session-state == UiSessionState.connected: VerticalLayout {
+                        alignment: center;
+                        GButton {
+                            label: "Desconectar";
+                            accessible-name: "Desconectar editor";
+                            variant: ButtonVariant.secondary;
+                            size: ButtonSize.md;
+                            clicked => { root.disconnect-editor(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        SimulationToggleButton {
+                            active: root.session-state == UiSessionState.simulated;
+                            clicked => {
+                                if (root.session-state == UiSessionState.simulated) {
+                                    root.stop-simulation();
+                                } else {
+                                    root.start-simulation();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Explicit PLG-04 session drop notice or recovery guidance
+            if root.recovery-hint != "": Rectangle {
+                border-radius: Tokens.radius-md;
+                border-width: 1px;
+                border-color: root.session-state == UiSessionState.session_dropped || root.session-state == UiSessionState.incompatible
+                    ? Tokens.danger-border
+                    : (root.session-state == UiSessionState.simulated ? Tokens.sim-border : Tokens.warning-border);
+                background: root.session-state == UiSessionState.session_dropped || root.session-state == UiSessionState.incompatible
+                    ? Tokens.danger-bg
+                    : (root.session-state == UiSessionState.simulated ? Tokens.bg-surface : Tokens.warning-bg);
+
+                HorizontalLayout {
+                    padding: Tokens.space-3;
+                    spacing: Tokens.space-2;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: root.session-state == UiSessionState.simulated
+                                ? @image-url("../icons/info.svg")
+                                : @image-url("../icons/alert-triangle.svg");
+                            width: 16px;
+                            height: 16px;
+                            colorize: root.session-state == UiSessionState.session_dropped || root.session-state == UiSessionState.incompatible
+                                ? Tokens.danger-fg
+                                : (root.session-state == UiSessionState.simulated ? Tokens.sim-fg : Tokens.warning-fg);
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+
+                        if root.last-known-step != "": Text {
+                            text: "Última etapa registrada: \{root.last-known-step}";
+                            font-size: Tokens.font-xs;
+                            font-weight: 700;
+                            color: Tokens.danger-fg;
+                        }
+
+                        Text {
+                            text: root.recovery-hint;
+                            font-size: Tokens.font-sm;
+                            color: Tokens.text-primary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Two-column diagnostic grid (Versions + Capabilities on left, sanitized stderr on right)
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: Tokens.space-3;
+
+        // Left column: Versions & negotiated capability manifest
+        Rectangle {
+            horizontal-stretch: 3;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: Tokens.border-default;
+            background: Tokens.bg-subtle;
+
+            VerticalLayout {
+                padding: Tokens.space-3;
+                spacing: Tokens.space-3;
+
+                // Versions & contract strip (monospace)
+                Rectangle {
+                    border-radius: Tokens.radius-md;
+                    border-width: 1px;
+                    border-color: Tokens.border-subtle;
+                    background: Tokens.bg-surface;
+
+                    VerticalLayout {
+                        padding: Tokens.space-3;
+                        spacing: Tokens.space-2;
+
+                        HorizontalLayout {
+                            spacing: Tokens.space-3;
+                            MetadataCell { label: "Motor / Editor"; value: root.engine-label; }
+                            MetadataCell { label: "Conector"; value: root.connector-label; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Tokens.space-3;
+                            MetadataCell { label: "Contrato IPC"; value: root.contract-label; }
+                            MetadataCell { label: "Sessão / Vivacidade"; value: root.session-id + " · " + root.last-ping-label; }
+                        }
+                    }
+                }
+
+                // Capability summary header
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Tokens.space-2;
+
+                    Text {
+                        text: "Matriz de capacidades negociadas (PLG-01 / D07)";
+                        font-size: Tokens.font-sm;
+                        font-weight: 600;
+                        color: Tokens.text-primary;
+                    }
+
+                    Text {
+                        text: "\{root.verified-count} confirmadas · \{root.unverified-count} não verificadas · \{root.unavailable-count} indisponíveis";
+                        font-size: Tokens.font-xs;
+                        font-family: "monospace";
+                        color: Tokens.text-secondary;
+                    }
+                }
+
+                if root.capabilities.length == 0: Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Tokens.radius-md;
+                    border-width: 1px;
+                    border-color: Tokens.border-subtle;
+                    background: Tokens.bg-surface;
+
+                    VerticalLayout {
+                        padding: Tokens.space-4;
+                        alignment: center;
+                        spacing: Tokens.space-1;
+
+                        Text {
+                            text: "Nenhuma capacidade negociada nesta sessão.";
+                            font-size: Tokens.font-sm;
+                            font-weight: 600;
+                            color: Tokens.text-primary;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "Conecte o TraceDraw para receber o manifesto real via diagnose_session ou inicie o Modo Simulação para visualizar o painel demonstrativo.";
+                            font-size: Tokens.font-xs;
+                            color: Tokens.text-secondary;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if root.capabilities.length > 0: ListView {
+                    vertical-stretch: 1;
+
+                    for cap in root.capabilities: Rectangle {
+                        height: 54px;
+                        background: transparent;
+
+                        Rectangle {
+                            x: 0px;
+                            y: 2px;
+                            width: parent.width - 12px;
+                            height: parent.height - 4px;
+                            border-radius: Tokens.radius-sm;
+                            border-width: 1px;
+                            border-color: Tokens.border-subtle;
+                            background: Tokens.bg-surface;
+
+                            HorizontalLayout {
+                                padding-left: Tokens.space-3;
+                                padding-right: Tokens.space-3;
+                                spacing: Tokens.space-3;
+                                alignment: space-between;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 1;
+                                    spacing: 2px;
+
+                                    HorizontalLayout {
+                                        spacing: Tokens.space-2;
+                                        alignment: start;
+
+                                        Text {
+                                            text: cap.label;
+                                            font-size: Tokens.font-sm;
+                                            font-weight: 600;
+                                            color: Tokens.text-primary;
+                                        }
+
+                                        Text {
+                                            text: cap.id;
+                                            font-size: Tokens.font-xs;
+                                            font-family: "monospace";
+                                            vertical-alignment: center;
+                                            color: Tokens.text-muted;
+                                        }
+                                    }
+
+                                    Text {
+                                        text: cap.note;
+                                        font-size: Tokens.font-xs;
+                                        color: Tokens.text-secondary;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+
+                                    Rectangle {
+                                        border-radius: Tokens.radius-sm;
+                                        border-width: 1px;
+                                        border-color: cap.status == UiCapabilityStatus.verified ? Tokens.success-border
+                                            : (cap.status == UiCapabilityStatus.unverified ? Tokens.warning-border : Tokens.danger-border);
+                                        background: cap.status == UiCapabilityStatus.verified ? Tokens.success-bg
+                                            : (cap.status == UiCapabilityStatus.unverified ? Tokens.warning-bg : Tokens.danger-bg);
+
+                                        HorizontalLayout {
+                                            padding-left: Tokens.space-2;
+                                            padding-right: Tokens.space-2;
+                                            padding-top: 2px;
+                                            padding-bottom: 2px;
+
+                                            Text {
+                                                text: (cap.status == UiCapabilityStatus.verified ? "✓ "
+                                                    : (cap.status == UiCapabilityStatus.unverified ? "△ " : "✕ ")) + cap.status-badge;
+                                                font-size: Tokens.font-xs;
+                                                font-weight: 700;
+                                                color: cap.status == UiCapabilityStatus.verified ? Tokens.success-fg
+                                                    : (cap.status == UiCapabilityStatus.unverified ? Tokens.warning-fg : Tokens.danger-fg);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Right column: Sanitized stderr diagnostic logs
+        Rectangle {
+            horizontal-stretch: 2;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: Tokens.border-default;
+            background: Tokens.bg-subtle;
+
+            VerticalLayout {
+                padding: Tokens.space-3;
+                spacing: Tokens.space-2;
+
+                Text {
+                    text: "Logs stderr sanitizados do conector";
+                    font-size: Tokens.font-sm;
+                    font-weight: 600;
+                    color: Tokens.text-primary;
+                }
+
+                Text {
+                    text: "Saída de diagnóstico isolada do canal JSON-RPC (stdout), sem códigos de controle.";
+                    font-size: Tokens.font-xs;
+                    color: Tokens.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Tokens.radius-md;
+                    border-width: 1px;
+                    border-color: Tokens.border-subtle;
+                    background: Tokens.bg-surface;
+
+                    ScrollView {
+                        width: 100%;
+                        height: 100%;
+
+                        VerticalLayout {
+                            padding: Tokens.space-3;
+                            alignment: start;
+
+                            Text {
+                                text: root.stderr-log == ""
+                                    ? "Nenhum registro de diagnóstico emitido pelo conector."
+                                    : root.stderr-log;
+                                font-size: Tokens.font-xs;
+                                font-family: "monospace";
+                                color: root.stderr-log == "" ? Tokens.text-muted : Tokens.text-primary;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

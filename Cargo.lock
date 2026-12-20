@@ -1886,6 +1886,7 @@ name = "grade-ui-slint"
 version = "0.1.0"
 dependencies = [
  "fontique",
+ "grade-connector-ipc",
  "i-slint-backend-testing",
  "slint",
  "slint-build",

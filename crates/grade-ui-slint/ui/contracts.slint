@@ -1,5 +1,5 @@
 // ui/contracts.slint
-// UI-01 hexagonal boundary contracts (pure projection + user intent callbacks).
+// UI-01 + UI-02 hexagonal boundary contracts (pure projection + user intent callbacks).
 
 import { ThemeMode, MotionProfile } from "tokens.slint";
 
@@ -33,8 +33,45 @@ export enum ButtonSize {
     lg,
 }
 
+export enum UiEditorKind {
+    tracedraw,
+    coreldraw,
+    illustrator,
+}
+
+export enum UiSessionState {
+    disconnected,
+    connecting,
+    simulated,
+    connected,
+    incompatible,
+    unavailable,
+    session_dropped,
+}
+
+export enum UiCapabilityStatus {
+    verified,
+    unverified,
+    unavailable,
+}
+
+export enum StatusPopoverKind {
+    none,
+    editor,
+    resources,
+    license,
+}
+
+export struct CapabilityRow {
+    id: string,
+    label: string,
+    status: UiCapabilityStatus,
+    status-badge: string,
+    note: string,
+}
+
 export global AppBridge {
-    // Shell state projected by Rust adapter (`shell_vm.rs`)
+    // Shell state projected by Rust adapters (`shell_vm.rs` / `editor_vm.rs`)
     in-out property <string> app-version: "0.1.0";
     in-out property <string> active-project-name: "Nenhum projeto aberto";
     in-out property <bool> technical-stages-unlocked: false;
@@ -47,8 +84,29 @@ export global AppBridge {
     in-out property <string> technical-stage-lock-reason: "";
     in-out property <bool> drawer-open: false;
     in-out property <bool> about-dialog-open: false;
+    in-out property <StatusPopoverKind> status-popover: StatusPopoverKind.none;
 
-    // Honest foundation status labels (no real editor or license calls in UI-01)
+    // Editor & Diagnostics state (UI-02: PLG-01, PLG-04, LOT-04)
+    in-out property <UiEditorKind> selected-editor: UiEditorKind.tracedraw;
+    in-out property <UiSessionState> session-state: UiSessionState.disconnected;
+    in-out property <string> editor-state-badge: "[DESCONECTADO]";
+    in-out property <string> editor-status-detail: "";
+    in-out property <string> editor-recovery-hint: "";
+    in-out property <string> editor-last-known-step: "";
+    in-out property <string> editor-engine-label: "—";
+    in-out property <string> editor-connector-label: "—";
+    in-out property <string> editor-contract-label: "Esperado 0.3.0-phase3";
+    in-out property <string> editor-session-id: "—";
+    in-out property <string> editor-last-ping-label: "—";
+    in-out property <string> editor-stderr-log: "";
+    in-out property <[CapabilityRow]> editor-capabilities: [];
+    in-out property <int> editor-verified-count: 0;
+    in-out property <int> editor-unverified-count: 0;
+    in-out property <int> editor-unavailable-count: 0;
+    in-out property <bool> editor-can-connect: true;
+    in-out property <string> editor-connect-blocked-reason: "";
+
+    // StatusIsland labels (truthful per milestone)
     in-out property <string> editor-status-label: "TraceDraw: Desconectado";
     in-out property <string> resource-status-label: "Recursos: Normal";
     in-out property <string> license-status-label: "Licença: Fundação local";
@@ -70,4 +128,16 @@ export global AppBridge {
     callback request-set-theme(ThemeMode);
     callback request-set-motion(MotionProfile);
     callback request-blocked-explanation(string, string);
+
+    // Intent callbacks handled in Rust (`editor_vm.rs`)
+    callback request-select-editor(UiEditorKind);
+    callback request-connect-editor();
+    callback request-disconnect-editor();
+    callback request-ping-editor();
+    callback request-reconnect-editor();
+    callback request-start-simulation();
+    callback request-stop-simulation();
+    callback request-toggle-status-popover(StatusPopoverKind);
+    callback request-close-status-popover();
+    callback request-trigger-simulated-action(string);
 }

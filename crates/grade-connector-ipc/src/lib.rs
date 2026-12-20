@@ -28,7 +28,7 @@ pub use protocol::{
 pub use supervisor::{
     ConnectorSession, DEFAULT_HANDSHAKE_TIMEOUT, DEFAULT_MAX_FRAME_BYTES, DEFAULT_REQUEST_TIMEOUT,
     ExportRequest, MeasuredExport, MeasuredInspection, MeasuredPlan, MeasuredPreview,
-    SessionConfig,
+    SessionConfig, sanitize_diagnostic_text,
 };
 pub use telemetry::{
     AdaptiveAction, CONSOLIDATED_ALERT_THRESHOLD_BYTES, LatencyStats, MIB, MemoryEvaluation,

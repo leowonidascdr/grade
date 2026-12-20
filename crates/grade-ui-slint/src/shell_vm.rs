@@ -6,7 +6,10 @@
 
 use slint::ComponentHandle;
 
-use crate::{ActiveStage, AppBridge, MainWindow, MotionProfile, ThemeMode, Tokens, UtilityView};
+use crate::{
+    ActiveStage, AppBridge, MainWindow, MotionProfile, StatusPopoverKind, ThemeMode, Tokens,
+    UtilityView,
+};
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -26,16 +29,25 @@ pub fn bind_shell_callbacks(window: &MainWindow) {
             return;
         };
         let bridge = window.global::<AppBridge>();
+        let had_popover = bridge.get_status_popover() != StatusPopoverKind::None;
+        bridge.set_status_popover(StatusPopoverKind::None);
         if stage != ActiveStage::Demand && !bridge.get_technical_stages_unlocked() {
             let title = format!("Etapa bloqueada: {}", stage_label(stage));
             bridge.set_stage_notice_title(title.into());
             bridge.set_stage_notice_message(TECHNICAL_STAGE_LOCK_REASON.into());
+            if had_popover {
+                window.invoke_restore_window_focus();
+            }
             return;
         }
+        let leaving_editor = bridge.get_active_utility() == UtilityView::Editor;
         bridge.set_active_utility(UtilityView::None);
         bridge.set_active_stage(stage);
         clear_notice(&bridge);
         apply_stage_copy(&bridge, stage);
+        if leaving_editor || had_popover {
+            window.invoke_restore_window_focus();
+        }
     });
 
     let weak = window.as_weak();
@@ -44,9 +56,15 @@ pub fn bind_shell_callbacks(window: &MainWindow) {
             return;
         };
         let bridge = window.global::<AppBridge>();
+        let prev_utility = bridge.get_active_utility();
+        let had_popover = bridge.get_status_popover() != StatusPopoverKind::None;
+        bridge.set_status_popover(StatusPopoverKind::None);
         bridge.set_active_utility(view);
         clear_notice(&bridge);
         apply_utility_copy(&bridge, view);
+        if had_popover || (prev_utility == UtilityView::Editor) != (view == UtilityView::Editor) {
+            window.invoke_restore_window_focus();
+        }
     });
 
     let weak = window.as_weak();
@@ -60,7 +78,15 @@ pub fn bind_shell_callbacks(window: &MainWindow) {
     bridge.on_request_toggle_drawer(move || {
         if let Some(window) = weak.upgrade() {
             let bridge = window.global::<AppBridge>();
-            bridge.set_drawer_open(!bridge.get_drawer_open());
+            let had_popover = bridge.get_status_popover() != StatusPopoverKind::None;
+            let opening = !bridge.get_drawer_open();
+            if opening {
+                bridge.set_status_popover(StatusPopoverKind::None);
+            }
+            bridge.set_drawer_open(opening);
+            if had_popover || !opening {
+                window.invoke_restore_window_focus();
+            }
         }
     });
 
@@ -74,7 +100,9 @@ pub fn bind_shell_callbacks(window: &MainWindow) {
     let weak = window.as_weak();
     bridge.on_request_open_about(move || {
         if let Some(window) = weak.upgrade() {
-            window.global::<AppBridge>().set_about_dialog_open(true);
+            let bridge = window.global::<AppBridge>();
+            bridge.set_status_popover(StatusPopoverKind::None);
+            bridge.set_about_dialog_open(true);
         }
     });
 
@@ -170,7 +198,7 @@ fn apply_utility_copy(bridge: &AppBridge<'_>, view: UtilityView) {
         ),
         UtilityView::Editor => (
             "Editor e Diagnóstico",
-            "Conexão com TraceDraw (prioridade oficial), capacidades e modo simulação entram no cartão UI-02.",
+            "Conecte o worker isolado do TraceDraw (prioridade oficial), consulte capacidades negociadas e gerencie o Modo Simulação (PLG-01 / PLG-04).",
         ),
         UtilityView::Preferences => (
             "Preferências e Sobre",
