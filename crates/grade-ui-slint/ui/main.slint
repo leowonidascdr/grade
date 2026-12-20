@@ -1,7 +1,8 @@
 // ui/main.slint
-// Global Shell entry point: SideRail (64px), TopBar (4-stage stepper), SimulationBanner,
-// Workspace views (UI-01 foundation + UI-02 EditorView), retractable GDrawer (320px),
-// complete StatusIsland (32px) with popovers, and GAboutDialog.
+// Global Shell entry point: SideRail (64px), TopBar (4-stage stepper + active rename),
+// SimulationBanner, Workspace views (UI-01 Preferences, UI-02 EditorView, UI-03 ProjectsView
+// & Stage 1 Demand entry), retractable GDrawer (320px), StatusIsland (32px) with popovers,
+// GAboutDialog, and UI-03 project modals (New, Rename, Delete).
 
 import { Tokens, OsColorScheme, ThemeMode, MotionProfile } from "tokens.slint";
 import {
@@ -10,6 +11,10 @@ import {
     ButtonSize,
     ButtonVariant,
     CapabilityRow,
+    DraftGarmentItem,
+    DraftSectionItem,
+    ProjectListItem,
+    SelectedGarmentPill,
     StatusPopoverKind,
     UiCapabilityStatus,
     UiEditorKind,
@@ -25,6 +30,12 @@ import { StatusIsland, StatusIslandPopover } from "shell/status_island.slint";
 import { SimulationBanner } from "shell/simulation_banner.slint";
 import { GAboutDialog } from "shell/about_dialog.slint";
 import { EditorView } from "views/editor_view.slint";
+import { ProjectsView } from "views/projects_view.slint";
+import {
+    DeleteProjectDialog,
+    NewProjectDialog,
+    RenameProjectDialog,
+} from "views/project_dialogs.slint";
 
 export {
     Tokens,
@@ -38,6 +49,10 @@ export {
     UiCapabilityStatus,
     StatusPopoverKind,
     CapabilityRow,
+    ProjectListItem,
+    DraftSectionItem,
+    DraftGarmentItem,
+    SelectedGarmentPill,
     AppBridge,
 }
 
@@ -49,6 +64,13 @@ export component MainWindow inherits Window {
     preferred-height: 760px;
     background: Tokens.bg-canvas;
     forward-focus: window-keys;
+
+    property <bool> any-modal-open:
+        AppBridge.about-dialog-open
+        || AppBridge.new-project-dialog-open
+        || AppBridge.rename-project-dialog-open
+        || AppBridge.delete-project-dialog-open;
+    property <int> modal-focus-tick: 0;
 
     public function restore-window-focus() {
         window-keys.focus();
@@ -67,6 +89,21 @@ export component MainWindow inherits Window {
 
         key-pressed(event) => {
             if (event.text == Key.Escape) {
+                if (AppBridge.delete-project-dialog-open) {
+                    AppBridge.request-close-delete-project-dialog();
+                    window-keys.focus();
+                    return accept;
+                }
+                if (AppBridge.rename-project-dialog-open) {
+                    AppBridge.request-close-rename-project-dialog();
+                    window-keys.focus();
+                    return accept;
+                }
+                if (AppBridge.new-project-dialog-open) {
+                    AppBridge.request-close-new-project-dialog();
+                    window-keys.focus();
+                    return accept;
+                }
                 if (AppBridge.about-dialog-open) {
                     AppBridge.request-close-about();
                     window-keys.focus();
@@ -87,7 +124,11 @@ export component MainWindow inherits Window {
                     return accept;
                 }
             }
-            if (!AppBridge.about-dialog-open
+            if (root.any-modal-open && window-keys.has-focus && (event.text == Key.Tab || event.text == Key.Backtab)) {
+                root.modal-focus-tick += 1;
+                return accept;
+            }
+            if (!root.any-modal-open
                 && (event.modifiers.control || event.modifiers.meta)) {
                 if (event.modifiers.shift && (event.text == "p" || event.text == "P")) {
                     AppBridge.request-toggle-drawer();
@@ -99,18 +140,28 @@ export component MainWindow inherits Window {
                 if (!event.modifiers.shift) {
                     if (event.text == "1") {
                         AppBridge.request-navigate-stage(ActiveStage.demand);
+                        window-keys.focus();
                         return accept;
                     }
                     if (event.text == "2") {
                         AppBridge.request-navigate-stage(ActiveStage.pieces);
+                        if (AppBridge.active-utility == UtilityView.none) {
+                            window-keys.focus();
+                        }
                         return accept;
                     }
                     if (event.text == "3") {
                         AppBridge.request-navigate-stage(ActiveStage.conference);
+                        if (AppBridge.active-utility == UtilityView.none) {
+                            window-keys.focus();
+                        }
                         return accept;
                     }
                     if (event.text == "4") {
                         AppBridge.request-navigate-stage(ActiveStage.production);
+                        if (AppBridge.active-utility == UtilityView.none) {
+                            window-keys.focus();
+                        }
                         return accept;
                     }
                 }
@@ -122,6 +173,7 @@ export component MainWindow inherits Window {
             spacing: 0px;
 
             TopBar {
+                has-active-project: AppBridge.has-active-project;
                 active-project-name: AppBridge.active-project-name;
                 active-stage: AppBridge.active-stage;
                 active-utility: AppBridge.active-utility;
@@ -129,6 +181,7 @@ export component MainWindow inherits Window {
                 drawer-open: AppBridge.drawer-open;
                 navigate-stage(stage) => { AppBridge.request-navigate-stage(stage); }
                 open-projects => { AppBridge.request-open-utility(UtilityView.projects); }
+                rename-active-project => { AppBridge.request-open-rename-active-project(); }
                 toggle-drawer => {
                     AppBridge.request-toggle-drawer();
                     if (!AppBridge.drawer-open) {
@@ -171,7 +224,7 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        // Contextual view header (1 primary monochrome action — Von Restorff)
+                        // Contextual view header (at most 1 primary monochrome action — Von Restorff)
                         HorizontalLayout {
                             spacing: Tokens.space-4;
                             alignment: space-between;
@@ -195,6 +248,17 @@ export component MainWindow inherits Window {
                                 }
                             }
 
+                            if AppBridge.active-utility == UtilityView.projects: VerticalLayout {
+                                alignment: center;
+                                GButton {
+                                    label: "+ Novo projeto";
+                                    accessible-name: "Criar novo projeto";
+                                    variant: ButtonVariant.primary;
+                                    size: ButtonSize.md;
+                                    clicked => { AppBridge.request-open-new-project-dialog(); }
+                                }
+                            }
+
                             if AppBridge.active-utility == UtilityView.none
                                 && AppBridge.session-state == UiSessionState.simulated
                                 && (AppBridge.active-stage == ActiveStage.conference || AppBridge.active-stage == ActiveStage.production): VerticalLayout {
@@ -212,10 +276,7 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            if AppBridge.active-utility != UtilityView.editor
-                                && !(AppBridge.active-utility == UtilityView.none
-                                    && AppBridge.session-state == UiSessionState.simulated
-                                    && (AppBridge.active-stage == ActiveStage.conference || AppBridge.active-stage == ActiveStage.production)): VerticalLayout {
+                            if AppBridge.active-utility == UtilityView.preferences: VerticalLayout {
                                 alignment: center;
                                 GButton {
                                     label: "Sobre e licença";
@@ -225,6 +286,22 @@ export component MainWindow inherits Window {
                                     show-icon: true;
                                     icon: @image-url("icons/info.svg");
                                     clicked => { AppBridge.request-open-about(); }
+                                }
+                            }
+
+                            if AppBridge.active-utility == UtilityView.none
+                                && AppBridge.active-stage == ActiveStage.demand
+                                && !AppBridge.has-active-project: VerticalLayout {
+                                alignment: center;
+                                GButton {
+                                    label: "Abrir projetos";
+                                    accessible-name: "Abrir tela de projetos";
+                                    variant: ButtonVariant.primary;
+                                    size: ButtonSize.md;
+                                    clicked => {
+                                        AppBridge.request-open-utility(UtilityView.projects);
+                                        window-keys.focus();
+                                    }
                                 }
                             }
                         }
@@ -304,6 +381,25 @@ export component MainWindow inherits Window {
                             }
                         }
 
+                        // UI-03 Projects screen (PRJ-01 / PRJ-02)
+                        if AppBridge.active-utility == UtilityView.projects: ProjectsView {
+                            vertical-stretch: 1;
+                            projects: AppBridge.projects-list;
+                            total-count: AppBridge.projects-total-count;
+                            search-query <=> AppBridge.projects-search-query;
+                            search-active: AppBridge.projects-search-active;
+                            busy: AppBridge.projects-busy;
+                            error-message: AppBridge.projects-error;
+                            search-changed(q) => { AppBridge.request-search-projects(q); }
+                            clear-search => { AppBridge.request-clear-project-search(); }
+                            retry-load => { AppBridge.request-retry-load-projects(); }
+                            open-new-project => { AppBridge.request-open-new-project-dialog(); }
+                            open-project(id) => { AppBridge.request-open-project(id); }
+                            open-rename-project(id, name) => { AppBridge.request-open-rename-project-dialog(id, name); }
+                            open-delete-project(id, name) => { AppBridge.request-open-delete-project-dialog(id, name); }
+                            explain-blocked(title, reason) => { AppBridge.request-blocked-explanation(title, reason); }
+                        }
+
                         // UI-02 Editor & Diagnostics screen
                         if AppBridge.active-utility == UtilityView.editor: EditorView {
                             vertical-stretch: 1;
@@ -335,8 +431,8 @@ export component MainWindow inherits Window {
                             explain-blocked(title, reason) => { AppBridge.request-blocked-explanation(title, reason); }
                         }
 
-                        // Foundation appearance, motion & focus cards (UI-01 views until UI-03..UI-15 replace them)
-                        if AppBridge.active-utility != UtilityView.editor: VerticalLayout {
+                        // UI-01 Preferences & About screen (Theme, Motion, GDrawer & PRJ-03 demonstration)
+                        if AppBridge.active-utility == UtilityView.preferences: VerticalLayout {
                             vertical-stretch: 1;
                             spacing: Tokens.space-4;
 
@@ -520,6 +616,221 @@ export component MainWindow inherits Window {
                                 vertical-stretch: 1;
                             }
                         }
+
+                        // Stage 1 — Demanda honest active-project entry card (full Demand list arrives in UI-05 / UI-06)
+                        if AppBridge.active-utility == UtilityView.none
+                            && AppBridge.active-stage == ActiveStage.demand: VerticalLayout {
+                            vertical-stretch: 1;
+                            spacing: Tokens.space-4;
+
+                            if !AppBridge.has-active-project: Rectangle {
+                                border-radius: Tokens.radius-lg;
+                                border-width: 1px;
+                                border-color: Tokens.border-default;
+                                background: Tokens.bg-subtle;
+
+                                VerticalLayout {
+                                    padding: Tokens.space-6;
+                                    spacing: Tokens.space-3;
+
+                                    Text {
+                                        text: "Nenhum projeto ativo na etapa Demanda";
+                                        font-size: Tokens.font-lg;
+                                        font-weight: 600;
+                                        color: Tokens.text-primary;
+                                    }
+
+                                    Text {
+                                        text: "Abra um projeto salvo ou crie um novo projeto em Projetos para registrar demanda e liberar as etapas técnicas (PRJ-01 / PRJ-03).";
+                                        font-size: Tokens.font-md;
+                                        color: Tokens.text-secondary;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            if AppBridge.has-active-project: Rectangle {
+                                vertical-stretch: 0;
+                                border-radius: Tokens.radius-lg;
+                                border-width: 1px;
+                                border-color: Tokens.border-default;
+                                background: Tokens.bg-subtle;
+
+                                VerticalLayout {
+                                    padding: Tokens.space-4;
+                                    spacing: Tokens.space-3;
+                                    alignment: start;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: Tokens.space-3;
+
+                                        VerticalLayout {
+                                            spacing: Tokens.space-1;
+                                            horizontal-stretch: 1;
+
+                                            Text {
+                                                text: AppBridge.active-project-name;
+                                                font-size: Tokens.font-lg;
+                                                font-weight: 600;
+                                                color: Tokens.text-primary;
+                                            }
+
+                                            Text {
+                                                text: AppBridge.active-project-client + " · " + AppBridge.active-project-editor-label;
+                                                font-size: Tokens.font-sm;
+                                                color: Tokens.text-secondary;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                border-radius: Tokens.radius-sm;
+                                                border-width: 1px;
+                                                border-color: AppBridge.technical-stages-unlocked ? Tokens.success-border : Tokens.warning-border;
+                                                background: AppBridge.technical-stages-unlocked ? Tokens.success-bg : Tokens.warning-bg;
+
+                                                HorizontalLayout {
+                                                    padding-left: Tokens.space-2;
+                                                    padding-right: Tokens.space-2;
+                                                    padding-top: 3px;
+                                                    padding-bottom: 3px;
+
+                                                    Text {
+                                                        text: AppBridge.technical-stages-unlocked
+                                                            ? "● [ETAPAS 2–4 LIBERADAS]"
+                                                            : "▲ [AGUARDANDO REGISTRO COM TAMANHO · PRJ-03]";
+                                                        font-size: Tokens.font-xs;
+                                                        font-weight: 700;
+                                                        color: AppBridge.technical-stages-unlocked ? Tokens.success-fg : Tokens.warning-fg;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 1px;
+                                        background: Tokens.border-subtle;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: Tokens.space-4;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 2px;
+                                            Text {
+                                                text: "Resumo real do projeto";
+                                                font-size: Tokens.font-xs;
+                                                font-weight: 600;
+                                                color: Tokens.text-muted;
+                                            }
+                                            Text {
+                                                text: AppBridge.active-project-stats-label;
+                                                font-size: Tokens.font-md;
+                                                font-family: "monospace";
+                                                color: Tokens.text-primary;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 2;
+                                            spacing: 2px;
+                                            Text {
+                                                text: "Vestimentas associadas";
+                                                font-size: Tokens.font-xs;
+                                                font-weight: 600;
+                                                color: Tokens.text-muted;
+                                            }
+                                            Text {
+                                                text: AppBridge.active-project-garments-label;
+                                                font-size: Tokens.font-sm;
+                                                color: Tokens.text-primary;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: AppBridge.active-project-description;
+                                        font-size: Tokens.font-sm;
+                                        color: Tokens.text-secondary;
+                                        wrap: word-wrap;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: Tokens.space-2;
+                                        alignment: start;
+
+                                        GButton {
+                                            label: "Renomear projeto";
+                                            accessible-name: "Renomear projeto a partir da etapa Demanda";
+                                            variant: ButtonVariant.secondary;
+                                            size: ButtonSize.sm;
+                                            clicked => { AppBridge.request-open-rename-active-project(); }
+                                        }
+
+                                        GButton {
+                                            label: "Voltar para Projetos";
+                                            accessible-name: "Voltar para tela de Projetos";
+                                            variant: ButtonVariant.ghost;
+                                            size: ButtonSize.sm;
+                                            clicked => {
+                                                AppBridge.request-open-utility(UtilityView.projects);
+                                                window-keys.focus();
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                vertical-stretch: 1;
+                            }
+                        }
+
+                        // Remaining milestone placeholders (Catalog UI-04, Measures UI-07, Models/Pieces/Conference/Production UI-08..UI-15)
+                        if AppBridge.active-utility != UtilityView.projects
+                            && AppBridge.active-utility != UtilityView.editor
+                            && AppBridge.active-utility != UtilityView.preferences
+                            && !(AppBridge.active-utility == UtilityView.none && AppBridge.active-stage == ActiveStage.demand): VerticalLayout {
+                            vertical-stretch: 1;
+                            spacing: Tokens.space-4;
+
+                            Rectangle {
+                                border-radius: Tokens.radius-lg;
+                                border-width: 1px;
+                                border-color: Tokens.border-default;
+                                background: Tokens.bg-subtle;
+
+                                VerticalLayout {
+                                    padding: Tokens.space-4;
+                                    spacing: Tokens.space-2;
+
+                                    Text {
+                                        text: AppBridge.view-title;
+                                        font-size: Tokens.font-lg;
+                                        font-weight: 600;
+                                        color: Tokens.text-primary;
+                                    }
+
+                                    Text {
+                                        text: AppBridge.has-active-project
+                                            ? "Projeto ativo: \{AppBridge.active-project-name} (\{AppBridge.active-project-stats-label}). A tela completa desta etapa será entregue no próximo cartão correspondente do marco UI."
+                                            : "A tela completa desta seção será entregue no próximo cartão correspondente do marco UI.";
+                                        font-size: Tokens.font-md;
+                                        color: Tokens.text-secondary;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                vertical-stretch: 1;
+                            }
+                        }
                     }
                 }
 
@@ -546,7 +857,7 @@ export component MainWindow inherits Window {
             }
         }
 
-        if AppBridge.status-popover != StatusPopoverKind.none && !AppBridge.about-dialog-open: StatusIslandPopover {
+        if AppBridge.status-popover != StatusPopoverKind.none && !root.any-modal-open: StatusIslandPopover {
             x: 0px;
             y: 0px;
             width: 100%;
@@ -586,8 +897,74 @@ export component MainWindow inherits Window {
             width: 100%;
             height: 100%;
             app-version: AppBridge.app-version;
+            focus-tick: root.modal-focus-tick;
             close-requested => {
                 AppBridge.request-close-about();
+                window-keys.focus();
+            }
+        }
+
+        if AppBridge.new-project-dialog-open: NewProjectDialog {
+            width: 100%;
+            height: 100%;
+            project-name <=> AppBridge.new-project-name;
+            project-client <=> AppBridge.new-project-client;
+            project-description <=> AppBridge.new-project-description;
+            editor-index: AppBridge.new-project-editor-index;
+            error-message: AppBridge.new-project-error;
+            catalog-path: AppBridge.draft-catalog-path;
+            can-go-back: AppBridge.draft-can-go-back;
+            sections: AppBridge.draft-sections;
+            garments: AppBridge.draft-garments;
+            selected-garments: AppBridge.draft-selected-garments;
+            contextual-item-name <=> AppBridge.contextual-item-name;
+            contextual-item-error: AppBridge.contextual-item-error;
+            catalog-notice: AppBridge.draft-catalog-notice;
+            busy: AppBridge.projects-busy;
+            focus-tick: root.modal-focus-tick;
+            clear-name-error => { AppBridge.request-clear-new-project-error(); }
+            clear-contextual-error => { AppBridge.request-clear-contextual-error(); }
+            set-catalog-notice(reason) => { AppBridge.request-set-draft-catalog-notice(reason); }
+            select-editor(idx) => { AppBridge.request-set-new-project-editor(idx); }
+            enter-section(id) => { AppBridge.request-draft-enter-section(id); }
+            go-back => { AppBridge.request-draft-go-back(); }
+            toggle-garment(id) => { AppBridge.request-draft-toggle-garment(id); }
+            remove-garment(id) => { AppBridge.request-draft-remove-garment(id); }
+            create-section => { AppBridge.request-draft-create-section(); }
+            create-garment => { AppBridge.request-draft-create-garment(); }
+            confirm => { AppBridge.request-confirm-new-project(); }
+            cancel => {
+                AppBridge.request-close-new-project-dialog();
+                window-keys.focus();
+            }
+        }
+
+        if AppBridge.rename-project-dialog-open: RenameProjectDialog {
+            width: 100%;
+            height: 100%;
+            target-name: AppBridge.rename-project-target-name;
+            new-name <=> AppBridge.rename-project-input;
+            error-message: AppBridge.rename-project-error;
+            busy: AppBridge.projects-busy;
+            focus-tick: root.modal-focus-tick;
+            clear-error => { AppBridge.request-clear-rename-error(); }
+            confirm => { AppBridge.request-confirm-rename-project(); }
+            cancel => {
+                AppBridge.request-close-rename-project-dialog();
+                window-keys.focus();
+            }
+        }
+
+        if AppBridge.delete-project-dialog-open: DeleteProjectDialog {
+            width: 100%;
+            height: 100%;
+            target-name: AppBridge.delete-project-target-name;
+            error-message: AppBridge.delete-project-error;
+            busy: AppBridge.projects-busy;
+            focus-tick: root.modal-focus-tick;
+            confirm => { AppBridge.request-confirm-delete-project(); }
+            cancel => {
+                AppBridge.request-close-delete-project-dialog();
                 window-keys.focus();
             }
         }

@@ -10,11 +10,16 @@ import { GButton } from "../primitives/g_button.slint";
 
 export component GAboutDialog inherits Rectangle {
     in property <string> app-version: "0.1.0";
+    in property <int> focus-tick: 0;
 
     callback close-requested();
 
     forward-focus: footer-close;
     background: Tokens.bg-backdrop;
+
+    changed focus-tick => {
+        footer-close.focus();
+    }
 
     init => {
         footer-close.focus();

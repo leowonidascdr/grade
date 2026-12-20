@@ -1,0 +1,484 @@
+// ui/views/projects_view.slint
+// UI-03 Projects screen (PRJ-01): saved SQLite projects list, instant case/accent-insensitive
+// name search (zero fake status filters), open/rename/delete actions, corrupted DB callout,
+// and truthful error/retry state.
+
+import { ListView } from "std-widgets.slint";
+import { Tokens } from "../tokens.slint";
+import { ButtonSize, ButtonVariant, ProjectListItem } from "../contracts.slint";
+import { GButton } from "../primitives/g_button.slint";
+import { GInput } from "../primitives/g_input.slint";
+
+export component ProjectsView inherits VerticalLayout {
+    in property <[ProjectListItem]> projects: [];
+    in property <int> total-count: 0;
+    in-out property <string> search-query: "";
+    in property <bool> search-active: false;
+    in property <bool> busy: false;
+    in property <string> error-message: "";
+
+    callback search-changed(string);
+    callback clear-search();
+    callback retry-load();
+    callback open-new-project();
+    callback open-project(string);
+    callback open-rename-project(string, string);
+    callback open-delete-project(string, string);
+    callback explain-blocked(string, string);
+
+    spacing: Tokens.space-3;
+
+    // 1. Search toolbar & real saved-project count (no artificial status filter pills)
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+
+        GInput {
+            horizontal-stretch: 1;
+            text <=> root.search-query;
+            placeholder: "Buscar projeto por nome…";
+            accessible-name: "Buscar projetos por nome";
+            edited(val) => { root.search-changed(val); }
+        }
+
+        if root.search-active: VerticalLayout {
+            alignment: center;
+            GButton {
+                label: "Limpar";
+                accessible-name: "Limpar campo de busca";
+                variant: ButtonVariant.secondary;
+                size: ButtonSize.md;
+                clicked => { root.clear-search(); }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                height: Tokens.control-md;
+                border-radius: Tokens.radius-sm;
+                border-width: 1px;
+                border-color: Tokens.border-subtle;
+                background: Tokens.bg-subtle;
+
+                HorizontalLayout {
+                    padding-left: Tokens.space-3;
+                    padding-right: Tokens.space-3;
+                    alignment: center;
+
+                    Text {
+                        text: root.busy ? "Atualizando…"
+                            : (root.search-active
+                                ? "\{root.projects.length} de \{root.total-count} projetos"
+                                : (root.total-count == 1 ? "1 projeto salvo" : "\{root.total-count} projetos salvos"));
+                        font-size: Tokens.font-sm;
+                        font-family: "monospace";
+                        color: Tokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Explicit workspace I/O error banner
+    if root.error-message != "": Rectangle {
+        border-radius: Tokens.radius-md;
+        border-width: 1px;
+        border-color: Tokens.danger-border;
+        background: Tokens.danger-bg;
+
+        HorizontalLayout {
+            padding: Tokens.space-3;
+            spacing: Tokens.space-2;
+
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../icons/alert-triangle.svg");
+                    width: 16px;
+                    height: 16px;
+                    colorize: Tokens.danger-fg;
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: "[ERRO] " + root.error-message;
+                font-size: Tokens.font-sm;
+                color: Tokens.danger-fg;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    // 2b. Truthful load-failure state when list could not be loaded (never falsely claims 0 saved projects)
+    if root.projects.length == 0 && !root.busy && root.error-message != "": Rectangle {
+        vertical-stretch: 1;
+        border-radius: Tokens.radius-lg;
+        border-width: 1px;
+        border-color: Tokens.danger-border;
+        background: Tokens.bg-subtle;
+
+        VerticalLayout {
+            padding: Tokens.space-6;
+            spacing: Tokens.space-3;
+            alignment: center;
+
+            Text {
+                text: "Não foi possível carregar os projetos deste workspace";
+                font-size: Tokens.font-lg;
+                font-weight: 600;
+                color: Tokens.text-primary;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: "Verifique o acesso ao banco local SQLite e tente novamente.";
+                font-size: Tokens.font-md;
+                color: Tokens.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                GButton {
+                    label: "Tentar novamente";
+                    accessible-name: "Tentar carregar projetos novamente";
+                    variant: ButtonVariant.secondary;
+                    size: ButtonSize.md;
+                    clicked => { root.retry-load(); }
+                }
+            }
+        }
+    }
+
+    // 3. Empty workspace state
+    if root.total-count == 0 && !root.busy && !root.search-active && root.error-message == "": Rectangle {
+        vertical-stretch: 1;
+        border-radius: Tokens.radius-lg;
+        border-width: 1px;
+        border-color: Tokens.border-default;
+        background: Tokens.bg-subtle;
+
+        VerticalLayout {
+            padding: Tokens.space-6;
+            spacing: Tokens.space-3;
+            alignment: center;
+
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 44px;
+                    height: 44px;
+                    border-radius: Tokens.radius-md;
+                    border-width: 1px;
+                    border-color: Tokens.border-default;
+                    background: Tokens.bg-surface;
+
+                    Image {
+                        width: 20px;
+                        height: 20px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        source: @image-url("../icons/folder.svg");
+                        colorize: Tokens.text-secondary;
+                    }
+                }
+            }
+
+            Text {
+                text: "Nenhum projeto salvo neste workspace";
+                font-size: Tokens.font-lg;
+                font-weight: 600;
+                color: Tokens.text-primary;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: "Cada projeto é salvo em um banco SQLite local isolado, compartilhando o catálogo de vestimentas. Use \"+ Novo projeto\" no topo ou o botão abaixo para começar.";
+                font-size: Tokens.font-md;
+                color: Tokens.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                GButton {
+                    label: "Criar primeiro projeto";
+                    accessible-name: "Criar primeiro projeto";
+                    variant: ButtonVariant.secondary;
+                    size: ButtonSize.md;
+                    clicked => { root.open-new-project(); }
+                }
+            }
+        }
+    }
+
+    // 4. Empty search result state with explicit Limpar busca action (PRJ-01)
+    if root.projects.length == 0 && !root.busy && root.search-active && root.error-message == "": Rectangle {
+        vertical-stretch: 1;
+        border-radius: Tokens.radius-lg;
+        border-width: 1px;
+        border-color: Tokens.border-default;
+        background: Tokens.bg-subtle;
+
+        VerticalLayout {
+            padding: Tokens.space-6;
+            spacing: Tokens.space-3;
+            alignment: center;
+
+            Text {
+                text: "Nenhum projeto encontrado para \"\{root.search-query}\"";
+                font-size: Tokens.font-lg;
+                font-weight: 600;
+                color: Tokens.text-primary;
+                horizontal-alignment: center;
+            }
+
+            Text {
+                text: "A busca compara o nome dos projetos ignorando maiúsculas e acentos. Limpe o filtro para listar todos os projetos salvos.";
+                font-size: Tokens.font-md;
+                color: Tokens.text-secondary;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                GButton {
+                    label: "Limpar busca";
+                    accessible-name: "Limpar busca de projetos";
+                    variant: ButtonVariant.secondary;
+                    size: ButtonSize.md;
+                    clicked => { root.clear-search(); }
+                }
+            }
+        }
+    }
+
+    // 5. Saved projects list (uniform card height + 12px scrollbar clearance)
+    if root.projects.length > 0: ListView {
+        vertical-stretch: 1;
+
+        for item in root.projects: Rectangle {
+            height: 100px;
+            background: transparent;
+
+            Rectangle {
+                x: 0px;
+                y: 4px;
+                width: parent.width - 12px;
+                height: parent.height - 8px;
+                border-radius: Tokens.radius-lg;
+                border-width: 1px;
+                border-color: item.has-error ? Tokens.danger-border
+                    : (item.is-active ? Tokens.info-border : Tokens.border-default);
+                background: item.is-active ? Tokens.info-bg : Tokens.bg-subtle;
+
+                HorizontalLayout {
+                    padding-left: Tokens.space-4;
+                    padding-right: Tokens.space-4;
+                    padding-top: Tokens.space-3;
+                    padding-bottom: Tokens.space-3;
+                    spacing: Tokens.space-4;
+                    alignment: space-between;
+
+                    // Left: Project identity, redundant semantic status badges, and honest stats
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        alignment: center;
+                        spacing: Tokens.space-1;
+
+                        HorizontalLayout {
+                            spacing: Tokens.space-2;
+                            alignment: start;
+
+                            Text {
+                                min-width: 0px;
+                                max-width: 440px;
+                                text: item.name;
+                                font-size: Tokens.font-lg;
+                                font-weight: 600;
+                                color: Tokens.text-primary;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+
+                            if item.is-active: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    border-radius: Tokens.radius-sm;
+                                    border-width: 1px;
+                                    border-color: Tokens.info-border;
+                                    background: Tokens.bg-surface;
+
+                                    HorizontalLayout {
+                                        padding-left: Tokens.space-2;
+                                        padding-right: Tokens.space-2;
+                                        padding-top: 2px;
+                                        padding-bottom: 2px;
+
+                                        Text {
+                                            text: "● ABERTO";
+                                            font-size: Tokens.font-xs;
+                                            font-weight: 700;
+                                            color: Tokens.info-fg;
+                                        }
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    border-radius: Tokens.radius-sm;
+                                    border-width: 1px;
+                                    border-color: item.status-kind == 3 ? Tokens.danger-border
+                                        : (item.status-kind == 2 ? Tokens.warning-border
+                                            : (item.status-kind == 1 ? Tokens.success-border : Tokens.border-default));
+                                    background: item.status-kind == 3 ? Tokens.danger-bg
+                                        : (item.status-kind == 2 ? Tokens.warning-bg
+                                            : (item.status-kind == 1 ? Tokens.success-bg : Tokens.bg-surface));
+
+                                    HorizontalLayout {
+                                        padding-left: Tokens.space-2;
+                                        padding-right: Tokens.space-2;
+                                        padding-top: 2px;
+                                        padding-bottom: 2px;
+
+                                        Text {
+                                            text: (item.status-kind == 3 ? "✕ "
+                                                : (item.status-kind == 2 ? "▲ "
+                                                    : (item.status-kind == 1 ? "● " : "○ "))) + item.status-badge;
+                                            font-size: Tokens.font-xs;
+                                            font-weight: 700;
+                                            color: item.status-kind == 3 ? Tokens.danger-fg
+                                                : (item.status-kind == 2 ? Tokens.warning-fg
+                                                    : (item.status-kind == 1 ? Tokens.success-fg : Tokens.text-secondary));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: Tokens.space-2;
+                            alignment: start;
+
+                            Text {
+                                min-width: 0px;
+                                max-width: 240px;
+                                text: item.client-label;
+                                font-size: Tokens.font-sm;
+                                color: Tokens.text-secondary;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: "·";
+                                font-size: Tokens.font-sm;
+                                color: Tokens.text-muted;
+                            }
+
+                            Text {
+                                text: item.editor-label;
+                                font-size: Tokens.font-sm;
+                                color: Tokens.text-secondary;
+                            }
+
+                            Text {
+                                text: "·";
+                                font-size: Tokens.font-sm;
+                                color: Tokens.text-muted;
+                            }
+
+                            Text {
+                                text: item.stats-label;
+                                font-size: Tokens.font-sm;
+                                font-family: "monospace";
+                                color: Tokens.text-primary;
+                            }
+                        }
+
+                        if item.has-error: Text {
+                            min-width: 0px;
+                            text: item.error-detail;
+                            font-size: Tokens.font-xs;
+                            color: Tokens.danger-fg;
+                            overflow: elide;
+                        }
+
+                        if !item.has-error && item.description != "": Text {
+                            min-width: 0px;
+                            text: item.description;
+                            font-size: Tokens.font-sm;
+                            color: Tokens.text-muted;
+                            overflow: elide;
+                        }
+                    }
+
+                    // Right: Explicit project actions (zero silent disabled buttons)
+                    VerticalLayout {
+                        alignment: center;
+                        HorizontalLayout {
+                            spacing: Tokens.space-2;
+                            alignment: end;
+
+                            GButton {
+                                label: item.is-active ? "Continuar" : "Abrir";
+                                accessible-name: "Abrir projeto \{item.name}";
+                                variant: ButtonVariant.secondary;
+                                size: ButtonSize.sm;
+                                blocked: item.has-error || root.busy;
+                                blocked-reason: item.has-error ? item.error-detail
+                                    : "Aguarde a operação atual do workspace terminar.";
+                                clicked => { root.open-project(item.id); }
+                                blocked-clicked(reason) => {
+                                    root.explain-blocked(
+                                        item.has-error ? "Projeto indisponível" : "Operação em andamento",
+                                        reason,
+                                    );
+                                }
+                            }
+
+                            GButton {
+                                label: "Renomear";
+                                accessible-name: "Renomear projeto \{item.name}";
+                                variant: ButtonVariant.ghost;
+                                size: ButtonSize.sm;
+                                blocked: item.has-error || root.busy;
+                                blocked-reason: item.has-error ? item.error-detail
+                                    : "Aguarde a operação atual do workspace terminar.";
+                                clicked => { root.open-rename-project(item.id, item.name); }
+                                blocked-clicked(reason) => {
+                                    root.explain-blocked(
+                                        item.has-error ? "Renomeação indisponível" : "Operação em andamento",
+                                        reason,
+                                    );
+                                }
+                            }
+
+                            GButton {
+                                label: "Excluir";
+                                accessible-name: "Excluir projeto \{item.name}";
+                                variant: ButtonVariant.ghost;
+                                size: ButtonSize.sm;
+                                blocked: root.busy;
+                                blocked-reason: "Aguarde a operação atual do workspace terminar.";
+                                clicked => { root.open-delete-project(item.id, item.name); }
+                                blocked-clicked(reason) => {
+                                    root.explain-blocked("Operação em andamento", reason);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

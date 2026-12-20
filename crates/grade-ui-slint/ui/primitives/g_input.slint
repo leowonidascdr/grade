@@ -1,0 +1,73 @@
+// ui/primitives/g_input.slint
+// Reusable single-line text input primitive: crisp 1px border, mandatory 2px focus ring,
+// explicit error border, and full Light/Dark Zinc parity (software-renderer safe).
+
+import { Tokens } from "../tokens.slint";
+
+export component GInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <string> accessible-name: "";
+    in property <bool> has-error: false;
+    in property <bool> enabled: true;
+    in property <length> control-height: Tokens.control-md;
+
+    out property <bool> has-focus: input.has-focus;
+    forward-focus: input;
+
+    callback edited(string);
+    callback accepted();
+
+    min-width: 120px;
+    horizontal-stretch: 1;
+    height: root.control-height;
+    border-radius: Tokens.radius-sm;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Tokens.border-focus
+        : (root.has-error ? Tokens.danger-border : Tokens.border-default);
+    background: root.enabled ? Tokens.bg-surface : Tokens.bg-subtle;
+    clip: true;
+
+    animate border-color { duration: Tokens.dur-micro; easing: ease-out; }
+
+    // Catch clicks inside padding margins to focus the inner TextInput cleanly.
+    TouchArea {
+        mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+        clicked => {
+            if (root.enabled) {
+                input.focus();
+            }
+        }
+    }
+
+    if root.text == "": Text {
+        x: Tokens.space-3;
+        y: 0px;
+        width: parent.width - Tokens.space-6;
+        height: parent.height;
+        text: root.placeholder;
+        font-size: Tokens.font-md;
+        color: Tokens.text-muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: Tokens.space-3;
+        y: 0px;
+        width: parent.width - Tokens.space-6;
+        height: parent.height;
+        text <=> root.text;
+        enabled: root.enabled;
+        single-line: true;
+        font-size: Tokens.font-md;
+        color: Tokens.text-primary;
+        selection-background-color: Tokens.info-bg;
+        selection-foreground-color: Tokens.info-fg;
+        vertical-alignment: center;
+        accessible-role: text-input;
+        accessible-label: root.accessible-name;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+    }
+}

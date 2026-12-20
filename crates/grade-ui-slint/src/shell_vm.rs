@@ -16,6 +16,9 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Explains why technical stages 2–4 remain locked until a project has at least one sized record (`PRJ-03`).
 pub const TECHNICAL_STAGE_LOCK_REASON: &str = "Adicione ao menos 1 registro com tamanho na etapa Demanda para liberar Peças e Regras, Conferência e Produção (PRJ-03).";
 
+/// Explains why technical stages 2–4 remain locked when no project is currently open (`PRJ-03`).
+pub const TECHNICAL_STAGE_LOCK_NO_PROJECT_REASON: &str = "Crie ou abra um projeto em Projetos e adicione ao menos 1 registro com tamanho na etapa Demanda para liberar Peças e Regras, Conferência e Produção (PRJ-03).";
+
 /// Wires all `AppBridge` user intents to Rust handlers and initializes default shell copy.
 pub fn bind_shell_callbacks(window: &MainWindow) {
     let bridge = window.global::<AppBridge>();
@@ -33,8 +36,14 @@ pub fn bind_shell_callbacks(window: &MainWindow) {
         bridge.set_status_popover(StatusPopoverKind::None);
         if stage != ActiveStage::Demand && !bridge.get_technical_stages_unlocked() {
             let title = format!("Etapa bloqueada: {}", stage_label(stage));
+            let reason = bridge.get_technical_stage_lock_reason();
+            let reason_str = if reason.is_empty() {
+                TECHNICAL_STAGE_LOCK_REASON.into()
+            } else {
+                reason
+            };
             bridge.set_stage_notice_title(title.into());
-            bridge.set_stage_notice_message(TECHNICAL_STAGE_LOCK_REASON.into());
+            bridge.set_stage_notice_message(reason_str);
             if had_popover {
                 window.invoke_restore_window_focus();
             }
@@ -101,6 +110,9 @@ pub fn bind_shell_callbacks(window: &MainWindow) {
     bridge.on_request_open_about(move || {
         if let Some(window) = weak.upgrade() {
             let bridge = window.global::<AppBridge>();
+            if any_modal_open(&bridge) {
+                return;
+            }
             bridge.set_status_popover(StatusPopoverKind::None);
             bridge.set_about_dialog_open(true);
         }
@@ -137,7 +149,14 @@ pub fn bind_shell_callbacks(window: &MainWindow) {
     });
 }
 
-fn clear_notice(bridge: &AppBridge<'_>) {
+pub(crate) fn any_modal_open(bridge: &AppBridge<'_>) -> bool {
+    bridge.get_about_dialog_open()
+        || bridge.get_new_project_dialog_open()
+        || bridge.get_rename_project_dialog_open()
+        || bridge.get_delete_project_dialog_open()
+}
+
+pub(crate) fn clear_notice(bridge: &AppBridge<'_>) {
     bridge.set_stage_notice_title("".into());
     bridge.set_stage_notice_message("".into());
 }
@@ -151,7 +170,7 @@ fn stage_label(stage: ActiveStage) -> &'static str {
     }
 }
 
-fn apply_stage_copy(bridge: &AppBridge<'_>, stage: ActiveStage) {
+pub(crate) fn apply_stage_copy(bridge: &AppBridge<'_>, stage: ActiveStage) {
     let (title, subtitle) = match stage {
         ActiveStage::Demand => (
             "Etapa 1 · Demanda",
@@ -174,7 +193,7 @@ fn apply_stage_copy(bridge: &AppBridge<'_>, stage: ActiveStage) {
     bridge.set_view_subtitle(subtitle.into());
 }
 
-fn apply_utility_copy(bridge: &AppBridge<'_>, view: UtilityView) {
+pub(crate) fn apply_utility_copy(bridge: &AppBridge<'_>, view: UtilityView) {
     let (title, subtitle) = match view {
         UtilityView::None => {
             apply_stage_copy(bridge, bridge.get_active_stage());
@@ -182,7 +201,7 @@ fn apply_utility_copy(bridge: &AppBridge<'_>, view: UtilityView) {
         }
         UtilityView::Projects => (
             "Projetos",
-            "Fundação visual do Grade (UI-01). A listagem e a criação de projetos entram no cartão UI-03.",
+            "Abra um projeto salvo, busque por nome ou crie uma nova estrutura inicial (PRJ-01 / PRJ-02).",
         ),
         UtilityView::Catalog => (
             "Catálogo de Vestimentas",
