@@ -525,8 +525,9 @@ fn keyboard_tab_traversal_moves_focus_across_shell_controls_and_activates_on_ent
         "Tab + Return on Theme segmented tab must switch to Dark mode"
     );
 
-    // Continue Tab through Motion tabs (3), workspace buttons (2), StatusIsland editor (1) and About (1).
-    for _ in 0..7 {
+    // Continue Tab through Motion tabs (3), workspace buttons (2), StatusIsland pills
+    // (editor, resources, license = 3) and About (1).
+    for _ in 0..9 {
         send_key(&window, Key::Tab);
     }
     send_key(&window, Key::Return);
@@ -573,11 +574,18 @@ fn ui_slint_files_forbid_drop_shadow_backdrop_blur_and_misused_simulation_violet
             path.display()
         );
 
-        let is_tokens = path.file_name().and_then(|n| n.to_str()) == Some("tokens.slint");
-        if !is_tokens {
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let simulation_violet_allowed = matches!(
+            file_name,
+            "tokens.slint"
+                | "simulation_banner.slint"
+                | "editor_view.slint"
+                | "status_island.slint"
+        );
+        if !simulation_violet_allowed {
             assert!(
                 !code_only.contains("Tokens.sim-"),
-                "{} must not use simulation violet tokens outside Simulation Mode (UI-02+)",
+                "{} must not use simulation violet tokens outside authorized Simulation Mode components",
                 path.display()
             );
         }

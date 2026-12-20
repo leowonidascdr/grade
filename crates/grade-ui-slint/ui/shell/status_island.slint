@@ -1,12 +1,26 @@
 // ui/shell/status_island.slint
-// Fixed 32px bottom global status island with redundant icon+text semantics and About trigger.
+// Complete 32px bottom global status island (`GStatusIsland`) + anchored informative popovers
+// for Editor, Resources, and License (UI Spec §2.3 & §6.3). Software-renderer safe.
 
 import { Tokens } from "../tokens.slint";
+import {
+    ButtonSize,
+    ButtonVariant,
+    StatusPopoverKind,
+    UiSessionState,
+} from "../contracts.slint";
+import { GButton } from "../primitives/g_button.slint";
 
-component StatusButton inherits Rectangle {
+component StatusPillButton inherits Rectangle {
     in property <string> label;
     in property <string> accessible-name: root.label;
+    in property <bool> active: false;
     in property <bool> show-info-icon: false;
+    in property <bool> show-dot: false;
+    in property <color> dot-color: Tokens.success-fg;
+    in property <color> pill-fg: Tokens.text-secondary;
+    in property <color> pill-bg: transparent;
+    in property <color> pill-border: transparent;
 
     out property <bool> has-focus: focus-scope.has-focus;
 
@@ -15,8 +29,10 @@ component StatusButton inherits Rectangle {
     height: 24px;
     border-radius: Tokens.radius-sm;
     border-width: focus-scope.has-focus ? 2px : 1px;
-    border-color: focus-scope.has-focus ? Tokens.border-focus : transparent;
-    background: touch.has-hover || touch.pressed ? Tokens.bg-hover : transparent;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : root.active ? Tokens.border-default : root.pill-border;
+    background: root.active ? Tokens.bg-hover
+        : (touch.has-hover || touch.pressed ? Tokens.bg-hover : root.pill-bg);
 
     animate background { duration: Tokens.dur-micro; easing: ease-out; }
 
@@ -56,7 +72,17 @@ component StatusButton inherits Rectangle {
                 source: @image-url("../icons/info.svg");
                 width: 12px;
                 height: 12px;
-                colorize: Tokens.text-secondary;
+                colorize: root.pill-fg;
+            }
+        }
+
+        if root.show-dot: VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 8px;
+                height: 8px;
+                border-radius: Tokens.radius-pill;
+                background: root.dot-color;
             }
         }
 
@@ -65,18 +91,20 @@ component StatusButton inherits Rectangle {
             font-size: Tokens.font-xs;
             font-weight: 500;
             vertical-alignment: center;
-            color: Tokens.text-secondary;
+            color: root.pill-fg;
         }
     }
 }
 
 export component StatusIsland inherits Rectangle {
+    in property <UiSessionState> session-state: UiSessionState.disconnected;
+    in property <StatusPopoverKind> active-popover: StatusPopoverKind.none;
     in property <string> editor-status-label: "TraceDraw: Desconectado";
     in property <string> resource-status-label: "Recursos: Normal";
     in property <string> license-status-label: "Licença: Fundação local";
     in property <string> app-version: "0.1.0";
 
-    callback open-editor();
+    callback toggle-popover(StatusPopoverKind);
     callback open-about();
 
     height: 32px;
@@ -97,19 +125,39 @@ export component StatusIsland inherits Rectangle {
         spacing: Tokens.space-3;
         alignment: space-between;
 
-        // Left telemetry & status indicators (color + geometric mark + short text)
+        // Left telemetry & status indicators (color + geometric symbol + short text)
         VerticalLayout {
             alignment: center;
             HorizontalLayout {
-                spacing: Tokens.space-3;
+                spacing: Tokens.space-2;
                 alignment: start;
 
                 VerticalLayout {
                     alignment: center;
-                    StatusButton {
-                        label: "○ " + root.editor-status-label;
-                        accessible-name: "Abrir diagnóstico do editor: \{root.editor-status-label}";
-                        clicked => { root.open-editor(); }
+                    StatusPillButton {
+                        label: (root.session-state == UiSessionState.simulated ? "◈ "
+                            : root.session-state == UiSessionState.connected ? "● "
+                            : (root.session-state == UiSessionState.incompatible || root.session-state == UiSessionState.session_dropped) ? "✕ "
+                            : root.session-state == UiSessionState.unavailable ? "▲ "
+                            : root.session-state == UiSessionState.connecting ? "◌ "
+                            : "○ ") + root.editor-status-label;
+                        accessible-name: "Status do editor: \{root.editor-status-label}";
+                        active: root.active-popover == StatusPopoverKind.editor;
+                        pill-fg: root.session-state == UiSessionState.simulated ? Tokens.sim-fg
+                            : root.session-state == UiSessionState.connected ? Tokens.success-fg
+                            : (root.session-state == UiSessionState.incompatible || root.session-state == UiSessionState.session_dropped) ? Tokens.danger-fg
+                            : root.session-state == UiSessionState.unavailable ? Tokens.warning-fg
+                            : root.session-state == UiSessionState.connecting ? Tokens.info-fg
+                            : Tokens.text-secondary;
+                        pill-bg: root.session-state == UiSessionState.simulated ? Tokens.sim-bg
+                            : (root.session-state == UiSessionState.incompatible || root.session-state == UiSessionState.session_dropped) ? Tokens.danger-bg
+                            : root.session-state == UiSessionState.unavailable ? Tokens.warning-bg
+                            : transparent;
+                        pill-border: root.session-state == UiSessionState.simulated ? Tokens.sim-border
+                            : (root.session-state == UiSessionState.incompatible || root.session-state == UiSessionState.session_dropped) ? Tokens.danger-border
+                            : root.session-state == UiSessionState.unavailable ? Tokens.warning-border
+                            : transparent;
+                        clicked => { root.toggle-popover(StatusPopoverKind.editor); }
                     }
                 }
 
@@ -124,27 +172,13 @@ export component StatusIsland inherits Rectangle {
 
                 VerticalLayout {
                     alignment: center;
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: center;
-
-                        VerticalLayout {
-                            alignment: center;
-                            Rectangle {
-                                width: 8px;
-                                height: 8px;
-                                border-radius: Tokens.radius-pill;
-                                background: Tokens.success-fg;
-                            }
-                        }
-
-                        Text {
-                            text: root.resource-status-label;
-                            font-size: Tokens.font-xs;
-                            font-weight: 500;
-                            vertical-alignment: center;
-                            color: Tokens.text-secondary;
-                        }
+                    StatusPillButton {
+                        label: root.resource-status-label;
+                        accessible-name: "Status de recursos: \{root.resource-status-label}";
+                        active: root.active-popover == StatusPopoverKind.resources;
+                        show-dot: true;
+                        dot-color: Tokens.success-fg;
+                        clicked => { root.toggle-popover(StatusPopoverKind.resources); }
                     }
                 }
 
@@ -157,12 +191,14 @@ export component StatusIsland inherits Rectangle {
                     }
                 }
 
-                Text {
-                    text: "◇ " + root.license-status-label;
-                    font-size: Tokens.font-xs;
-                    font-weight: 500;
-                    vertical-alignment: center;
-                    color: Tokens.text-secondary;
+                VerticalLayout {
+                    alignment: center;
+                    StatusPillButton {
+                        label: "◇ " + root.license-status-label;
+                        accessible-name: "Status de licença: \{root.license-status-label}";
+                        active: root.active-popover == StatusPopoverKind.license;
+                        clicked => { root.toggle-popover(StatusPopoverKind.license); }
+                    }
                 }
             }
         }
@@ -170,12 +206,308 @@ export component StatusIsland inherits Rectangle {
         // Right version & mandatory Slint attribution trigger
         VerticalLayout {
             alignment: center;
-            StatusButton {
+            StatusPillButton {
                 label: "v\{root.app-version} · Sobre";
                 accessible-name: "Sobre o Grade e atribuição Slint";
                 show-info-icon: true;
                 clicked => { root.open-about(); }
             }
         }
+    }
+}
+
+export component StatusIslandPopover inherits Rectangle {
+    in property <StatusPopoverKind> kind: StatusPopoverKind.none;
+    in property <UiSessionState> session-state: UiSessionState.disconnected;
+    in property <string> editor-state-badge: "[DESCONECTADO]";
+    in property <string> editor-status-detail: "";
+    in property <string> editor-contract-label: "";
+    in property <int> verified-count: 0;
+    in property <int> unverified-count: 0;
+    in property <int> unavailable-count: 0;
+    in property <bool> can-connect: true;
+    in property <string> connect-blocked-reason: "";
+
+    callback close-requested();
+    callback open-editor-view();
+    callback connect-editor();
+    callback disconnect-editor();
+    callback reconnect-editor();
+    callback start-simulation();
+    callback stop-simulation();
+    callback open-about();
+    callback explain-blocked(string, string);
+
+    forward-focus: close-btn;
+    background: transparent;
+
+    init => {
+        close-btn.focus();
+    }
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-requested();
+                return accept;
+            }
+            return reject;
+        }
+
+        // Click outside popover closes it cleanly without blocking the bottom 32px StatusIsland
+        TouchArea {
+            clicked => { root.close-requested(); }
+        }
+
+        // Anchored bottom-left card right above the 32px StatusIsland (zero drop-shadow)
+        Rectangle {
+            width: 420px;
+            x: root.kind == StatusPopoverKind.editor ? 12px
+                : (root.kind == StatusPopoverKind.resources ? 180px : 320px);
+            y: parent.height - self.height - 8px;
+            height: popover-content.preferred-height;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: root.kind == StatusPopoverKind.editor && root.session-state == UiSessionState.simulated
+                ? Tokens.sim-border
+                : Tokens.border-default;
+            background: Tokens.bg-elevated;
+
+            // Absorb interior clicks so backdrop TouchArea does not dismiss
+            TouchArea { }
+
+            popover-content := VerticalLayout {
+                padding: Tokens.space-4;
+                spacing: Tokens.space-3;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Tokens.space-2;
+
+                    Text {
+                        text: root.kind == StatusPopoverKind.editor ? "Sessão do Editor"
+                            : (root.kind == StatusPopoverKind.resources ? "Pressão de Recursos" : "Estado da Licença");
+                        font-size: Tokens.font-md;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                        color: Tokens.text-primary;
+                    }
+
+                    close-btn := GButton {
+                        label: "Fechar";
+                        accessible-name: "Fechar resumo de status";
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.sm;
+                        show-icon: true;
+                        icon: @image-url("../icons/x.svg");
+                        clicked => { root.close-requested(); }
+                    }
+                }
+
+            Rectangle {
+                height: 1px;
+                background: Tokens.border-subtle;
+            }
+
+            if root.kind == StatusPopoverKind.editor: VerticalLayout {
+                spacing: Tokens.space-3;
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    alignment: space-between;
+
+                    Text {
+                        text: (root.session-state == UiSessionState.simulated ? "◈ "
+                            : root.session-state == UiSessionState.connected ? "● "
+                            : (root.session-state == UiSessionState.incompatible || root.session-state == UiSessionState.session_dropped) ? "✕ "
+                            : root.session-state == UiSessionState.unavailable ? "▲ "
+                            : root.session-state == UiSessionState.connecting ? "◌ "
+                            : "○ ") + root.editor-state-badge;
+                        font-size: Tokens.font-xs;
+                        font-weight: 700;
+                        color: root.session-state == UiSessionState.simulated ? Tokens.sim-fg
+                            : root.session-state == UiSessionState.connected ? Tokens.success-fg
+                            : (root.session-state == UiSessionState.incompatible || root.session-state == UiSessionState.session_dropped) ? Tokens.danger-fg
+                            : root.session-state == UiSessionState.unavailable ? Tokens.warning-fg
+                            : Tokens.text-secondary;
+                    }
+
+                    Text {
+                        text: root.editor-contract-label;
+                        font-size: Tokens.font-xs;
+                        font-family: "monospace";
+                        color: Tokens.text-muted;
+                    }
+                }
+
+                Text {
+                    text: root.editor-status-detail;
+                    font-size: Tokens.font-sm;
+                    color: Tokens.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                Text {
+                    text: "Capacidades: \{root.verified-count} confirmadas · \{root.unverified-count} não verificadas · \{root.unavailable-count} indisponíveis";
+                    font-size: Tokens.font-xs;
+                    font-family: "monospace";
+                    color: Tokens.text-muted;
+                }
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    alignment: start;
+
+                    GButton {
+                        label: "Abrir diagnóstico";
+                        accessible-name: "Abrir tela Editor e Diagnóstico";
+                        variant: ButtonVariant.primary;
+                        size: ButtonSize.sm;
+                        clicked => { root.open-editor-view(); }
+                    }
+
+                    if root.session-state == UiSessionState.connected: GButton {
+                        label: "Desconectar";
+                        accessible-name: "Desconectar pelo resumo de status";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.sm;
+                        clicked => { root.disconnect-editor(); }
+                    }
+
+                    if root.session-state == UiSessionState.session_dropped: GButton {
+                        label: "Reconectar";
+                        accessible-name: "Reconectar pelo resumo de status";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.sm;
+                        clicked => { root.reconnect-editor(); }
+                    }
+
+                    if root.session-state != UiSessionState.connected && root.session-state != UiSessionState.session_dropped: GButton {
+                        label: "Conectar";
+                        accessible-name: "Conectar pelo resumo de status";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.sm;
+                        blocked: !root.can-connect;
+                        blocked-reason: root.connect-blocked-reason;
+                        clicked => { root.connect-editor(); }
+                        blocked-clicked(reason) => {
+                            root.explain-blocked("Conexão indisponível", reason);
+                        }
+                    }
+
+                    Rectangle {
+                        height: Tokens.control-sm;
+                        border-radius: Tokens.radius-sm;
+                        border-width: sim-pop-focus.has-focus ? 2px : 1px;
+                        border-color: sim-pop-focus.has-focus ? Tokens.border-focus : Tokens.sim-border;
+                        background: sim-pop-touch.has-hover ? Tokens.bg-hover : Tokens.sim-bg;
+
+                        accessible-role: button;
+                        accessible-label: root.session-state == UiSessionState.simulated
+                            ? "Encerrar simulação pelo resumo de status"
+                            : "Ativar simulação pelo resumo de status";
+                        accessible-action-default => {
+                            if (root.session-state == UiSessionState.simulated) {
+                                root.stop-simulation();
+                            } else {
+                                root.start-simulation();
+                            }
+                        }
+
+                        sim-pop-focus := FocusScope {
+                            key-pressed(event) => {
+                                if (event.text == Key.Return || event.text == " ") {
+                                    if (root.session-state == UiSessionState.simulated) {
+                                        root.stop-simulation();
+                                    } else {
+                                        root.start-simulation();
+                                    }
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+
+                        sim-pop-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                sim-pop-focus.focus();
+                                if (root.session-state == UiSessionState.simulated) {
+                                    root.stop-simulation();
+                                } else {
+                                    root.start-simulation();
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: Tokens.space-2;
+                            padding-right: Tokens.space-2;
+                            alignment: center;
+
+                            Text {
+                                text: root.session-state == UiSessionState.simulated ? "Encerrar simulação" : "Simular";
+                                font-size: Tokens.font-xs;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                color: Tokens.sim-fg;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.kind == StatusPopoverKind.resources: VerticalLayout {
+                spacing: Tokens.space-2;
+
+                Text {
+                    text: "[NORMAL] Operação dentro das metas da fundação local.";
+                    font-size: Tokens.font-sm;
+                    font-weight: 600;
+                    color: Tokens.success-fg;
+                }
+
+                Text {
+                    text: "A telemetria contínua de RAM/CPU (metas 100/300 MiB, alerta consolidado 500 MiB e acoplamento automático ao perfil de movimento) entra no cartão UI-14.";
+                    font-size: Tokens.font-sm;
+                    color: Tokens.text-secondary;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.kind == StatusPopoverKind.license: VerticalLayout {
+                spacing: Tokens.space-2;
+
+                Text {
+                    text: "Fundação local — sem validação comercial ativa nesta etapa.";
+                    font-size: Tokens.font-sm;
+                    font-weight: 600;
+                    color: Tokens.text-primary;
+                }
+
+                Text {
+                    text: "Os fluxos de licenciamento online, offline (7 dias / última semana) e autorização emergencial Desafio → Resposta entram no cartão UI-15.";
+                    font-size: Tokens.font-sm;
+                    color: Tokens.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    GButton {
+                        label: "Abrir Sobre e atribuição";
+                        accessible-name: "Abrir Sobre pelo resumo de licença";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.sm;
+                        clicked => { root.open-about(); }
+                    }
+                }
+            }
+        }
+    }
     }
 }

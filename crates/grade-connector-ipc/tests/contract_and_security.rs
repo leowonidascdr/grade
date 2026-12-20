@@ -257,9 +257,111 @@ printf '{{"jsonrpc":"2.0","id":3,"result":{{"session_id":"sess-1","closed":true}
     let measured = session.inspect_working_copy(&ws).expect("inspect");
     assert_eq!(measured.result.revision_sha256, rev);
     assert!(measured.response_frame_bytes > 0);
+    let stderr_deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+    while !session.stderr_diagnostics().contains("diag: worker boot")
+        && std::time::Instant::now() < stderr_deadline
+    {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(
+        session.stderr_diagnostics().contains("diag: worker boot"),
+        "sanitized stderr emitted during session must be visible before close_session, got {:?}",
+        session.stderr_diagnostics()
+    );
 
-    let close = session.close().expect("close");
+    let (close, final_stderr) = session
+        .close_with_diagnostics()
+        .expect("close with diagnostics");
     assert!(close.closed);
+    assert!(final_stderr.contains("diag: worker boot"));
+}
+
+#[test]
+fn sanitize_diagnostic_text_handles_unterminated_escapes_bidi_c1_and_idempotent_truncation() {
+    use grade_connector_ipc::sanitize_diagnostic_text;
+
+    // Malformed CSI crossing newline must NOT swallow 'F' in FATAL.
+    assert_eq!(
+        sanitize_diagnostic_text("\x1b[31\nFATAL: crash", 1024),
+        "\nFATAL: crash"
+    );
+    // Unterminated OSC must abort at newline without swallowing subsequent log lines.
+    assert_eq!(
+        sanitize_diagnostic_text("\x1b]0;unterminated-title\nFATAL: crash", 1024),
+        "\nFATAL: crash"
+    );
+    // Properly terminated CSI, OSC, C1 CSI (\u{009B}), and Unicode Bidi overrides must be stripped.
+    assert_eq!(
+        sanitize_diagnostic_text(
+            "ok\x1b[32m\x1b]0;title\x07\u{009B}31m\u{202E}safe\t\nend",
+            1024
+        ),
+        "oksafe\t\nend"
+    );
+    // Multi-byte UTF-8 truncation must stay within max_bytes and be strictly idempotent.
+    let multibyte = "á".repeat(40);
+    for limit in [25usize, 26, 27, 32, 48, 64] {
+        let once = sanitize_diagnostic_text(&multibyte, limit);
+        assert!(once.len() <= limit, "exceeded limit {limit}: {once:?}");
+        let twice = sanitize_diagnostic_text(&once, limit);
+        assert_eq!(
+            once, twice,
+            "sanitizer must be idempotent at limit {limit}: once={once:?}, twice={twice:?}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn stderr_over_64kib_drains_without_crashing_worker_and_handshake_failure_preserves_stderr() {
+    use grade_connector_ipc::CONTRACT_VERSION;
+
+    let dir = TempTestDir::new("verbose-stderr");
+
+    // 1. Worker emits > 80 KiB to stderr (well above 64 KiB cap) and must stay alive for ping + close.
+    let noisy_script = format!(
+        r#"
+i=0
+while [ $i -lt 900 ]; do
+  printf '0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789\n' >&2
+  i=$((i + 1))
+done
+read req1
+printf '{{"jsonrpc":"2.0","id":1,"result":{{"session_id":"noisy-1","contract_version":"{CONTRACT_VERSION}","connector_name":"stub","connector_version":"0.1.0","engine_name":"stub","engine_version":"0.1.0","engine_revision":"test","session_state":"connected","capabilities":[]}}}}\n'
+read req2
+printf '{{"jsonrpc":"2.0","id":2,"result":{{"session_id":"noisy-1","seq":1}}}}\n'
+read req3
+printf '{{"jsonrpc":"2.0","id":3,"result":{{"session_id":"noisy-1","closed":true}}}}\n'
+"#
+    );
+    let noisy_worker = write_mock_worker_script(dir.path(), "noisy_worker.sh", &noisy_script);
+    let cfg = SessionConfig::new(dir.path().to_path_buf());
+    let mut session = ConnectorSession::connect(&noisy_worker, cfg).expect("connect noisy worker");
+    let (pong, _) = session
+        .ping(1)
+        .expect("ping after >80KiB stderr must succeed");
+    assert_eq!(pong.seq, 1);
+    let (closed, stderr) = session
+        .close_with_diagnostics()
+        .expect("close noisy worker");
+    assert!(closed.closed);
+    assert!(stderr.len() <= 64 * 1024);
+    assert!(stderr.contains("[log truncado]"));
+
+    // 2. Startup crash before handshake must preserve captured stderr diagnostics.
+    let crash_worker = write_mock_worker_script(
+        dir.path(),
+        "crash_startup.sh",
+        "printf 'startup fatal: missing font config\\n' >&2\nexit 1\n",
+    );
+    let cfg2 = SessionConfig::new(dir.path().to_path_buf());
+    let (err, startup_stderr) =
+        ConnectorSession::connect_with_diagnostics(&crash_worker, cfg2).expect_err("must fail");
+    assert!(matches!(err, ConnectorError::UnexpectedEof));
+    assert!(
+        startup_stderr.contains("startup fatal: missing font config"),
+        "expected startup stderr to be preserved on handshake failure, got {startup_stderr:?}"
+    );
 }
 
 #[test]

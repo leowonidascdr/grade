@@ -1,0 +1,171 @@
+// ui/shell/simulation_banner.slint
+// Exclusive violet Simulation Mode banner pinned at the top of Conference and Production stages
+// (PLG-01, LOT-04, UI Spec §2.3 & §3.2). Software-renderer safe, zero drop-shadow/backdrop-blur.
+
+import { Tokens } from "../tokens.slint";
+
+export component SimulationBanner inherits Rectangle {
+    in property <string> editor-name: "TraceDraw";
+
+    callback stop-simulation();
+    callback open-diagnostics();
+
+    border-radius: Tokens.radius-md;
+    border-width: 1px;
+    border-color: Tokens.sim-border;
+    background: Tokens.sim-bg;
+
+    accessible-role: text;
+    accessible-label: "Faixa de Modo Demonstração: nenhuma alteração real no editor ou em arquivos";
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        padding-top: Tokens.space-2;
+        padding-bottom: Tokens.space-2;
+        spacing: Tokens.space-3;
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+            horizontal-stretch: 1;
+            alignment: start;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    border-radius: Tokens.radius-sm;
+                    border-width: 1px;
+                    border-color: Tokens.sim-border;
+                    background: Tokens.bg-surface;
+
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 6px;
+                        padding-top: 2px;
+                        padding-bottom: 2px;
+
+                        Text {
+                            text: "◈ [SIMULAÇÃO]";
+                            font-size: Tokens.font-xs;
+                            font-weight: 700;
+                            color: Tokens.sim-fg;
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+
+                Text {
+                    text: "MODO DEMONSTRAÇÃO (\{root.editor-name}) — Nenhuma alteração real no editor ou em arquivos.";
+                    font-size: Tokens.font-sm;
+                    font-weight: 600;
+                    color: Tokens.sim-fg;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+            alignment: end;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: Tokens.control-sm;
+                    border-radius: Tokens.radius-sm;
+                    border-width: diag-focus.has-focus ? 2px : 1px;
+                    border-color: diag-focus.has-focus ? Tokens.border-focus : Tokens.sim-border;
+                    background: diag-touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface;
+
+                    accessible-role: button;
+                    accessible-label: "Abrir diagnóstico da simulação";
+                    accessible-action-default => { root.open-diagnostics(); }
+
+                    diag-focus := FocusScope {
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == " ") {
+                                root.open-diagnostics();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+
+                    diag-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            diag-focus.focus();
+                            root.open-diagnostics();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: Tokens.space-2;
+                        padding-right: Tokens.space-2;
+                        alignment: center;
+
+                        Text {
+                            text: "Diagnóstico";
+                            font-size: Tokens.font-xs;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            color: Tokens.sim-fg;
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: Tokens.control-sm;
+                    border-radius: Tokens.radius-sm;
+                    border-width: stop-focus.has-focus ? 2px : 1px;
+                    border-color: stop-focus.has-focus ? Tokens.border-focus : Tokens.sim-fg;
+                    background: stop-touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface;
+
+                    accessible-role: button;
+                    accessible-label: "Encerrar modo simulação";
+                    accessible-action-default => { root.stop-simulation(); }
+
+                    stop-focus := FocusScope {
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == " ") {
+                                root.stop-simulation();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
+
+                    stop-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            stop-focus.focus();
+                            root.stop-simulation();
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: Tokens.space-2;
+                        padding-right: Tokens.space-2;
+                        alignment: center;
+
+                        Text {
+                            text: "Encerrar simulação";
+                            font-size: Tokens.font-xs;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            color: Tokens.sim-fg;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
