@@ -1,0 +1,1245 @@
+// ui/views/project_dialogs.slint
+// UI-03 Modal dialogs: NewProjectDialog (PRJ-02, CAT-01, CAT-04, U01),
+// RenameProjectDialog (PRJ-01 safe rename), and DeleteProjectDialog (explicit confirmation).
+// Zero drop-shadow, zero backdrop-blur, zero Tokens.sim-*, strict focus capture & Esc recovery.
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Tokens } from "../tokens.slint";
+import {
+    ButtonSize,
+    ButtonVariant,
+    DraftGarmentItem,
+    DraftSectionItem,
+    SelectedGarmentPill,
+} from "../contracts.slint";
+import { GButton } from "../primitives/g_button.slint";
+import { GInput } from "../primitives/g_input.slint";
+
+component EditorOptionChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> selected: false;
+
+    callback clicked();
+
+    height: Tokens.control-sm;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : (root.selected ? Tokens.info-border : Tokens.border-default);
+    background: root.selected ? Tokens.info-bg
+        : (touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface);
+
+    animate background { duration: Tokens.dur-micro; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: "Editor preferencial: \{root.label}";
+    accessible-action-default => { root.clicked(); }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus-scope.focus();
+            root.clicked();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        alignment: center;
+
+        Text {
+            text: root.selected ? "● " + root.label : root.label;
+            font-size: Tokens.font-xs;
+            font-weight: root.selected ? 600 : 500;
+            color: root.selected ? Tokens.info-fg : Tokens.text-primary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component CatalogSectionRow inherits Rectangle {
+    in property <string> name;
+    in property <string> child-summary;
+
+    callback enter();
+
+    height: 40px;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus : Tokens.border-subtle;
+    background: touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface;
+
+    animate background { duration: Tokens.dur-micro; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: "Entrar na seção \{root.name}";
+    accessible-action-default => { root.enter(); }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.enter();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus-scope.focus();
+            root.enter();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        spacing: Tokens.space-2;
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+            horizontal-stretch: 1;
+            min-width: 0px;
+
+            VerticalLayout {
+                alignment: center;
+                Image {
+                    source: @image-url("../icons/folder.svg");
+                    width: 14px;
+                    height: 14px;
+                    colorize: Tokens.text-secondary;
+                }
+            }
+
+            Text {
+                min-width: 0px;
+                text: root.name;
+                font-size: Tokens.font-sm;
+                font-weight: 600;
+                color: Tokens.text-primary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+            alignment: end;
+
+            Text {
+                text: root.child-summary;
+                font-size: Tokens.font-xs;
+                font-family: "monospace";
+                color: Tokens.text-muted;
+                vertical-alignment: center;
+            }
+
+            Text {
+                text: "›";
+                font-size: Tokens.font-md;
+                font-weight: 600;
+                color: Tokens.text-secondary;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+component CatalogGarmentRow inherits Rectangle {
+    in property <string> name;
+    in property <bool> selected: false;
+
+    callback toggle();
+
+    height: 38px;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : (root.selected ? Tokens.info-border : Tokens.border-subtle);
+    background: root.selected ? Tokens.info-bg
+        : (touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface);
+
+    animate background { duration: Tokens.dur-micro; easing: ease-out; }
+
+    accessible-role: button;
+    accessible-label: "Alternar vestimenta \{root.name}";
+    accessible-action-default => { root.toggle(); }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            focus-scope.focus();
+            root.toggle();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        spacing: Tokens.space-2;
+        alignment: space-between;
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+            horizontal-stretch: 1;
+            min-width: 0px;
+
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 16px;
+                    height: 16px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: root.selected ? Tokens.info-fg : Tokens.border-strong;
+                    background: root.selected ? Tokens.info-fg : Tokens.bg-surface;
+
+                    if root.selected: Text {
+                        text: "✓";
+                        font-size: Tokens.font-xs;
+                        font-weight: 700;
+                        color: Tokens.text-inverse;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Text {
+                min-width: 0px;
+                text: root.name;
+                font-size: Tokens.font-sm;
+                font-weight: root.selected ? 600 : 500;
+                color: root.selected ? Tokens.info-fg : Tokens.text-primary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+
+        Text {
+            text: root.selected ? "Selecionada" : "Adicionar";
+            font-size: Tokens.font-xs;
+            font-weight: 500;
+            color: root.selected ? Tokens.info-fg : Tokens.text-muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component NewProjectDialog inherits Rectangle {
+    in-out property <string> project-name: "";
+    in-out property <string> project-client: "";
+    in-out property <string> project-description: "";
+    in property <int> editor-index: 0;
+    in property <string> error-message: "";
+    in property <string> catalog-path: "Raiz";
+    in property <bool> can-go-back: false;
+    in property <[DraftSectionItem]> sections: [];
+    in property <[DraftGarmentItem]> garments: [];
+    in property <[SelectedGarmentPill]> selected-garments: [];
+    in-out property <string> contextual-item-name: "";
+    in property <string> contextual-item-error: "";
+    in property <string> catalog-notice: "";
+    in property <bool> busy: false;
+    in property <int> focus-tick: 0;
+
+    callback clear-name-error();
+    callback clear-contextual-error();
+    callback set-catalog-notice(string);
+    callback select-editor(int);
+    callback enter-section(string);
+    callback go-back();
+    callback toggle-garment(string);
+    callback remove-garment(string);
+    callback create-section();
+    callback create-garment();
+    callback confirm();
+    callback cancel();
+
+    forward-focus: name-input;
+    background: Tokens.bg-backdrop;
+
+    changed focus-tick => {
+        name-input.focus();
+    }
+
+    init => {
+        name-input.focus();
+    }
+
+    modal-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            if (event.text == Key.Tab && !event.modifiers.shift && confirm-btn.has-focus) {
+                header-close.focus();
+                return accept;
+            }
+            if ((event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) && header-close.has-focus) {
+                confirm-btn.focus();
+                return accept;
+            }
+            return reject;
+        }
+
+        // Backdrop click cancels draft safely
+        TouchArea {
+            clicked => { root.cancel(); }
+        }
+
+        // Modal surface (crisp 1px border, software-renderer safe, fits 1280x720 cleanly)
+        Rectangle {
+            width: min(940px, parent.width - 48px);
+            height: min(636px, parent.height - 48px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: Tokens.border-default;
+            background: Tokens.bg-elevated;
+
+            // Absorb clicks inside modal card
+            TouchArea { }
+
+            VerticalLayout {
+                padding: Tokens.space-4;
+                spacing: Tokens.space-3;
+
+                // Header
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Tokens.space-3;
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+
+                        Text {
+                            text: "Novo projeto";
+                            font-size: Tokens.font-xl;
+                            font-weight: 600;
+                            color: Tokens.text-primary;
+                        }
+
+                        Text {
+                            text: "Defina a identificação inicial e selecione vestimentas do catálogo compartilhado sem iniciar o editor (PRJ-02 / U01).";
+                            font-size: Tokens.font-sm;
+                            color: Tokens.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        header-close := GButton {
+                            label: "Fechar";
+                            accessible-name: "Fechar diálogo Novo projeto";
+                            variant: ButtonVariant.ghost;
+                            size: ButtonSize.sm;
+                            show-icon: true;
+                            icon: @image-url("../icons/x.svg");
+                            clicked => { root.cancel(); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                // Two-column workspace: left metadata + selected pills, right shared catalog browser
+                HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: Tokens.space-4;
+
+                    // Left column: Metadata + Selected Garments draft
+                    VerticalLayout {
+                        width: 348px;
+                        spacing: Tokens.space-3;
+
+                        VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: Tokens.space-1;
+                            Text {
+                                text: "Nome do projeto *";
+                                font-size: Tokens.font-sm;
+                                font-weight: 600;
+                                color: Tokens.text-primary;
+                            }
+                            name-input := GInput {
+                                text <=> root.project-name;
+                                placeholder: "Ex.: Uniforme Copa 2026";
+                                accessible-name: "Nome do projeto";
+                                has-error: root.error-message != "";
+                                edited(_) => { root.clear-name-error(); }
+                                accepted => {
+                                    if (!root.busy) {
+                                        root.confirm();
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: Tokens.space-1;
+                            Text {
+                                text: "Cliente ou referência (opcional)";
+                                font-size: Tokens.font-sm;
+                                font-weight: 500;
+                                color: Tokens.text-primary;
+                            }
+                            GInput {
+                                text <=> root.project-client;
+                                placeholder: "Ex.: Liga Huelva";
+                                accessible-name: "Cliente ou referência do projeto";
+                            }
+                        }
+
+                        VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: Tokens.space-1;
+                            Text {
+                                text: "Descrição breve (opcional)";
+                                font-size: Tokens.font-sm;
+                                font-weight: 500;
+                                color: Tokens.text-primary;
+                            }
+                            GInput {
+                                text <=> root.project-description;
+                                placeholder: "Ex.: Lote inaugural de camisas e calções";
+                                accessible-name: "Descrição do projeto";
+                            }
+                        }
+
+                        // Preferred editor selector (official priority order — saves preference only)
+                        VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: Tokens.space-1;
+                            Text {
+                                text: "Editor preferencial (opcional)";
+                                font-size: Tokens.font-sm;
+                                font-weight: 500;
+                                color: Tokens.text-primary;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Tokens.space-1;
+                                EditorOptionChip {
+                                    horizontal-stretch: 1;
+                                    label: "Nenhum";
+                                    selected: root.editor-index == 0;
+                                    clicked => { root.select-editor(0); }
+                                }
+                                EditorOptionChip {
+                                    horizontal-stretch: 1;
+                                    label: "TraceDraw";
+                                    selected: root.editor-index == 1;
+                                    clicked => { root.select-editor(1); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: Tokens.space-1;
+                                EditorOptionChip {
+                                    horizontal-stretch: 1;
+                                    label: "CorelDRAW";
+                                    selected: root.editor-index == 2;
+                                    clicked => { root.select-editor(2); }
+                                }
+                                EditorOptionChip {
+                                    horizontal-stretch: 1;
+                                    label: "Illustrator";
+                                    selected: root.editor-index == 3;
+                                    clicked => { root.select-editor(3); }
+                                }
+                            }
+                        }
+
+                        // Selected garments pill box
+                        Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: Tokens.radius-md;
+                            border-width: 1px;
+                            border-color: Tokens.border-default;
+                            background: Tokens.bg-subtle;
+
+                            VerticalLayout {
+                                padding: Tokens.space-3;
+                                spacing: Tokens.space-2;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: "Vestimentas selecionadas (\{root.selected-garments.length})";
+                                        font-size: Tokens.font-xs;
+                                        font-weight: 600;
+                                        color: Tokens.text-primary;
+                                    }
+                                    Text {
+                                        text: "Opcional";
+                                        font-size: Tokens.font-xs;
+                                        color: Tokens.text-muted;
+                                    }
+                                }
+
+                                if root.selected-garments.length == 0: VerticalLayout {
+                                    vertical-stretch: 1;
+                                    alignment: center;
+                                    Text {
+                                        text: "Nenhuma vestimenta selecionada ainda. Marque itens no catálogo ao lado.";
+                                        font-size: Tokens.font-xs;
+                                        color: Tokens.text-muted;
+                                        wrap: word-wrap;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+
+                                if root.selected-garments.length > 0: ListView {
+                                    vertical-stretch: 1;
+
+                                    for pill in root.selected-garments: Rectangle {
+                                        height: 34px;
+                                        background: transparent;
+
+                                        Rectangle {
+                                            x: 0px;
+                                            y: 2px;
+                                            width: parent.width - 12px;
+                                            height: parent.height - 4px;
+                                            border-radius: Tokens.radius-sm;
+                                            border-width: 1px;
+                                            border-color: Tokens.info-border;
+                                            background: Tokens.info-bg;
+
+                                            HorizontalLayout {
+                                                padding-left: Tokens.space-2;
+                                                padding-right: Tokens.space-1;
+                                                spacing: Tokens.space-2;
+                                                alignment: space-between;
+
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    text: pill.name;
+                                                    font-size: Tokens.font-xs;
+                                                    font-weight: 600;
+                                                    color: Tokens.info-fg;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                }
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    GButton {
+                                                        label: "×";
+                                                        accessible-name: "Remover \{pill.name} do rascunho";
+                                                        variant: ButtonVariant.ghost;
+                                                        size: ButtonSize.sm;
+                                                        clicked => {
+                                                            // Keep keyboard focus inside modal before pill unmounts (H5).
+                                                            name-input.focus();
+                                                            root.remove-garment(pill.id);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Right column: Shared Catalog level browser & contextual creation (CAT-01 / CAT-04)
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        border-radius: Tokens.radius-md;
+                        border-width: 1px;
+                        border-color: Tokens.border-default;
+                        background: Tokens.bg-subtle;
+
+                        VerticalLayout {
+                            padding: Tokens.space-3;
+                            spacing: Tokens.space-2;
+
+                            // Catalog header + breadcrumb
+                            HorizontalLayout {
+                                spacing: Tokens.space-2;
+
+                                Text {
+                                    text: "Catálogo compartilhado";
+                                    font-size: Tokens.font-sm;
+                                    font-weight: 600;
+                                    color: Tokens.text-primary;
+                                    vertical-alignment: center;
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: root.catalog-path;
+                                    font-size: Tokens.font-xs;
+                                    font-family: "monospace";
+                                    color: Tokens.info-fg;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+
+                            // Navigation bar (< Voltar + level summary)
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: Tokens.space-2;
+
+                                catalog-back-btn := GButton {
+                                    label: "< Voltar";
+                                    accessible-name: "Voltar ao nível anterior do catálogo";
+                                    variant: ButtonVariant.secondary;
+                                    size: ButtonSize.sm;
+                                    blocked: !root.can-go-back;
+                                    blocked-reason: "Você já está na raiz do catálogo compartilhado.";
+                                    clicked => { root.go-back(); }
+                                    blocked-clicked(reason) => {
+                                        root.set-catalog-notice(reason);
+                                    }
+                                }
+
+                                Text {
+                                    text: "\{root.sections.length} seções · \{root.garments.length} vestimentas neste nível";
+                                    font-size: Tokens.font-xs;
+                                    font-family: "monospace";
+                                    color: Tokens.text-secondary;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            // Current level items (subsections + garments)
+                            Rectangle {
+                                vertical-stretch: 1;
+                                border-radius: Tokens.radius-sm;
+                                border-width: 1px;
+                                border-color: Tokens.border-subtle;
+                                background: Tokens.bg-surface;
+
+                                if root.sections.length == 0 && root.garments.length == 0: VerticalLayout {
+                                    padding: Tokens.space-4;
+                                    alignment: center;
+                                    spacing: Tokens.space-1;
+
+                                    Text {
+                                        text: "Nenhuma seção ou vestimenta neste nível.";
+                                        font-size: Tokens.font-sm;
+                                        font-weight: 600;
+                                        color: Tokens.text-primary;
+                                        horizontal-alignment: center;
+                                    }
+
+                                    Text {
+                                        text: root.can-go-back
+                                            ? "Use o campo abaixo para criar uma subseção ou vestimenta sem perder o rascunho."
+                                            : "Crie a primeira seção abaixo para organizar e selecionar vestimentas.";
+                                        font-size: Tokens.font-xs;
+                                        color: Tokens.text-secondary;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                if root.sections.length > 0 || root.garments.length > 0: catalog-scroll := ScrollView {
+                                    width: 100%;
+                                    height: 100%;
+
+                                    VerticalLayout {
+                                        width: catalog-scroll.visible-width;
+                                        padding-left: Tokens.space-2;
+                                        padding-top: Tokens.space-2;
+                                        padding-bottom: Tokens.space-2;
+                                        padding-right: Tokens.space-2;
+                                        spacing: Tokens.space-1;
+                                        alignment: start;
+
+                                        for sec in root.sections: CatalogSectionRow {
+                                            name: sec.name;
+                                            child-summary: sec.child-summary;
+                                            enter => {
+                                                // Keep focus on a mounted modal control before section row unmounts (H5).
+                                                catalog-back-btn.focus();
+                                                root.enter-section(sec.id);
+                                            }
+                                        }
+
+                                        for g in root.garments: CatalogGarmentRow {
+                                            name: g.name;
+                                            selected: g.selected;
+                                            toggle => { root.toggle-garment(g.id); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Contextual creation bar (CAT-04: preserves project draft)
+                            Rectangle {
+                                border-radius: Tokens.radius-sm;
+                                border-width: 1px;
+                                border-color: Tokens.border-default;
+                                background: Tokens.bg-surface;
+
+                                VerticalLayout {
+                                    padding: Tokens.space-2;
+                                    spacing: Tokens.space-2;
+
+                                    Text {
+                                        text: root.can-go-back
+                                            ? "Cadastro contextual neste nível (mantém rascunho · CAT-04)"
+                                            : "Criar seção na raiz sem sair do diálogo (CAT-04)";
+                                        font-size: Tokens.font-xs;
+                                        font-weight: 600;
+                                        color: Tokens.text-secondary;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: Tokens.space-2;
+
+                                        GInput {
+                                            horizontal-stretch: 1;
+                                            control-height: Tokens.control-sm;
+                                            text <=> root.contextual-item-name;
+                                            placeholder: root.can-go-back
+                                                ? "Nome da nova seção ou vestimenta…"
+                                                : "Nome da nova seção…";
+                                            accessible-name: "Nome do novo item do catálogo";
+                                            has-error: root.contextual-item-error != "";
+                                            edited(_) => { root.clear-contextual-error(); }
+                                            accepted => {
+                                                if (!root.busy) {
+                                                    if (root.can-go-back) {
+                                                        root.create-garment();
+                                                    } else {
+                                                        root.create-section();
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        GButton {
+                                            label: "+ Seção";
+                                            accessible-name: "Criar nova seção neste nível";
+                                            variant: ButtonVariant.secondary;
+                                            size: ButtonSize.sm;
+                                            blocked: root.busy;
+                                            blocked-reason: "Aguarde a gravação anterior no catálogo concluir.";
+                                            clicked => { root.create-section(); }
+                                            blocked-clicked(reason) => { root.set-catalog-notice(reason); }
+                                        }
+
+                                        GButton {
+                                            label: "+ Vestimenta";
+                                            accessible-name: "Criar nova vestimenta neste nível";
+                                            variant: ButtonVariant.secondary;
+                                            size: ButtonSize.sm;
+                                            blocked: !root.can-go-back || root.busy;
+                                            blocked-reason: !root.can-go-back
+                                                ? "Entre em uma seção antes de criar uma vestimenta (CAT-04)."
+                                                : "Aguarde a gravação anterior no catálogo concluir.";
+                                            clicked => { root.create-garment(); }
+                                            blocked-clicked(reason) => { root.set-catalog-notice(reason); }
+                                        }
+                                    }
+
+                                    if root.contextual-item-error != "": Text {
+                                        text: "✕ " + root.contextual-item-error;
+                                        font-size: Tokens.font-xs;
+                                        color: Tokens.danger-fg;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if root.contextual-item-error == "" && root.catalog-notice != "": Text {
+                                        text: "▲ " + root.catalog-notice;
+                                        font-size: Tokens.font-xs;
+                                        color: Tokens.warning-fg;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                // Footer: inline validation error + Cancel / Confirm primary button
+                HorizontalLayout {
+                    spacing: Tokens.space-3;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+
+                        if root.error-message != "": Text {
+                            text: "✕ " + root.error-message;
+                            font-size: Tokens.font-sm;
+                            font-weight: 600;
+                            color: Tokens.danger-fg;
+                            wrap: word-wrap;
+                        }
+
+                        if root.error-message == "": Text {
+                            text: "O projeto abre na etapa 1 (Demanda). Etapas 2–4 liberam após 1 registro com tamanho (PRJ-03).";
+                            font-size: Tokens.font-xs;
+                            color: Tokens.text-muted;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+                        alignment: end;
+
+                        GButton {
+                            label: "Cancelar";
+                            accessible-name: "Cancelar criação de projeto";
+                            variant: ButtonVariant.secondary;
+                            size: ButtonSize.md;
+                            clicked => { root.cancel(); }
+                        }
+
+                        confirm-btn := GButton {
+                            label: root.busy ? "Criando…" : "Criar projeto";
+                            accessible-name: "Confirmar criação do projeto";
+                            variant: ButtonVariant.primary;
+                            size: ButtonSize.md;
+                            blocked: root.busy;
+                            blocked-reason: "Aguarde a gravação atual concluir.";
+                            clicked => { root.confirm(); }
+                            blocked-clicked(reason) => { root.set-catalog-notice(reason); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component RenameProjectDialog inherits Rectangle {
+    in property <string> target-name: "";
+    in-out property <string> new-name: "";
+    in property <string> error-message: "";
+    in property <bool> busy: false;
+    in property <int> focus-tick: 0;
+    private property <string> busy-notice: "";
+
+    callback clear-error();
+    callback confirm();
+    callback cancel();
+
+    forward-focus: rename-input;
+    background: Tokens.bg-backdrop;
+
+    changed focus-tick => {
+        rename-input.focus();
+    }
+
+    changed busy => {
+        if (!root.busy) {
+            root.busy-notice = "";
+        }
+    }
+
+    init => {
+        rename-input.focus();
+    }
+
+    modal-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            if (event.text == Key.Tab && !event.modifiers.shift) {
+                if (header-close.has-focus) {
+                    rename-input.focus();
+                } else if (rename-input.has-focus) {
+                    cancel-btn.focus();
+                } else if (cancel-btn.has-focus) {
+                    confirm-btn.focus();
+                } else {
+                    header-close.focus();
+                }
+                return accept;
+            }
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
+                if (header-close.has-focus) {
+                    confirm-btn.focus();
+                } else if (confirm-btn.has-focus) {
+                    cancel-btn.focus();
+                } else if (cancel-btn.has-focus) {
+                    rename-input.focus();
+                } else {
+                    header-close.focus();
+                }
+                return accept;
+            }
+            return reject;
+        }
+
+        TouchArea {
+            clicked => { root.cancel(); }
+        }
+
+        Rectangle {
+            width: 460px;
+            height: 264px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: Tokens.border-default;
+            background: Tokens.bg-elevated;
+
+            TouchArea { }
+
+            VerticalLayout {
+                padding: Tokens.space-4;
+                spacing: Tokens.space-3;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Tokens.space-2;
+
+                    Text {
+                        text: "Renomear projeto";
+                        font-size: Tokens.font-xl;
+                        font-weight: 600;
+                        color: Tokens.text-primary;
+                        vertical-alignment: center;
+                    }
+
+                    header-close := GButton {
+                        label: "Fechar";
+                        accessible-name: "Fechar diálogo de renomeação";
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.sm;
+                        show-icon: true;
+                        icon: @image-url("../icons/x.svg");
+                        clicked => { root.cancel(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                Text {
+                    text: "Altera apenas o nome exibido de \"\{root.target-name}\". O identificador interno e o arquivo .sqlite local permanecem preservados (PRJ-01).";
+                    font-size: Tokens.font-sm;
+                    color: Tokens.text-secondary;
+                    wrap: word-wrap;
+                }
+
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Tokens.space-1;
+
+                    Text {
+                        text: "Novo nome do projeto *";
+                        font-size: Tokens.font-sm;
+                        font-weight: 600;
+                        color: Tokens.text-primary;
+                    }
+
+                    rename-input := GInput {
+                        text <=> root.new-name;
+                        placeholder: "Informe o novo nome do projeto";
+                        accessible-name: "Novo nome do projeto";
+                        has-error: root.error-message != "";
+                        edited(_) => { root.clear-error(); }
+                        accepted => {
+                            if (!root.busy) {
+                                root.confirm();
+                            }
+                        }
+                    }
+
+                    if root.error-message != "": Text {
+                        text: "✕ " + root.error-message;
+                        font-size: Tokens.font-xs;
+                        color: Tokens.danger-fg;
+                        wrap: word-wrap;
+                    }
+
+                    if root.error-message == "" && root.busy-notice != "": Text {
+                        text: "▲ " + root.busy-notice;
+                        font-size: Tokens.font-xs;
+                        color: Tokens.warning-fg;
+                        wrap: word-wrap;
+                    }
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Tokens.space-2;
+
+                    cancel-btn := GButton {
+                        label: "Cancelar";
+                        accessible-name: "Cancelar renomeação do projeto";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.md;
+                        clicked => { root.cancel(); }
+                    }
+
+                    confirm-btn := GButton {
+                        label: root.busy ? "Salvando…" : "Salvar nome";
+                        accessible-name: "Confirmar renomeação do projeto";
+                        variant: ButtonVariant.primary;
+                        size: ButtonSize.md;
+                        blocked: root.busy;
+                        blocked-reason: "Aguarde a renomeação concluir.";
+                        clicked => { root.confirm(); }
+                        blocked-clicked(reason) => { root.busy-notice = reason; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DeleteProjectDialog inherits Rectangle {
+    in property <string> target-name: "";
+    in property <string> error-message: "";
+    in property <bool> busy: false;
+    in property <int> focus-tick: 0;
+    private property <string> busy-notice: "";
+
+    callback confirm();
+    callback cancel();
+
+    forward-focus: cancel-btn;
+    background: Tokens.bg-backdrop;
+
+    changed focus-tick => {
+        cancel-btn.focus();
+    }
+
+    changed busy => {
+        if (!root.busy) {
+            root.busy-notice = "";
+        }
+    }
+
+    init => {
+        cancel-btn.focus();
+    }
+
+    modal-scope := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            if (event.text == Key.Tab && !event.modifiers.shift) {
+                if (header-close.has-focus) {
+                    cancel-btn.focus();
+                } else if (cancel-btn.has-focus) {
+                    confirm-btn.focus();
+                } else {
+                    header-close.focus();
+                }
+                return accept;
+            }
+            if (event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) {
+                if (header-close.has-focus) {
+                    confirm-btn.focus();
+                } else if (confirm-btn.has-focus) {
+                    cancel-btn.focus();
+                } else {
+                    header-close.focus();
+                }
+                return accept;
+            }
+            return reject;
+        }
+
+        TouchArea {
+            clicked => { root.cancel(); }
+        }
+
+        Rectangle {
+            width: 460px;
+            height: 256px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: Tokens.danger-border;
+            background: Tokens.bg-elevated;
+
+            TouchArea { }
+
+            VerticalLayout {
+                padding: Tokens.space-4;
+                spacing: Tokens.space-3;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Tokens.space-2;
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                source: @image-url("../icons/alert-triangle.svg");
+                                width: 18px;
+                                height: 18px;
+                                colorize: Tokens.danger-fg;
+                            }
+                        }
+                        Text {
+                            text: "Excluir projeto";
+                            font-size: Tokens.font-xl;
+                            font-weight: 600;
+                            color: Tokens.danger-fg;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    header-close := GButton {
+                        label: "Fechar";
+                        accessible-name: "Fechar confirmação de exclusão";
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.sm;
+                        show-icon: true;
+                        icon: @image-url("../icons/x.svg");
+                        clicked => { root.cancel(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                Rectangle {
+                    border-radius: Tokens.radius-md;
+                    border-width: 1px;
+                    border-color: Tokens.danger-border;
+                    background: Tokens.danger-bg;
+
+                    VerticalLayout {
+                        padding: Tokens.space-3;
+                        spacing: Tokens.space-1;
+
+                        Text {
+                            text: "Excluir definitivamente \"\{root.target-name}\"?";
+                            font-size: Tokens.font-md;
+                            font-weight: 600;
+                            color: Tokens.danger-fg;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "O banco SQLite local deste projeto será removido e a operação não pode ser desfeita. O catálogo compartilhado de vestimentas permanece intacto.";
+                            font-size: Tokens.font-sm;
+                            color: Tokens.text-primary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if root.error-message != "": Text {
+                    text: "✕ " + root.error-message;
+                    font-size: Tokens.font-xs;
+                    color: Tokens.danger-fg;
+                    wrap: word-wrap;
+                }
+
+                if root.error-message == "" && root.busy-notice != "": Text {
+                    text: "▲ " + root.busy-notice;
+                    font-size: Tokens.font-xs;
+                    color: Tokens.warning-fg;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Tokens.space-2;
+
+                    cancel-btn := GButton {
+                        label: "Cancelar";
+                        accessible-name: "Cancelar exclusão do projeto";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.md;
+                        clicked => { root.cancel(); }
+                    }
+
+                    confirm-btn := GButton {
+                        label: root.busy ? "Excluindo…" : "Excluir projeto";
+                        accessible-name: "Confirmar exclusão definitiva do projeto";
+                        variant: ButtonVariant.destructive;
+                        size: ButtonSize.md;
+                        blocked: root.busy;
+                        blocked-reason: "Aguarde a exclusão concluir.";
+                        clicked => { root.confirm(); }
+                        blocked-clicked(reason) => { root.busy-notice = reason; }
+                    }
+                }
+            }
+        }
+    }
+}

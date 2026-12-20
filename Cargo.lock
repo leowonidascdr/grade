@@ -1887,6 +1887,8 @@ version = "0.1.0"
 dependencies = [
  "fontique",
  "grade-connector-ipc",
+ "grade-core",
+ "grade-store",
  "i-slint-backend-testing",
  "slint",
  "slint-build",

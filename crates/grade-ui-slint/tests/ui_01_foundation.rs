@@ -157,6 +157,9 @@ fn theme_mode_system_tracks_palette_color_scheme_and_manual_overrides_update_sur
         Color::from_rgb_u8(0x09, 0x09, 0x0b)
     );
 
+    // Open Preferências e Sobre where ThemeMode controls live (UI-03 replaced startup Projects screen).
+    find_by_label(&window, "Preferências e Sobre").mock_single_click(PointerEventButton::Left);
+
     // Clicking Theme -> Dark overrides Light OS immediately without restarting.
     find_by_label(&window, "Tema: Escuro").mock_single_click(PointerEventButton::Left);
     assert_eq!(tokens.get_theme_mode(), ThemeMode::Dark);
@@ -206,6 +209,9 @@ fn motion_profile_updates_durations_and_drawer_width_progression() {
     mock_elapsed_time(Duration::from_millis(200));
     assert!(!bridge.get_drawer_open());
     assert_eq!(drawer_width(&window), 0.0);
+
+    // Open Preferências e Sobre where MotionProfile controls live.
+    find_by_label(&window, "Preferências e Sobre").mock_single_click(PointerEventButton::Left);
 
     // Reduced profile: 60ms micro / 80ms panel.
     find_by_label(&window, "Movimento: Reduzido").mock_single_click(PointerEventButton::Left);
@@ -300,7 +306,8 @@ fn about_dialog_displays_about_slint_traps_focus_and_blocks_background_shortcuts
         "modal Return must not have triggered any background navigation control"
     );
 
-    // Reopen via header primary action, close via Escape, and verify Ctrl+Shift+P still works.
+    // Reopen via header primary action on Preferências e Sobre, close via Escape, and verify Ctrl+Shift+P still works.
+    find_by_label(&window, "Preferências e Sobre").mock_single_click(PointerEventButton::Left);
     find_by_label(&window, "Abrir diálogo Sobre o Grade")
         .mock_single_click(PointerEventButton::Left);
     mock_elapsed_time(Duration::from_millis(16));
@@ -336,7 +343,9 @@ fn window_shortcuts_work_at_startup_and_after_dismissing_overlays_via_click() {
         "Ctrl+Shift+P must open GDrawer immediately at startup"
     );
 
-    // Closing GDrawer by clicking its mounted Close button must restore focus so Ctrl+Shift+P still works.
+    // Closing GDrawer by clicking its mounted Close button (after 180ms open animation settles)
+    // must restore focus so Ctrl+Shift+P still works.
+    mock_elapsed_time(Duration::from_millis(200));
     find_by_label(&window, "Fechar painel lateral").mock_single_click(PointerEventButton::Left);
     assert!(!bridge.get_drawer_open());
     send_ctrl_key(&window, true, "P");
@@ -372,7 +381,8 @@ fn segmented_tabs_arrow_keys_move_both_selection_and_focus_across_all_three_opti
     let window = create_sized_window();
     let tokens = window.global::<Tokens>();
 
-    // Focus first Theme segment ("Tema: Sistema") and step through all 3 options with RightArrow.
+    // Focus first Theme segment ("Tema: Sistema") in Preferências e Sobre and step through all 3 options with RightArrow.
+    find_by_label(&window, "Preferências e Sobre").mock_single_click(PointerEventButton::Left);
     find_by_label(&window, "Tema: Sistema").mock_single_click(PointerEventButton::Left);
     assert_eq!(tokens.get_theme_mode(), ThemeMode::System);
 
@@ -442,7 +452,8 @@ fn locked_stages_and_blocked_button_always_explain_cause_never_silent() {
         .mock_single_click(PointerEventButton::Left);
     assert!(bridge.get_stage_notice_message().is_empty());
 
-    // Blocked GButton explains why it is unavailable instead of staying silent.
+    // Blocked GButton on Preferências e Sobre explains why it is unavailable instead of staying silent.
+    find_by_label(&window, "Preferências e Sobre").mock_single_click(PointerEventButton::Left);
     find_by_label(&window, "Ação bloqueada de demonstração de PRJ-03")
         .mock_single_click(PointerEventButton::Left);
     assert!(bridge.get_stage_notice_message().contains("PRJ-03"));
@@ -509,11 +520,17 @@ fn keyboard_tab_traversal_moves_focus_across_shell_controls_and_activates_on_ent
         "Tab + Return must navigate SideRail utilities"
     );
 
-    // Continue Tab through remaining SideRail (Tamanhos, Modelos, Editor, Pref.),
-    // header primary button ("Sobre e licença"), and Theme segmented tabs (Sistema, Claro, Escuro).
+    // Continue Tab through remaining SideRail (Tamanhos, Modelos, Editor, Preferências)
+    // and open Preferências via Return to reach Theme/Motion/About controls.
     for _ in 0..4 {
         send_key(&window, Key::Tab);
     }
+    send_key(&window, Key::Return);
+    assert_eq!(
+        bridge.get_active_utility(),
+        UtilityView::Preferences,
+        "Tab + Return on SideRail Preferências must open Preferences view"
+    );
     send_key(&window, Key::Tab); // Header primary GButton: Sobre e licença
     send_key(&window, Key::Tab); // Tema: Sistema
     send_key(&window, Key::Tab); // Tema: Claro

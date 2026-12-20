@@ -103,6 +103,7 @@ component StageStep inherits Rectangle {
 }
 
 export component TopBar inherits Rectangle {
+    in property <bool> has-active-project: false;
     in property <string> active-project-name: "Nenhum projeto aberto";
     in property <ActiveStage> active-stage: ActiveStage.demand;
     in property <UtilityView> active-utility: UtilityView.projects;
@@ -111,6 +112,7 @@ export component TopBar inherits Rectangle {
 
     callback navigate-stage(ActiveStage);
     callback open-projects();
+    callback rename-active-project();
     callback toggle-drawer();
 
     height: 48px;
@@ -177,10 +179,23 @@ export component TopBar inherits Rectangle {
 
                 Text {
                     text: root.active-project-name;
+                    max-width: 210px;
                     font-size: Tokens.font-md;
                     font-weight: 600;
                     color: Tokens.text-primary;
                     vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if root.has-active-project: VerticalLayout {
+                    alignment: center;
+                    GButton {
+                        label: "Renomear";
+                        accessible-name: "Renomear projeto ativo";
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.sm;
+                        clicked => { root.rename-active-project(); }
+                    }
                 }
             }
         }

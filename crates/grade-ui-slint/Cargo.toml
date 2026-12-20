@@ -6,6 +6,8 @@ publish = false
 
 [dependencies]
 grade-connector-ipc = { path = "../grade-connector-ipc" }
+grade-core = { path = "../grade-core" }
+grade-store = { path = "../grade-store" }
 slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "renderer-software"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

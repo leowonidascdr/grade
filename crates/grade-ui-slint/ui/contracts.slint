@@ -1,5 +1,5 @@
 // ui/contracts.slint
-// UI-01 + UI-02 hexagonal boundary contracts (pure projection + user intent callbacks).
+// UI-01 + UI-02 + UI-03 hexagonal boundary contracts (pure projection + user intent callbacks).
 
 import { ThemeMode, MotionProfile } from "tokens.slint";
 
@@ -70,10 +70,48 @@ export struct CapabilityRow {
     note: string,
 }
 
+export struct ProjectListItem {
+    id: string,
+    name: string,
+    client-label: string,
+    description: string,
+    editor-label: string,
+    stats-label: string,
+    status-badge: string,
+    // 0 = neutral awaiting demand, 1 = unlocked/ready, 2 = warnings/pending, 3 = db error
+    status-kind: int,
+    is-active: bool,
+    has-error: bool,
+    error-detail: string,
+}
+
+export struct DraftSectionItem {
+    id: string,
+    name: string,
+    child-summary: string,
+}
+
+export struct DraftGarmentItem {
+    id: string,
+    name: string,
+    selected: bool,
+}
+
+export struct SelectedGarmentPill {
+    id: string,
+    name: string,
+}
+
 export global AppBridge {
-    // Shell state projected by Rust adapters (`shell_vm.rs` / `editor_vm.rs`)
+    // Shell state projected by Rust adapters (`shell_vm.rs` / `editor_vm.rs` / `workspace_vm.rs`)
     in-out property <string> app-version: "0.1.0";
+    in-out property <bool> has-active-project: false;
     in-out property <string> active-project-name: "Nenhum projeto aberto";
+    in-out property <string> active-project-client: "";
+    in-out property <string> active-project-description: "";
+    in-out property <string> active-project-editor-label: "Sem editor definido";
+    in-out property <string> active-project-stats-label: "";
+    in-out property <string> active-project-garments-label: "";
     in-out property <bool> technical-stages-unlocked: false;
     in-out property <ActiveStage> active-stage: ActiveStage.demand;
     in-out property <UtilityView> active-utility: UtilityView.projects;
@@ -85,6 +123,39 @@ export global AppBridge {
     in-out property <bool> drawer-open: false;
     in-out property <bool> about-dialog-open: false;
     in-out property <StatusPopoverKind> status-popover: StatusPopoverKind.none;
+
+    // Projects & New Project dialog state (UI-03: PRJ-01–03, CAT-01, CAT-04, U01)
+    in-out property <[ProjectListItem]> projects-list: [];
+    in-out property <int> projects-total-count: 0;
+    in-out property <string> projects-search-query: "";
+    in-out property <bool> projects-search-active: false;
+    in-out property <bool> projects-busy: false;
+    in-out property <string> projects-error: "";
+
+    in-out property <bool> new-project-dialog-open: false;
+    in-out property <string> new-project-name: "";
+    in-out property <string> new-project-client: "";
+    in-out property <string> new-project-description: "";
+    // 0 = Nenhum, 1 = TraceDraw, 2 = CorelDRAW, 3 = Adobe Illustrator
+    in-out property <int> new-project-editor-index: 0;
+    in-out property <string> new-project-error: "";
+    in-out property <string> draft-catalog-path: "Raiz";
+    in-out property <bool> draft-can-go-back: false;
+    in-out property <[DraftSectionItem]> draft-sections: [];
+    in-out property <[DraftGarmentItem]> draft-garments: [];
+    in-out property <[SelectedGarmentPill]> draft-selected-garments: [];
+    in-out property <string> contextual-item-name: "";
+    in-out property <string> contextual-item-error: "";
+    in-out property <string> draft-catalog-notice: "";
+
+    in-out property <bool> rename-project-dialog-open: false;
+    in-out property <string> rename-project-target-name: "";
+    in-out property <string> rename-project-input: "";
+    in-out property <string> rename-project-error: "";
+
+    in-out property <bool> delete-project-dialog-open: false;
+    in-out property <string> delete-project-target-name: "";
+    in-out property <string> delete-project-error: "";
 
     // Editor & Diagnostics state (UI-02: PLG-01, PLG-04, LOT-04)
     in-out property <UiEditorKind> selected-editor: UiEditorKind.tracedraw;
@@ -113,9 +184,9 @@ export global AppBridge {
 
     // Contextual header labels for the active destination
     in-out property <string> view-title: "Projetos";
-    in-out property <string> view-subtitle: "Fundação visual do Grade (UI-01). A listagem e a criação de projetos entram no cartão UI-03.";
+    in-out property <string> view-subtitle: "Abra um projeto salvo, busque por nome ou crie uma nova estrutura inicial (PRJ-01 / PRJ-02).";
     in-out property <string> drawer-title: "Resumo e pendências";
-    in-out property <string> drawer-body: "Nenhuma pendência registrada nesta etapa da fundação visual (UI-01). Nos próximos cartões este painel exibirá o resumo de demanda e pendências clicáveis com salto para a origem.";
+    in-out property <string> drawer-body: "Nenhum projeto aberto. Crie ou abra um projeto em Projetos para acompanhar demanda e pendências.";
 
     // Intent callbacks handled in Rust (`shell_vm.rs`)
     callback request-navigate-stage(ActiveStage);
@@ -140,4 +211,31 @@ export global AppBridge {
     callback request-toggle-status-popover(StatusPopoverKind);
     callback request-close-status-popover();
     callback request-trigger-simulated-action(string);
+
+    // Intent callbacks handled in Rust (`workspace_vm.rs`)
+    callback request-search-projects(string);
+    callback request-clear-project-search();
+    callback request-retry-load-projects();
+    callback request-open-project(string);
+    callback request-open-new-project-dialog();
+    callback request-close-new-project-dialog();
+    callback request-clear-new-project-error();
+    callback request-set-new-project-editor(int);
+    callback request-draft-enter-section(string);
+    callback request-draft-go-back();
+    callback request-draft-toggle-garment(string);
+    callback request-draft-remove-garment(string);
+    callback request-draft-create-section();
+    callback request-draft-create-garment();
+    callback request-clear-contextual-error();
+    callback request-set-draft-catalog-notice(string);
+    callback request-confirm-new-project();
+    callback request-open-rename-project-dialog(string, string);
+    callback request-open-rename-active-project();
+    callback request-close-rename-project-dialog();
+    callback request-clear-rename-error();
+    callback request-confirm-rename-project();
+    callback request-open-delete-project-dialog(string, string);
+    callback request-close-delete-project-dialog();
+    callback request-confirm-delete-project();
 }

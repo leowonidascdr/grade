@@ -62,6 +62,8 @@ fn software_renderer_verifies_all_six_theme_combinations_about_slint_contrast_an
 
     // Use MotionProfile::Off so drawer expansion settles deterministically in 0ms.
     tokens.set_motion_profile(MotionProfile::Off);
+    // Start UI-01 surface/drawer coordinate checks on Preferences (UI-03 ProjectsView is verified in section 5).
+    bridge.invoke_request_open_utility(UtilityView::Preferences);
 
     // 1. Verify all 6 combinations of (OS Light/Dark) x (ThemeMode System/Light/Dark) at 1280x720,
     // including exact surface tokens and AboutSlint badge background + contrasting logo foreground.
@@ -239,4 +241,54 @@ fn software_renderer_verifies_all_six_theme_combinations_about_slint_contrast_an
         (0x11, 0x11, 0x13),
         "After stopping Simulation Mode, top workspace must return to normal bg-surface"
     );
+
+    // 5. UI-03 ProjectsView + NewProjectDialog + RenameProjectDialog + DeleteProjectDialog parity
+    // on the real CPU software renderer (Light and Dark themes, zero drop-shadow/backdrop-blur).
+    bridge.invoke_request_open_utility(UtilityView::Projects);
+    tokens.set_theme_mode(ThemeMode::Light);
+    let projects_light = render_frame(1280, 720);
+    assert_eq!(
+        pixel_at(&projects_light, 1280, 1268, 678),
+        (0xff, 0xff, 0xff),
+        "ProjectsView outer workspace margin must render bg-surface (#ffffff) in Light mode"
+    );
+
+    tokens.set_theme_mode(ThemeMode::Dark);
+    let projects_dark = render_frame(1280, 720);
+    assert_eq!(
+        pixel_at(&projects_dark, 1280, 1268, 678),
+        (0x11, 0x11, 0x13),
+        "ProjectsView outer workspace margin must render bg-surface (#111113) in Dark mode"
+    );
+    assert_ne!(projects_light, projects_dark);
+
+    // NewProjectDialog (940x636 centered in 1280x720) renders crisp elevated surface in Dark & Light.
+    bridge.invoke_request_open_new_project_dialog();
+    let new_dialog_dark = render_frame(1280, 720);
+    assert_ne!(projects_dark, new_dialog_dark);
+    assert_eq!(
+        pixel_at(&new_dialog_dark, 1280, 640, 50),
+        (0x18, 0x18, 0x1b),
+        "NewProjectDialog card must render Tokens.bg-elevated (#18181b) in Dark mode"
+    );
+    tokens.set_theme_mode(ThemeMode::Light);
+    let new_dialog_light = render_frame(1280, 720);
+    assert_eq!(
+        pixel_at(&new_dialog_light, 1280, 640, 50),
+        (0xff, 0xff, 0xff),
+        "NewProjectDialog card must render Tokens.bg-elevated (#ffffff) in Light mode"
+    );
+    bridge.invoke_request_close_new_project_dialog();
+
+    // RenameProjectDialog & DeleteProjectDialog render distinct modal surfaces cleanly.
+    bridge.invoke_request_open_rename_project_dialog("prj-sw".into(), "Projeto Sw".into());
+    let rename_light = render_frame(1280, 720);
+    assert_ne!(projects_light, rename_light);
+    bridge.invoke_request_close_rename_project_dialog();
+
+    bridge.invoke_request_open_delete_project_dialog("prj-sw".into(), "Projeto Sw".into());
+    let delete_light = render_frame(1280, 720);
+    assert_ne!(projects_light, delete_light);
+    assert_ne!(rename_light, delete_light);
+    bridge.invoke_request_close_delete_project_dialog();
 }
