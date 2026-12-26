@@ -1889,6 +1889,7 @@ dependencies = [
  "grade-connector-ipc",
  "grade-core",
  "grade-store",
+ "grade-xlsx",
  "i-slint-backend-testing",
  "image",
  "slint",

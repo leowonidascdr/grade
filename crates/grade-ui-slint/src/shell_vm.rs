@@ -155,6 +155,7 @@ pub(crate) fn any_modal_open(bridge: &AppBridge<'_>) -> bool {
         || bridge.get_rename_project_dialog_open()
         || bridge.get_delete_project_dialog_open()
         || bridge.get_catalog_delete_dialog_open()
+        || bridge.get_import_dialog_open()
 }
 
 pub(crate) fn clear_notice(bridge: &AppBridge<'_>) {
@@ -175,7 +176,7 @@ pub(crate) fn apply_stage_copy(bridge: &AppBridge<'_>, stage: ActiveStage) {
     let (title, subtitle) = match stage {
         ActiveStage::Demand => (
             "Etapa 1 · Demanda",
-            "Porta de entrada do projeto (PRJ-03). A importação e a lista virtualizada entram nos cartões UI-05 e UI-06.",
+            "Importe planilhas CSV/XLSX com mapeamento sobre amostra ao vivo (IMP-01–03) e acompanhe a demanda contextualizada (TAM-04). Edição inline entra no cartão UI-06.",
         ),
         ActiveStage::Pieces => (
             "Etapa 2 · Peças e Regras",

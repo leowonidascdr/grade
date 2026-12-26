@@ -1,0 +1,1275 @@
+// ui/views/import_wizard_dialog.slint
+// UI-05 2-Step Spreadsheet Import Wizard (IMP-01, IMP-02, IMP-03, U07, G; IMP-04 gated by D06):
+// - Step 1: Select CSV or XLSX path (off-UI-thread read), inspect workbook & sheets
+// - Step 2: Map columns directly over live virtualized sample (<= 50 rows) with monospace
+//   numbers/quantities, leading-zero preservation badge, invalid-quantity review highlights,
+//   explicit exclusive-target move confirmation, full-sheet pre-check summary, and progressive
+//   disclosure of Append vs. Replace when the project already has records.
+// - Zero drop-shadow, zero backdrop-blur, zero Tokens.sim-*, zero silent buttons, strict 1280x720
+//   vertical/horizontal containment, airtight Tab/Shift+Tab focus trap, and Esc layers.
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Tokens } from "../tokens.slint";
+import {
+    ButtonSize,
+    ButtonVariant,
+    ImportColumnHeader,
+    ImportSampleRow,
+    ImportSheetTab,
+    ImportTargetOption,
+} from "../contracts.slint";
+import { GButton } from "../primitives/g_button.slint";
+import { GInput } from "../primitives/g_input.slint";
+
+component StepPill inherits Rectangle {
+    in property <string> number-text;
+    in property <string> label;
+    in property <bool> active: false;
+    in property <bool> completed: false;
+    in property <bool> clickable: false;
+
+    callback clicked();
+
+    height: 28px;
+    border-radius: Tokens.radius-sm;
+    border-width: 1px;
+    border-color: root.active ? Tokens.accent-bg
+        : root.completed ? Tokens.success-border
+        : Tokens.border-default;
+    background: root.active ? Tokens.accent-bg
+        : root.completed ? Tokens.success-bg
+        : (root.clickable && touch.has-hover ? Tokens.bg-hover : Tokens.bg-subtle);
+
+    accessible-role: button;
+    accessible-label: "Passo \{root.number-text}: \{root.label}";
+    accessible-action-default => {
+        if (root.clickable) {
+            root.clicked();
+        }
+    }
+
+    // Keyboard step navigation lives in the footer (`‹ Voltar` / `Avançar`) and `Trocar arquivo`,
+    // keeping `header-close` guaranteed as the first Tab stop in the modal focus trap (A2).
+    touch := TouchArea {
+        mouse-cursor: root.clickable ? pointer : default;
+        clicked => {
+            if (root.clickable) {
+                root.clicked();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        spacing: Tokens.space-1;
+        alignment: center;
+
+        Text {
+            text: root.completed && !root.active ? "● " + root.number-text : root.number-text;
+            font-size: Tokens.font-xs;
+            font-family: "monospace";
+            font-weight: 700;
+            color: root.active ? Tokens.accent-fg
+                : root.completed ? Tokens.success-fg
+                : Tokens.text-muted;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.label;
+            font-size: Tokens.font-xs;
+            font-weight: 600;
+            color: root.active ? Tokens.accent-fg
+                : root.completed ? Tokens.success-fg
+                : Tokens.text-secondary;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component SheetTabChip inherits Rectangle {
+    in property <ImportSheetTab> sheet;
+    in property <bool> busy: false;
+
+    callback select-sheet(int);
+
+    height: 28px;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : root.sheet.selected ? Tokens.info-border
+        : !root.sheet.usable ? Tokens.border-subtle
+        : Tokens.border-default;
+    background: root.sheet.selected ? Tokens.info-bg
+        : !root.sheet.usable ? Tokens.bg-subtle
+        : (touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface);
+
+    accessible-role: button;
+    accessible-label: root.sheet.usable
+        ? "Aba \{root.sheet.name} (\{root.sheet.status-label})"
+        : "Aba \{root.sheet.name} (indisponível: sem dados)";
+    accessible-action-default => {
+        if (!root.busy) {
+            root.select-sheet(root.sheet.index);
+        }
+    }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (!root.busy && (event.text == Key.Return || event.text == " ")) {
+                root.select-sheet(root.sheet.index);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.busy ? default : (root.sheet.usable ? pointer : not-allowed);
+        clicked => {
+            if (!root.busy) {
+                focus-scope.focus();
+                root.select-sheet(root.sheet.index);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        spacing: Tokens.space-1;
+        alignment: center;
+
+        Text {
+            text: root.sheet.selected ? "● " + root.sheet.name : root.sheet.name;
+            font-size: Tokens.font-xs;
+            font-weight: root.sheet.selected ? 700 : 500;
+            color: root.sheet.selected ? Tokens.info-fg
+                : !root.sheet.usable ? Tokens.text-muted
+                : Tokens.text-primary;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: "[" + root.sheet.status-label + "]";
+            font-size: Tokens.font-xs;
+            font-family: "monospace";
+            color: root.sheet.selected ? Tokens.info-fg : Tokens.text-muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component TargetOptionChip inherits Rectangle {
+    in property <ImportTargetOption> option;
+    in property <bool> busy: false;
+
+    callback choose(int);
+
+    height: 28px;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : root.option.selected ? Tokens.info-border
+        : root.option.occupied-by-label != "" ? Tokens.warning-border
+        : Tokens.border-default;
+    background: root.option.selected ? Tokens.info-bg
+        : root.option.occupied-by-label != "" ? Tokens.warning-bg
+        : (touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface);
+
+    accessible-role: button;
+    accessible-label: root.option.occupied-by-label != ""
+        ? "Destino \{root.option.label} (já em \{root.option.occupied-by-label})"
+        : "Destino \{root.option.label}";
+    accessible-action-default => {
+        if (!root.busy) {
+            root.choose(root.option.target-code);
+        }
+    }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (!root.busy && (event.text == Key.Return || event.text == " ")) {
+                root.choose(root.option.target-code);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.busy ? default : pointer;
+        clicked => {
+            if (!root.busy) {
+                focus-scope.focus();
+                root.choose(root.option.target-code);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        spacing: Tokens.space-1;
+        alignment: center;
+
+        Text {
+            text: root.option.selected ? "● " + root.option.label : root.option.label;
+            font-size: Tokens.font-xs;
+            font-weight: root.option.selected ? 700 : 600;
+            color: root.option.selected ? Tokens.info-fg
+                : root.option.occupied-by-label != "" ? Tokens.warning-fg
+                : Tokens.text-primary;
+            vertical-alignment: center;
+        }
+
+        if root.option.occupied-by-label != "": Text {
+            text: "· em \"" + root.option.occupied-by-label + "\"";
+            font-size: Tokens.font-xs;
+            color: Tokens.warning-fg;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component ConflictPolicyOption inherits Rectangle {
+    in property <string> label;
+    in property <string> badge: "";
+    in property <bool> selected: false;
+    in property <bool> wide-impact: false;
+    in property <bool> busy: false;
+
+    callback clicked();
+
+    height: 30px;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : root.selected ? (root.wide-impact ? Tokens.warning-border : Tokens.info-border)
+        : Tokens.border-default;
+    background: root.selected ? (root.wide-impact ? Tokens.warning-bg : Tokens.info-bg)
+        : (touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface);
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => {
+        if (!root.busy) {
+            root.clicked();
+        }
+    }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (!root.busy && (event.text == Key.Return || event.text == " ")) {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.busy ? default : pointer;
+        clicked => {
+            if (!root.busy) {
+                focus-scope.focus();
+                root.clicked();
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        spacing: Tokens.space-2;
+        alignment: start;
+
+        Text {
+            text: root.selected ? "(●)" : "( )";
+            font-size: Tokens.font-xs;
+            font-family: "monospace";
+            font-weight: 700;
+            color: root.selected ? (root.wide-impact ? Tokens.warning-fg : Tokens.info-fg) : Tokens.text-muted;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.label;
+            font-size: Tokens.font-xs;
+            font-weight: root.selected ? 600 : 500;
+            color: Tokens.text-primary;
+            vertical-alignment: center;
+        }
+
+        if root.badge != "": Text {
+            text: root.badge;
+            font-size: Tokens.font-xs;
+            font-weight: 700;
+            color: Tokens.warning-fg;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ImportWizardDialog inherits Rectangle {
+    in property <int> step: 1;
+    in property <bool> busy: false;
+    in property <bool> committing: false;
+    in-out property <string> file-path: "";
+    in property <string> error-message: "";
+    in property <bool> has-session: false;
+    in property <string> source-name: "";
+    in property <string> source-format: "";
+    in property <int> total-rows: 0;
+    in property <string> sample-caption: "";
+    in property <[ImportSheetTab]> sheets: [];
+    in property <[ImportColumnHeader]> columns: [];
+    in property <[ImportSampleRow]> sample-rows: [];
+
+    in property <int> editing-column: -1;
+    in property <string> editing-column-label: "";
+    in property <[ImportTargetOption]> target-options: [];
+    in property <bool> target-conflict-open: false;
+    in property <string> target-conflict-message: "";
+
+    in property <bool> can-confirm: false;
+    in property <string> confirm-blocked-reason: "";
+    in property <string> size-status-label: "";
+    in property <bool> size-mapped: false;
+    in property <string> totals-summary: "";
+    in property <string> quantity-notice: "";
+    in property <bool> quantity-has-warning: false;
+    in property <string> leading-zero-notice: "";
+    in property <string> context-warning: "";
+
+    in property <bool> has-existing-records: false;
+    in property <int> existing-record-count: 0;
+    in property <int> conflict-policy: 0;
+    in property <int> focus-tick: 0;
+
+    callback set-step(int);
+    callback file-path-edited(string);
+    callback load-file();
+    callback select-sheet(int);
+    callback open-column-picker(int);
+    callback close-column-picker();
+    callback choose-target(int);
+    callback confirm-move-target();
+    callback cancel-move-target();
+    callback set-conflict-policy(int);
+    callback confirm();
+    callback cancel();
+    callback escape-requested();
+    callback explain-blocked(string);
+
+    property <length> col-width: 172px;
+    property <length> row-num-width: 44px;
+
+    forward-focus: cancel-btn;
+    background: Tokens.bg-backdrop;
+
+    changed focus-tick => {
+        cancel-btn.focus();
+    }
+
+    init => {
+        cancel-btn.focus();
+    }
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.escape-requested();
+                return accept;
+            }
+            if (event.text == Key.Tab && !event.modifiers.shift && primary-footer-btn.has-focus) {
+                header-close.focus();
+                return accept;
+            }
+            if ((event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift))
+                && header-close.has-focus) {
+                primary-footer-btn.focus();
+                return accept;
+            }
+            return reject;
+        }
+
+        // Backdrop click cancels safely (blocked with explanation while SQLite commit is in flight).
+        TouchArea {
+            clicked => { root.cancel(); }
+        }
+
+        Rectangle {
+            width: min(1080px, parent.width - 48px);
+            height: min(676px, parent.height - 32px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: Tokens.border-default;
+            background: Tokens.bg-elevated;
+            clip: true;
+
+            // Swallow clicks inside modal card.
+            TouchArea { }
+
+            VerticalLayout {
+                padding: Tokens.space-4;
+                spacing: Tokens.space-2;
+
+                // Fixed modal header + 2-step indicator (`header-close` is guaranteed 1st Tab stop)
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Tokens.space-3;
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+
+                        Text {
+                            min-width: 0px;
+                            text: "Importar planilha (IMP-01 a IMP-03)";
+                            font-size: Tokens.font-lg;
+                            font-weight: 600;
+                            color: Tokens.text-primary;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            min-width: 0px;
+                            text: "Rascunho não destrutivo: cancelar preserva a lista atual intacta.";
+                            font-size: Tokens.font-xs;
+                            color: Tokens.text-secondary;
+                            overflow: elide;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+                        alignment: end;
+
+                        StepPill {
+                            number-text: "(1)";
+                            label: "Arquivo e aba";
+                            active: root.step == 1;
+                            completed: root.has-session && root.step == 2;
+                            clickable: !root.busy && root.step == 2;
+                            clicked => { root.set-step(1); }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: "›";
+                                font-size: Tokens.font-md;
+                                color: Tokens.text-muted;
+                            }
+                        }
+
+                        StepPill {
+                            number-text: "(2)";
+                            label: "Mapear colunas sobre a amostra";
+                            active: root.step == 2;
+                            completed: false;
+                            clickable: !root.busy && root.has-session && root.step == 1;
+                            clicked => { root.set-step(2); }
+                        }
+
+                        header-close := GButton {
+                            label: "Fechar";
+                            accessible-name: "Fechar assistente de importação";
+                            variant: ButtonVariant.ghost;
+                            size: ButtonSize.sm;
+                            blocked: root.committing;
+                            blocked-reason: "Salvando importação no banco de dados. Aguarde a conclusão para evitar inconsistência (IMP-03).";
+                            show-icon: true;
+                            icon: @image-url("../icons/x.svg");
+                            clicked => { root.cancel(); }
+                            blocked-clicked(reason) => { root.explain-blocked(reason); }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                // Fixed error banner (outside scroll so failures are never hidden)
+                if root.error-message != "": Rectangle {
+                    border-radius: Tokens.radius-sm;
+                    border-width: 1px;
+                    border-color: Tokens.danger-border;
+                    background: Tokens.danger-bg;
+
+                    HorizontalLayout {
+                        padding-left: Tokens.space-2;
+                        padding-right: Tokens.space-2;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: Tokens.space-2;
+
+                        Text {
+                            text: "✕ [ERRO]";
+                            font-size: Tokens.font-xs;
+                            font-weight: 700;
+                            color: Tokens.danger-fg;
+                            vertical-alignment: center;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: root.error-message;
+                            font-size: Tokens.font-xs;
+                            color: Tokens.text-primary;
+                            wrap: word-wrap;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // ==================== STEP 1: FILE & SHEET SELECTION ====================
+                if root.step == 1: VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: Tokens.space-3;
+
+                    Rectangle {
+                        vertical-stretch: 0;
+                        border-radius: Tokens.radius-md;
+                        border-width: 1px;
+                        border-color: Tokens.border-default;
+                        background: Tokens.bg-subtle;
+
+                        VerticalLayout {
+                            padding: Tokens.space-4;
+                            spacing: Tokens.space-3;
+                            alignment: start;
+
+                            Text {
+                                text: "1. Informe o arquivo CSV ou XLSX";
+                                font-size: Tokens.font-md;
+                                font-weight: 600;
+                                color: Tokens.text-primary;
+                            }
+
+                            Text {
+                                text: "A leitura e a análise ocorrem fora da thread da interface. Arquivos CSV aceitam separadores vírgula, ponto e vírgula ou tabulação com campos entre aspas; arquivos XLSX preservam abas e zeros formatados.";
+                                font-size: Tokens.font-sm;
+                                color: Tokens.text-secondary;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Tokens.space-2;
+
+                                path-input := GInput {
+                                    text <=> root.file-path;
+                                    placeholder: "Caminho completo do arquivo .csv ou .xlsx...";
+                                    accessible-name: "Caminho da planilha CSV ou XLSX";
+                                    has-error: root.error-message != "";
+                                    enabled: !root.busy;
+                                    control-height: Tokens.control-lg;
+                                    edited(val) => { root.file-path-edited(val); }
+                                    accepted => { root.load-file(); }
+                                }
+
+                                GButton {
+                                    label: root.busy ? "Lendo..." : "Carregar arquivo";
+                                    accessible-name: "Carregar planilha informada";
+                                    variant: ButtonVariant.primary;
+                                    size: ButtonSize.lg;
+                                    blocked: root.busy;
+                                    blocked-reason: "Leitura de planilha em andamento. Aguarde a conclusão.";
+                                    clicked => { root.load-file(); }
+                                    blocked-clicked(reason) => { root.explain-blocked(reason); }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.has-session: Rectangle {
+                        vertical-stretch: 0;
+                        border-radius: Tokens.radius-md;
+                        border-width: 1px;
+                        border-color: Tokens.success-border;
+                        background: Tokens.bg-surface;
+
+                        VerticalLayout {
+                            padding: Tokens.space-4;
+                            spacing: Tokens.space-3;
+                            alignment: start;
+
+                            VerticalLayout {
+                                spacing: 2px;
+
+                                Text {
+                                    min-width: 0px;
+                                    text: "● Arquivo carregado: \{root.source-name} (\{root.source-format})";
+                                    font-size: Tokens.font-md;
+                                    font-weight: 600;
+                                    color: Tokens.text-primary;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: "\{root.total-rows} linha(s) utilizável(is) detectada(s) na aba ativa.";
+                                    font-size: Tokens.font-sm;
+                                    font-family: "monospace";
+                                    color: Tokens.text-secondary;
+                                }
+                            }
+
+                            if root.sheets.length > 0: VerticalLayout {
+                                spacing: Tokens.space-2;
+
+                                Text {
+                                    text: "Abas do arquivo (a primeira aba utilizável é selecionada automaticamente · IMP-01):";
+                                    font-size: Tokens.font-xs;
+                                    font-weight: 600;
+                                    color: Tokens.text-secondary;
+                                }
+
+                                ScrollView {
+                                    height: 40px;
+                                    content-width: max(self.width, step1-sheets-row.preferred-width);
+
+                                    step1-sheets-row := HorizontalLayout {
+                                        spacing: Tokens.space-2;
+                                        alignment: start;
+
+                                        for sheet in root.sheets: SheetTabChip {
+                                            sheet: sheet;
+                                            busy: root.busy;
+                                            select-sheet(idx) => { root.select-sheet(idx); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        vertical-stretch: 1;
+                    }
+                }
+
+                // ==================== STEP 2: LIVE COLUMN MAPPING OVER SAMPLE ====================
+                if root.step == 2: VerticalLayout {
+                    vertical-stretch: 1;
+                    spacing: 6px;
+
+                    // Source + scrollable sheet tabs strip (zero horizontal overflow — A4/M5)
+                    Rectangle {
+                        border-radius: Tokens.radius-sm;
+                        border-width: 1px;
+                        border-color: Tokens.border-subtle;
+                        background: Tokens.bg-subtle;
+
+                        VerticalLayout {
+                            padding-left: Tokens.space-3;
+                            padding-right: Tokens.space-3;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 4px;
+
+                            HorizontalLayout {
+                                spacing: Tokens.space-3;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: Tokens.space-2;
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: "Arquivo: \{root.source-name} (\{root.source-format}) · \{root.total-rows} linha(s)";
+                                        font-size: Tokens.font-sm;
+                                        font-weight: 600;
+                                        color: Tokens.text-primary;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+                                }
+
+                                GButton {
+                                    label: "Trocar arquivo";
+                                    accessible-name: "Voltar ao passo 1 para escolher outro arquivo";
+                                    variant: ButtonVariant.secondary;
+                                    size: ButtonSize.sm;
+                                    blocked: root.busy;
+                                    blocked-reason: "Aguarde a operação em andamento antes de trocar o arquivo.";
+                                    clicked => { root.set-step(1); }
+                                    blocked-clicked(reason) => { root.explain-blocked(reason); }
+                                }
+                            }
+
+                            if root.sheets.length > 1: HorizontalLayout {
+                                spacing: Tokens.space-2;
+
+                                Text {
+                                    text: "Abas:";
+                                    font-size: Tokens.font-xs;
+                                    font-weight: 600;
+                                    color: Tokens.text-secondary;
+                                    vertical-alignment: center;
+                                }
+
+                                ScrollView {
+                                    horizontal-stretch: 1;
+                                    height: 34px;
+                                    content-width: max(self.width, step2-sheets-row.preferred-width);
+
+                                    step2-sheets-row := HorizontalLayout {
+                                        spacing: Tokens.space-1;
+                                        alignment: start;
+
+                                        for sheet in root.sheets: SheetTabChip {
+                                            sheet: sheet;
+                                            busy: root.busy;
+                                            select-sheet(idx) => { root.select-sheet(idx); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Active column target picker strip (mutually exclusive with conflict banner — A4)
+                    if root.editing-column >= 0 && !root.target-conflict-open: Rectangle {
+                        border-radius: Tokens.radius-sm;
+                        border-width: 1px;
+                        border-color: Tokens.info-border;
+                        background: Tokens.bg-subtle;
+
+                        VerticalLayout {
+                            padding-left: Tokens.space-2;
+                            padding-right: Tokens.space-2;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 4px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: Tokens.space-2;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: "Destino da coluna \"\{root.editing-column-label}\" (IMP-02 · destino único exceto Ignorar):";
+                                    font-size: Tokens.font-xs;
+                                    font-weight: 600;
+                                    color: Tokens.info-fg;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                GButton {
+                                    label: "Fechar seletor";
+                                    accessible-name: "Fechar seletor de destino da coluna";
+                                    variant: ButtonVariant.ghost;
+                                    size: ButtonSize.sm;
+                                    clicked => { root.close-column-picker(); }
+                                }
+                            }
+
+                            ScrollView {
+                                height: 36px;
+                                content-width: max(self.width, target-options-row.preferred-width);
+
+                                target-options-row := HorizontalLayout {
+                                    spacing: Tokens.space-1;
+                                    alignment: start;
+
+                                    for opt in root.target-options: TargetOptionChip {
+                                        option: opt;
+                                        busy: root.busy;
+                                        choose(code) => { root.choose-target(code); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Explicit exclusive-target move confirmation banner (replaces picker to avoid vertical overflow — A4)
+                    if root.target-conflict-open: Rectangle {
+                        border-radius: Tokens.radius-sm;
+                        border-width: 1px;
+                        border-color: Tokens.warning-border;
+                        background: Tokens.warning-bg;
+
+                        HorizontalLayout {
+                            padding: Tokens.space-2;
+                            spacing: Tokens.space-3;
+                            alignment: space-between;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: "▲ [DESTINO OCUPADO] " + root.target-conflict-message;
+                                font-size: Tokens.font-xs;
+                                font-weight: 600;
+                                color: Tokens.warning-fg;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Tokens.space-2;
+
+                                GButton {
+                                    label: "Cancelar";
+                                    accessible-name: "Cancelar movimentação de destino";
+                                    variant: ButtonVariant.secondary;
+                                    size: ButtonSize.sm;
+                                    clicked => { root.cancel-move-target(); }
+                                }
+
+                                GButton {
+                                    label: "Mover para cá";
+                                    accessible-name: "Confirmar movimentação do destino para esta coluna";
+                                    variant: ButtonVariant.primary;
+                                    size: ButtonSize.sm;
+                                    clicked => { root.confirm-move-target(); }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live sample table with column target selectors directly in the fixed header
+                    Rectangle {
+                        vertical-stretch: 1;
+                        min-height: 112px;
+                        border-radius: Tokens.radius-md;
+                        border-width: 1px;
+                        border-color: Tokens.border-default;
+                        background: Tokens.bg-surface;
+                        clip: true;
+
+                        ScrollView {
+                            width: 100%;
+                            height: 100%;
+                            content-width: max(self.width, root.row-num-width + root.columns.length * root.col-width + 16px);
+
+                            VerticalLayout {
+                                width: max(parent.width, root.row-num-width + root.columns.length * root.col-width + 16px);
+                                height: 100%;
+                                spacing: 0px;
+
+                                // Fixed header row: original column header + target mapping selector
+                                Rectangle {
+                                    height: 62px;
+                                    background: Tokens.bg-subtle;
+
+                                    HorizontalLayout {
+                                        spacing: 0px;
+                                        padding-right: 14px;
+
+                                        Rectangle {
+                                            width: root.row-num-width;
+                                            border-width: 0px;
+                                            Text {
+                                                width: 100%;
+                                                height: 100%;
+                                                text: "#";
+                                                font-size: Tokens.font-xs;
+                                                font-family: "monospace";
+                                                font-weight: 600;
+                                                color: Tokens.text-muted;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        for col in root.columns: Rectangle {
+                                            width: root.col-width;
+                                            background: col.is-editing ? Tokens.info-bg : transparent;
+
+                                            VerticalLayout {
+                                                padding-left: Tokens.space-2;
+                                                padding-right: Tokens.space-2;
+                                                padding-top: 4px;
+                                                padding-bottom: 4px;
+                                                spacing: 3px;
+
+                                                Text {
+                                                    min-width: 0px;
+                                                    text: "Coluna: \"" + col.header-label + "\"";
+                                                    font-size: Tokens.font-xs;
+                                                    font-weight: 600;
+                                                    color: col.is-ignored ? Tokens.text-muted : Tokens.text-primary;
+                                                    overflow: elide;
+                                                }
+
+                                                Rectangle {
+                                                    height: Tokens.control-sm;
+                                                    border-radius: Tokens.radius-sm;
+                                                    border-width: col-focus.has-focus || col.is-editing ? 2px : 1px;
+                                                    border-color: col-focus.has-focus || col.is-editing ? Tokens.border-focus
+                                                        : col.is-required-target ? Tokens.success-border
+                                                        : col.is-ignored ? Tokens.border-subtle
+                                                        : Tokens.info-border;
+                                                    background: col.is-required-target ? Tokens.success-bg
+                                                        : col.is-ignored ? Tokens.bg-surface
+                                                        : Tokens.info-bg;
+
+                                                    accessible-role: button;
+                                                    accessible-label: "Mapear coluna \{col.header-label}: atual \{col.target-label}";
+                                                    accessible-action-default => {
+                                                        if (!root.busy) {
+                                                            root.open-column-picker(col.index);
+                                                        }
+                                                    }
+
+                                                    col-focus := FocusScope {
+                                                        key-pressed(event) => {
+                                                            if (!root.busy && (event.text == Key.Return || event.text == " ")) {
+                                                                root.open-column-picker(col.index);
+                                                                return accept;
+                                                            }
+                                                            return reject;
+                                                        }
+                                                    }
+
+                                                    TouchArea {
+                                                        mouse-cursor: root.busy ? default : pointer;
+                                                        clicked => {
+                                                            if (!root.busy) {
+                                                                col-focus.focus();
+                                                                root.open-column-picker(col.index);
+                                                            }
+                                                        }
+                                                    }
+
+                                                    HorizontalLayout {
+                                                        padding-left: Tokens.space-2;
+                                                        padding-right: Tokens.space-2;
+                                                        alignment: space-between;
+                                                        spacing: Tokens.space-1;
+
+                                                        Text {
+                                                            horizontal-stretch: 1;
+                                                            min-width: 0px;
+                                                            text: col.is-ignored ? "Ignorar" : "→ " + col.target-label;
+                                                            font-size: Tokens.font-xs;
+                                                            font-weight: 600;
+                                                            color: col.is-required-target ? Tokens.success-fg
+                                                                : col.is-ignored ? Tokens.text-muted
+                                                                : Tokens.info-fg;
+                                                            vertical-alignment: center;
+                                                            overflow: elide;
+                                                        }
+
+                                                        Text {
+                                                            text: col.is-editing ? "▴" : "▾";
+                                                            font-size: Tokens.font-xs;
+                                                            color: Tokens.text-muted;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 1px;
+                                    background: Tokens.border-default;
+                                }
+
+                                // Virtualized live sample rows (capped at 50 rows — §7.3)
+                                ListView {
+                                    vertical-stretch: 1;
+
+                                    for row in root.sample-rows: Rectangle {
+                                        height: 30px;
+                                        background: mod(row.row-number, 2) == 0 ? Tokens.bg-subtle : Tokens.bg-surface;
+
+                                        VerticalLayout {
+                                            spacing: 0px;
+
+                                            HorizontalLayout {
+                                                vertical-stretch: 1;
+                                                spacing: 0px;
+                                                padding-right: 14px;
+
+                                                Rectangle {
+                                                    width: root.row-num-width;
+                                                    Text {
+                                                        width: 100%;
+                                                        height: 100%;
+                                                        text: row.row-number;
+                                                        font-size: Tokens.font-xs;
+                                                        font-family: "monospace";
+                                                        color: Tokens.text-muted;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                for cell in row.cells: Rectangle {
+                                                    width: root.col-width;
+                                                    background: cell.highlight-kind == 2 ? Tokens.warning-bg
+                                                        : cell.highlight-kind == 1 ? Tokens.info-bg
+                                                        : transparent;
+
+                                                    HorizontalLayout {
+                                                        padding-left: Tokens.space-2;
+                                                        padding-right: Tokens.space-2;
+                                                        spacing: Tokens.space-1;
+                                                        alignment: space-between;
+
+                                                        Text {
+                                                            horizontal-stretch: 1;
+                                                            min-width: 0px;
+                                                            text: cell.text;
+                                                            font-size: Tokens.font-sm;
+                                                            font-family: cell.is-monospace ? "monospace" : "";
+                                                            font-weight: cell.highlight-kind != 0 ? 600 : 400;
+                                                            color: cell.highlight-kind == 2 ? Tokens.warning-fg
+                                                                : cell.highlight-kind == 1 ? Tokens.info-fg
+                                                                : cell.is-ignored ? Tokens.text-muted
+                                                                : Tokens.text-primary;
+                                                            vertical-alignment: center;
+                                                            overflow: elide;
+                                                        }
+
+                                                        if cell.badge-text != "": Text {
+                                                            text: cell.highlight-kind == 2
+                                                                ? "▲ [" + cell.badge-text + "]"
+                                                                : "[" + cell.badge-text + "]";
+                                                            font-size: 10px;
+                                                            font-weight: 700;
+                                                            color: cell.highlight-kind == 2 ? Tokens.warning-fg : Tokens.info-fg;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                height: 1px;
+                                                background: Tokens.border-subtle;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Live pre-confirmation summary calculated across ALL rows in Rust (IMP-02 / IMP-03)
+                    Rectangle {
+                        border-radius: Tokens.radius-md;
+                        border-width: 1px;
+                        border-color: root.size-mapped ? Tokens.border-default : Tokens.danger-border;
+                        background: Tokens.bg-subtle;
+
+                        VerticalLayout {
+                            padding-left: Tokens.space-3;
+                            padding-right: Tokens.space-3;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 2px;
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: Tokens.space-3;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: root.size-mapped
+                                        ? "● [PRONTO] " + root.size-status-label
+                                        : "✕ [BLOQUEIO] " + root.size-status-label;
+                                    font-size: Tokens.font-xs;
+                                    font-weight: 700;
+                                    color: root.size-mapped ? Tokens.success-fg : Tokens.danger-fg;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: root.totals-summary;
+                                    font-size: Tokens.font-xs;
+                                    font-family: "monospace";
+                                    font-weight: 600;
+                                    color: Tokens.text-primary;
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: Tokens.space-3;
+
+                                if root.quantity-notice != "": Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: root.quantity-has-warning
+                                        ? "▲ [AVISO] " + root.quantity-notice
+                                        : "• " + root.quantity-notice;
+                                    font-size: Tokens.font-xs;
+                                    color: root.quantity-has-warning ? Tokens.warning-fg : Tokens.text-secondary;
+                                    wrap: word-wrap;
+                                }
+
+                                if root.sample-caption != "": Text {
+                                    text: root.sample-caption;
+                                    font-size: Tokens.font-xs;
+                                    color: Tokens.text-muted;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            if root.leading-zero-notice != "": Text {
+                                text: "● [ZERO MANTIDO] " + root.leading-zero-notice;
+                                font-size: Tokens.font-xs;
+                                font-family: "monospace";
+                                color: Tokens.info-fg;
+                                wrap: word-wrap;
+                            }
+
+                            if root.context-warning != "": Text {
+                                text: "▲ [AVISO] " + root.context-warning;
+                                font-size: Tokens.font-xs;
+                                color: Tokens.warning-fg;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+
+                    // Progressive disclosure: shown ONLY when project already has records (IMP-03, U07)
+                    if root.has-existing-records: Rectangle {
+                        border-radius: Tokens.radius-md;
+                        border-width: 1px;
+                        border-color: root.conflict-policy == 1 ? Tokens.warning-border : Tokens.border-default;
+                        background: Tokens.bg-surface;
+
+                        VerticalLayout {
+                            padding-left: Tokens.space-3;
+                            padding-right: Tokens.space-3;
+                            padding-top: 6px;
+                            padding-bottom: 6px;
+                            spacing: 4px;
+
+                            Text {
+                                text: "Já existem \{root.existing-record-count} registro(s) na lista atual. Como aplicar esta importação? (IMP-03)";
+                                font-size: Tokens.font-xs;
+                                font-weight: 600;
+                                color: Tokens.text-primary;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Tokens.space-2;
+                                alignment: start;
+
+                                ConflictPolicyOption {
+                                    label: "Acrescentar à lista existente";
+                                    selected: root.conflict-policy == 0;
+                                    wide-impact: false;
+                                    busy: root.busy;
+                                    clicked => { root.set-conflict-policy(0); }
+                                }
+
+                                ConflictPolicyOption {
+                                    label: "Substituir todos os registros atuais";
+                                    badge: "▲ [AÇÃO AMPLA]";
+                                    selected: root.conflict-policy == 1;
+                                    wide-impact: true;
+                                    busy: root.busy;
+                                    clicked => { root.set-conflict-policy(1); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                // Fixed modal footer (`primary-footer-btn` is guaranteed last Tab stop)
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Tokens.space-2;
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+                        alignment: start;
+
+                        if root.step == 2: GButton {
+                            label: "‹ Voltar";
+                            accessible-name: "Voltar ao passo 1 do assistente";
+                            variant: ButtonVariant.ghost;
+                            size: ButtonSize.md;
+                            blocked: root.busy;
+                            blocked-reason: "Aguarde a operação em andamento antes de voltar.";
+                            clicked => { root.set-step(1); }
+                            blocked-clicked(reason) => { root.explain-blocked(reason); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+                        alignment: end;
+
+                        cancel-btn := GButton {
+                            label: "Cancelar";
+                            accessible-name: "Cancelar importação sem alterar o projeto";
+                            variant: ButtonVariant.secondary;
+                            size: ButtonSize.lg;
+                            blocked: root.committing;
+                            blocked-reason: "Salvando importação no banco de dados. Aguarde a conclusão para evitar inconsistência (IMP-03).";
+                            clicked => { root.cancel(); }
+                            blocked-clicked(reason) => { root.explain-blocked(reason); }
+                        }
+
+                        primary-footer-btn := GButton {
+                            label: root.step == 1
+                                ? "Avançar para mapeamento ›"
+                                : (root.committing
+                                    ? "Importando..."
+                                    : (root.busy
+                                        ? "Atualizando..."
+                                        : "Confirmar importação (\{root.total-rows} linhas)"));
+                            accessible-name: root.step == 1
+                                ? "Avançar para o passo 2 de mapeamento de colunas"
+                                : "Confirmar importação da planilha";
+                            variant: ButtonVariant.primary;
+                            size: ButtonSize.lg;
+                            blocked: root.step == 1
+                                ? (!root.has-session || root.busy)
+                                : (!root.can-confirm || root.busy);
+                            blocked-reason: root.step == 1
+                                ? (root.busy
+                                    ? "Leitura de planilha em andamento. Aguarde a conclusão."
+                                    : "Carregue uma planilha CSV ou XLSX válida antes de avançar (IMP-01).")
+                                : (root.committing
+                                    ? "Salvando importação no banco de dados. Aguarde a conclusão."
+                                    : root.confirm-blocked-reason);
+                            clicked => {
+                                if (root.step == 1) {
+                                    root.set-step(2);
+                                } else {
+                                    root.confirm();
+                                }
+                            }
+                            blocked-clicked(reason) => {
+                                root.explain-blocked(reason);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

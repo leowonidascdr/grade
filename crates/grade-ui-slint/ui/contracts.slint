@@ -191,6 +191,56 @@ export struct LucideIconOption {
     selected: bool,
 }
 
+export struct DemandSummaryRow {
+    garment-name: string,
+    group-label: string,
+    size-label: string,
+    stats-label: string,
+    needs-review: bool,
+}
+
+export struct ImportSheetTab {
+    index: int,
+    name: string,
+    usable: bool,
+    row-count: int,
+    selected: bool,
+    status-label: string,
+}
+
+export struct ImportColumnHeader {
+    index: int,
+    header-label: string,
+    // 0=Ignore, 1=Name, 2=Number, 3=Garment, 4=Group, 5=Size, 6=Variation, 7=Quantity
+    target-code: int,
+    target-label: string,
+    is-required-target: bool,
+    is-ignored: bool,
+    is-editing: bool,
+}
+
+export struct ImportSampleCell {
+    text: string,
+    is-monospace: bool,
+    is-ignored: bool,
+    // 0=normal, 1=leading-zero preserved (info), 2=needs review (warning)
+    highlight-kind: int,
+    badge-text: string,
+}
+
+export struct ImportSampleRow {
+    row-number: int,
+    cells: [ImportSampleCell],
+}
+
+export struct ImportTargetOption {
+    // 0=Ignore, 1=Name, 2=Number, 3=Garment, 4=Group, 5=Size, 6=Variation, 7=Quantity
+    target-code: int,
+    label: string,
+    selected: bool,
+    occupied-by-label: string,
+}
+
 export global AppBridge {
     // Shell state projected by Rust adapters (`shell_vm.rs` / `editor_vm.rs` / `workspace_vm.rs`)
     in-out property <string> app-version: "0.1.0";
@@ -201,6 +251,10 @@ export global AppBridge {
     in-out property <string> active-project-editor-label: "Sem editor definido";
     in-out property <string> active-project-stats-label: "";
     in-out property <string> active-project-garments-label: "";
+    in-out property <string> active-project-import-banner: "";
+    in-out property <int> active-project-review-count: 0;
+    in-out property <int> active-project-unresolved-buckets-count: 0;
+    in-out property <[DemandSummaryRow]> active-project-demand-rows: [];
     in-out property <bool> technical-stages-unlocked: false;
     in-out property <ActiveStage> active-stage: ActiveStage.demand;
     in-out property <UtilityView> active-utility: UtilityView.projects;
@@ -293,6 +347,49 @@ export global AppBridge {
     in-out property <string> catalog-delete-target-name: "";
     in-out property <string> catalog-delete-scope-summary: "";
     in-out property <string> catalog-delete-error: "";
+
+    // Spreadsheet Import Wizard state (UI-05: IMP-01–03, U07, G; IMP-04 strictly gated by D06)
+    in-out property <bool> import-dialog-open: false;
+    // 1 = Arquivo e aba, 2 = Mapear colunas sobre a amostra
+    in-out property <int> import-step: 1;
+    in-out property <bool> import-busy: false;
+    in-out property <bool> import-committing: false;
+    in-out property <int> import-focus-tick: 0;
+    in-out property <string> import-file-path: "";
+    in-out property <string> import-error: "";
+    in-out property <bool> import-has-session: false;
+    in-out property <string> import-source-name: "";
+    in-out property <string> import-source-format: "";
+    in-out property <int> import-total-rows: 0;
+    in-out property <int> import-sample-row-count: 0;
+    in-out property <string> import-sample-caption: "";
+    in-out property <[ImportSheetTab]> import-sheets: [];
+    in-out property <[ImportColumnHeader]> import-columns: [];
+    in-out property <[ImportSampleRow]> import-sample-rows: [];
+
+    // Active column mapping picker & exclusive-target reassignment confirmation (IMP-02)
+    in-out property <int> import-editing-column: -1;
+    in-out property <string> import-editing-column-label: "";
+    in-out property <[ImportTargetOption]> import-target-options: [];
+    in-out property <bool> import-target-conflict-open: false;
+    in-out property <string> import-target-conflict-message: "";
+
+    // Live pre-confirmation summary calculated across ALL active rows in Rust (IMP-02, IMP-03)
+    in-out property <bool> import-can-confirm: false;
+    in-out property <string> import-confirm-blocked-reason: "";
+    in-out property <string> import-size-status-label: "";
+    in-out property <bool> import-size-mapped: false;
+    in-out property <string> import-totals-summary: "";
+    in-out property <string> import-quantity-notice: "";
+    in-out property <bool> import-quantity-has-warning: false;
+    in-out property <string> import-leading-zero-notice: "";
+    in-out property <string> import-context-warning: "";
+
+    // Conflict policy when project already has records (IMP-03, U07 — progressive disclosure)
+    in-out property <bool> import-has-existing-records: false;
+    in-out property <int> import-existing-record-count: 0;
+    // 0 = Append (default), 1 = Replace
+    in-out property <int> import-conflict-policy: 0;
 
     // Editor & Diagnostics state (UI-02: PLG-01, PLG-04, LOT-04)
     in-out property <UiEditorKind> selected-editor: UiEditorKind.tracedraw;
@@ -409,4 +506,22 @@ export global AppBridge {
     callback request-catalog-request-delete();
     callback request-catalog-cancel-delete();
     callback request-catalog-confirm-delete();
+
+    // Intent callbacks handled in Rust (`workspace_vm.rs` + `import_vm.rs` — UI-05)
+    callback request-open-import-dialog();
+    callback request-close-import-dialog();
+    callback request-import-set-step(int);
+    callback request-import-file-path-edited(string);
+    callback request-import-load-file();
+    callback request-import-select-sheet(int);
+    callback request-import-open-column-picker(int);
+    callback request-import-close-column-picker();
+    callback request-import-choose-target(int);
+    callback request-import-confirm-move-target();
+    callback request-import-cancel-move-target();
+    callback request-import-set-conflict-policy(int);
+    callback request-import-confirm();
+    callback request-import-escape();
+    callback request-import-explain-blocked(string);
+    callback request-dismiss-import-banner();
 }

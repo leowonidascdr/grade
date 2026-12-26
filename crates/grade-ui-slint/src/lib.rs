@@ -20,6 +20,7 @@ pub mod catalog_icons;
 pub mod catalog_vm;
 pub mod editor_port;
 pub mod editor_vm;
+pub mod import_vm;
 pub mod shell_vm;
 pub mod workspace_port;
 pub mod workspace_vm;
