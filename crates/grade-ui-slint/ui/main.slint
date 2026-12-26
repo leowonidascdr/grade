@@ -4,7 +4,6 @@
 // & Stage 1 Demand entry), retractable GDrawer (320px), StatusIsland (32px) with popovers,
 // GAboutDialog, and UI-03 project modals (New, Rename, Delete).
 
-import { ListView } from "std-widgets.slint";
 import { Tokens, OsColorScheme, ThemeMode, MotionProfile } from "tokens.slint";
 import {
     ActiveStage,
@@ -18,7 +17,13 @@ import {
     CatalogLevelRow,
     CatalogMoveDestination,
     CatalogSectionListItem,
+    DemandConfirmKind,
+    DemandPendingIssueRow,
+    DemandPickerOption,
     DemandSummaryRow,
+    DemandUnresolvedBucketRow,
+    DemandVariationChip,
+    DemandVirtualRow,
     DraftGarmentItem,
     DraftSectionItem,
     ImportColumnHeader,
@@ -49,6 +54,12 @@ import { ProjectsView } from "views/projects_view.slint";
 import { CatalogView } from "views/catalog_view.slint";
 import { CatalogDeleteDialog } from "views/catalog_delete_dialog.slint";
 import { ImportWizardDialog } from "views/import_wizard_dialog.slint";
+import { DemandView } from "views/demand_view.slint";
+import {
+    AddProjectGarmentDialog,
+    AddVariationDialog,
+    DemandConfirmDialog,
+} from "views/demand_dialogs.slint";
 import {
     DeleteProjectDialog,
     NewProjectDialog,
@@ -78,7 +89,13 @@ export {
     CatalogGarmentListItem,
     CatalogLevelRow,
     CatalogMoveDestination,
+    DemandConfirmKind,
+    DemandPendingIssueRow,
+    DemandPickerOption,
     DemandSummaryRow,
+    DemandUnresolvedBucketRow,
+    DemandVariationChip,
+    DemandVirtualRow,
     ImportSheetTab,
     ImportColumnHeader,
     ImportSampleCell,
@@ -103,7 +120,10 @@ export component MainWindow inherits Window {
         || AppBridge.rename-project-dialog-open
         || AppBridge.delete-project-dialog-open
         || AppBridge.catalog-delete-dialog-open
-        || AppBridge.import-dialog-open;
+        || AppBridge.import-dialog-open
+        || AppBridge.demand-add-garment-open
+        || AppBridge.demand-add-variation-open
+        || AppBridge.demand-confirm-kind != DemandConfirmKind.none;
     property <int> modal-focus-tick: 0;
 
     public function restore-window-focus() {
@@ -121,8 +141,41 @@ export component MainWindow inherits Window {
         height: 100%;
         focus-on-tab-navigation: false;
 
+        // Capture Alt+N before focused inline TextInput swallows it (LIS-01, #13).
+        capture-key-pressed(event) => {
+            if (!root.any-modal-open
+                && event.modifiers.alt
+                && !event.modifiers.control
+                && !event.modifiers.meta
+                && (event.text == "n" || event.text == "N")
+                && AppBridge.active-utility == UtilityView.none
+                && AppBridge.active-stage == ActiveStage.demand
+                && AppBridge.has-active-project) {
+                AppBridge.request-demand-add-record-shortcut();
+                return accept;
+            }
+            return reject;
+        }
+
         key-pressed(event) => {
             if (event.text == Key.Escape) {
+                if (AppBridge.demand-confirm-kind != DemandConfirmKind.none) {
+                    AppBridge.request-demand-cancel-confirm();
+                    window-keys.focus();
+                    return accept;
+                }
+                if (AppBridge.demand-add-variation-open) {
+                    AppBridge.request-demand-close-add-variation();
+                    window-keys.focus();
+                    return accept;
+                }
+                if (AppBridge.demand-add-garment-open) {
+                    AppBridge.request-demand-add-garment-escape();
+                    if (!AppBridge.demand-add-garment-open) {
+                        window-keys.focus();
+                    }
+                    return accept;
+                }
                 if (AppBridge.import-dialog-open) {
                     AppBridge.request-import-escape();
                     if (!AppBridge.import-dialog-open) {
@@ -157,6 +210,13 @@ export component MainWindow inherits Window {
                 }
                 if (AppBridge.status-popover != StatusPopoverKind.none) {
                     AppBridge.request-close-status-popover();
+                    window-keys.focus();
+                    return accept;
+                }
+                if (AppBridge.active-utility == UtilityView.none
+                    && AppBridge.active-stage == ActiveStage.demand
+                    && AppBridge.demand-cell-picker-kind > 0) {
+                    AppBridge.request-demand-close-cell-picker();
                     window-keys.focus();
                     return accept;
                 }
@@ -789,332 +849,77 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        // Stage 1 — Demanda honest active-project entry card (full Demand list arrives in UI-05 / UI-06)
+                        // Stage 1 — Demanda complete workspace view (UI-06: GVirtualTable, LIS-01–04, TAM-04, PRJ-03/04)
                         if AppBridge.active-utility == UtilityView.none
-                            && AppBridge.active-stage == ActiveStage.demand: VerticalLayout {
+                            && AppBridge.active-stage == ActiveStage.demand: DemandView {
                             vertical-stretch: 1;
-                            spacing: Tokens.space-4;
-
-                            if !AppBridge.has-active-project: Rectangle {
-                                border-radius: Tokens.radius-lg;
-                                border-width: 1px;
-                                border-color: Tokens.border-default;
-                                background: Tokens.bg-subtle;
-
-                                VerticalLayout {
-                                    padding: Tokens.space-6;
-                                    spacing: Tokens.space-3;
-
-                                    Text {
-                                        text: "Nenhum projeto ativo na etapa Demanda";
-                                        font-size: Tokens.font-lg;
-                                        font-weight: 600;
-                                        color: Tokens.text-primary;
-                                    }
-
-                                    Text {
-                                        text: "Abra um projeto salvo ou crie um novo projeto em Projetos para registrar demanda e liberar as etapas técnicas (PRJ-01 / PRJ-03).";
-                                        font-size: Tokens.font-md;
-                                        color: Tokens.text-secondary;
-                                        wrap: word-wrap;
-                                    }
-                                }
+                            has-active-project: AppBridge.has-active-project;
+                            project-name: AppBridge.active-project-name;
+                            project-client: AppBridge.active-project-client;
+                            project-editor-label: AppBridge.active-project-editor-label;
+                            project-stats-label: AppBridge.active-project-stats-label;
+                            technical-stages-unlocked: AppBridge.technical-stages-unlocked;
+                            record-count: AppBridge.active-project-record-count;
+                            total-units: AppBridge.active-project-total-units;
+                            garment-count: AppBridge.active-project-garment-count;
+                            review-count: AppBridge.active-project-review-count;
+                            import-banner: AppBridge.active-project-import-banner;
+                            error-message: AppBridge.demand-error;
+                            busy: AppBridge.demand-busy;
+                            buckets-expanded: AppBridge.demand-buckets-expanded;
+                            unresolved-buckets: AppBridge.demand-unresolved-buckets;
+                            virtual-rows: AppBridge.demand-virtual-rows;
+                            scroll-target-y-px: AppBridge.demand-scroll-target-y-px;
+                            scroll-tick: AppBridge.demand-scroll-tick;
+                            focus-record-id: AppBridge.demand-focus-record-id;
+                            focus-cell: AppBridge.demand-focus-cell;
+                            focus-tick: AppBridge.demand-focus-tick;
+                            cell-picker-kind: AppBridge.demand-cell-picker-kind;
+                            cell-picker-title: AppBridge.demand-cell-picker-title;
+                            cell-picker-subtitle: AppBridge.demand-cell-picker-subtitle;
+                            cell-picker-options: AppBridge.demand-cell-picker-options;
+                            open-projects => {
+                                AppBridge.request-open-utility(UtilityView.projects);
+                                window-keys.focus();
                             }
-
-                            if AppBridge.has-active-project: Rectangle {
-                                vertical-stretch: 0;
-                                border-radius: Tokens.radius-lg;
-                                border-width: 1px;
-                                border-color: Tokens.border-default;
-                                background: Tokens.bg-subtle;
-
-                                VerticalLayout {
-                                    padding: Tokens.space-4;
-                                    spacing: Tokens.space-3;
-                                    alignment: start;
-
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        spacing: Tokens.space-3;
-
-                                        VerticalLayout {
-                                            spacing: Tokens.space-1;
-                                            horizontal-stretch: 1;
-
-                                            Text {
-                                                text: AppBridge.active-project-name;
-                                                font-size: Tokens.font-lg;
-                                                font-weight: 600;
-                                                color: Tokens.text-primary;
-                                            }
-
-                                            Text {
-                                                text: AppBridge.active-project-client + " · " + AppBridge.active-project-editor-label;
-                                                font-size: Tokens.font-sm;
-                                                color: Tokens.text-secondary;
-                                            }
-                                        }
-
-                                        VerticalLayout {
-                                            alignment: center;
-                                            Rectangle {
-                                                border-radius: Tokens.radius-sm;
-                                                border-width: 1px;
-                                                border-color: AppBridge.technical-stages-unlocked ? Tokens.success-border : Tokens.warning-border;
-                                                background: AppBridge.technical-stages-unlocked ? Tokens.success-bg : Tokens.warning-bg;
-
-                                                HorizontalLayout {
-                                                    padding-left: Tokens.space-2;
-                                                    padding-right: Tokens.space-2;
-                                                    padding-top: 3px;
-                                                    padding-bottom: 3px;
-
-                                                    Text {
-                                                        text: AppBridge.technical-stages-unlocked
-                                                            ? "● [ETAPAS 2–4 LIBERADAS]"
-                                                            : "▲ [AGUARDANDO REGISTRO COM TAMANHO · PRJ-03]";
-                                                        font-size: Tokens.font-xs;
-                                                        font-weight: 700;
-                                                        color: AppBridge.technical-stages-unlocked ? Tokens.success-fg : Tokens.warning-fg;
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    Rectangle {
-                                        height: 1px;
-                                        background: Tokens.border-subtle;
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: Tokens.space-4;
-
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            spacing: 2px;
-                                            Text {
-                                                text: "Resumo real do projeto";
-                                                font-size: Tokens.font-xs;
-                                                font-weight: 600;
-                                                color: Tokens.text-muted;
-                                            }
-                                            Text {
-                                                text: AppBridge.active-project-stats-label;
-                                                font-size: Tokens.font-md;
-                                                font-family: "monospace";
-                                                color: Tokens.text-primary;
-                                            }
-                                        }
-
-                                        VerticalLayout {
-                                            horizontal-stretch: 2;
-                                            spacing: 2px;
-                                            Text {
-                                                text: "Vestimentas associadas";
-                                                font-size: Tokens.font-xs;
-                                                font-weight: 600;
-                                                color: Tokens.text-muted;
-                                            }
-                                            Text {
-                                                text: AppBridge.active-project-garments-label;
-                                                font-size: Tokens.font-sm;
-                                                color: Tokens.text-primary;
-                                                wrap: word-wrap;
-                                            }
-                                        }
-                                    }
-
-                                    Text {
-                                        text: AppBridge.active-project-description;
-                                        font-size: Tokens.font-sm;
-                                        color: Tokens.text-secondary;
-                                        wrap: word-wrap;
-                                    }
-
-                                    HorizontalLayout {
-                                        spacing: Tokens.space-2;
-                                        alignment: start;
-
-                                        GButton {
-                                            label: "Renomear projeto";
-                                            accessible-name: "Renomear projeto a partir da etapa Demanda";
-                                            variant: ButtonVariant.secondary;
-                                            size: ButtonSize.sm;
-                                            clicked => { AppBridge.request-open-rename-active-project(); }
-                                        }
-
-                                        GButton {
-                                            label: "Voltar para Projetos";
-                                            accessible-name: "Voltar para tela de Projetos";
-                                            variant: ButtonVariant.ghost;
-                                            size: ButtonSize.sm;
-                                            clicked => {
-                                                AppBridge.request-open-utility(UtilityView.projects);
-                                                window-keys.focus();
-                                            }
-                                        }
-                                    }
-                                }
+                            open-import => { AppBridge.request-open-import-dialog(); }
+                            start-manual => { AppBridge.request-demand-start-manual(); }
+                            open-add-garment => { AppBridge.request-demand-open-add-garment(); }
+                            rename-active-project => { AppBridge.request-open-rename-active-project(); }
+                            dismiss-import-banner => {
+                                AppBridge.request-dismiss-import-banner();
+                                window-keys.focus();
                             }
-
-                            if AppBridge.has-active-project && AppBridge.active-project-import-banner != "": Rectangle {
-                                border-radius: Tokens.radius-md;
-                                border-width: 1px;
-                                border-color: Tokens.success-border;
-                                background: Tokens.success-bg;
-
-                                HorizontalLayout {
-                                    padding: Tokens.space-3;
-                                    spacing: Tokens.space-3;
-                                    alignment: space-between;
-
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        text: "● [IMPORTADO] " + AppBridge.active-project-import-banner;
-                                        font-size: Tokens.font-sm;
-                                        font-weight: 600;
-                                        color: Tokens.success-fg;
-                                        wrap: word-wrap;
-                                        vertical-alignment: center;
-                                    }
-
-                                    GButton {
-                                        label: "Fechar";
-                                        accessible-name: "Fechar aviso de importação concluída";
-                                        variant: ButtonVariant.secondary;
-                                        size: ButtonSize.sm;
-                                        clicked => {
-                                            AppBridge.request-dismiss-import-banner();
-                                            window-keys.focus();
-                                        }
-                                    }
-                                }
+                            dismiss-error => {
+                                AppBridge.request-demand-dismiss-error();
+                                window-keys.focus();
                             }
-
-                            if AppBridge.has-active-project && AppBridge.active-project-demand-rows.length > 0: Rectangle {
-                                vertical-stretch: 1;
-                                min-height: 120px;
-                                border-radius: Tokens.radius-lg;
-                                border-width: 1px;
-                                border-color: Tokens.border-default;
-                                background: Tokens.bg-surface;
-                                clip: true;
-
-                                VerticalLayout {
-                                    padding: Tokens.space-4;
-                                    spacing: Tokens.space-2;
-
-                                    HorizontalLayout {
-                                        alignment: space-between;
-                                        spacing: Tokens.space-2;
-
-                                        Text {
-                                            horizontal-stretch: 1;
-                                            min-width: 0px;
-                                            text: "Demanda contextualizada por vestimenta e grupo (TAM-04)";
-                                            font-size: Tokens.font-md;
-                                            font-weight: 600;
-                                            color: Tokens.text-primary;
-                                            overflow: elide;
-                                        }
-
-                                        if AppBridge.active-project-review-count > 0: Text {
-                                            text: "▲ [REVISÃO] \{AppBridge.active-project-review-count} registro(s) pendente(s)";
-                                            font-size: Tokens.font-xs;
-                                            font-weight: 700;
-                                            color: Tokens.warning-fg;
-                                        }
-                                    }
-
-                                    ListView {
-                                        vertical-stretch: 1;
-
-                                        for row in AppBridge.active-project-demand-rows: Rectangle {
-                                            height: 34px;
-
-                                            VerticalLayout {
-                                                padding-bottom: 4px;
-                                                padding-right: 12px;
-
-                                                Rectangle {
-                                                    vertical-stretch: 1;
-                                                    border-radius: Tokens.radius-sm;
-                                                    border-width: row.needs-review ? 1px : 0px;
-                                                    border-color: row.needs-review ? Tokens.warning-border : transparent;
-                                                    background: row.needs-review ? Tokens.warning-bg : Tokens.bg-subtle;
-
-                                                    HorizontalLayout {
-                                                        padding-left: Tokens.space-3;
-                                                        padding-right: Tokens.space-3;
-                                                        alignment: space-between;
-                                                        spacing: Tokens.space-3;
-
-                                                        Text {
-                                                            horizontal-stretch: 1;
-                                                            min-width: 0px;
-                                                            text: "\{row.garment-name}  ·  \{row.group-label}  ·  Tamanho \{row.size-label}";
-                                                            font-size: Tokens.font-sm;
-                                                            color: Tokens.text-primary;
-                                                            vertical-alignment: center;
-                                                            overflow: elide;
-                                                        }
-
-                                                        HorizontalLayout {
-                                                            spacing: Tokens.space-2;
-                                                            alignment: end;
-
-                                                            if row.needs-review: Text {
-                                                                text: "▲ [Revisão]";
-                                                                font-size: Tokens.font-xs;
-                                                                font-weight: 700;
-                                                                color: Tokens.warning-fg;
-                                                                vertical-alignment: center;
-                                                            }
-
-                                                            Text {
-                                                                text: row.stats-label;
-                                                                font-size: Tokens.font-xs;
-                                                                font-family: "monospace";
-                                                                font-weight: 600;
-                                                                color: Tokens.text-secondary;
-                                                                vertical-alignment: center;
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                            toggle-buckets => { AppBridge.request-demand-toggle-buckets(); }
+                            open-bucket-picker(idx) => { AppBridge.request-demand-open-bucket-picker(idx); }
+                            apply-bucket(idx) => { AppBridge.request-demand-apply-bucket(idx); }
+                            open-bucket-add-garment(idx) => { AppBridge.request-demand-open-bucket-add-garment(idx); }
+                            toggle-garment-block(gid) => { AppBridge.request-demand-toggle-garment-block(gid); }
+                            add-record(gid) => { AppBridge.request-demand-add-record(gid); }
+                            request-remove-garment(gid) => { AppBridge.request-demand-request-remove-garment(gid); }
+                            open-add-variation(gid) => { AppBridge.request-demand-open-add-variation(gid); }
+                            request-delete-variation(gid, vid) => { AppBridge.request-demand-request-delete-variation(gid, vid); }
+                            record-name-edited(rid, val) => { AppBridge.request-demand-record-name-edited(rid, val); }
+                            record-number-edited(rid, val) => { AppBridge.request-demand-record-number-edited(rid, val); }
+                            record-quantity-edited(rid, val) => { AppBridge.request-demand-record-quantity-edited(rid, val); }
+                            record-quantity-enter(rid, gid, last) => { AppBridge.request-demand-record-quantity-enter(rid, gid, last); }
+                            open-group-picker(rid) => { AppBridge.request-demand-open-group-picker(rid); }
+                            open-size-picker(rid) => { AppBridge.request-demand-open-size-picker(rid); }
+                            open-variation-picker(rid) => { AppBridge.request-demand-open-variation-picker(rid); }
+                            close-cell-picker => {
+                                AppBridge.request-demand-close-cell-picker();
+                                window-keys.focus();
                             }
-
-                            if AppBridge.has-active-project
-                                && AppBridge.active-project-demand-rows.length == 0
-                                && AppBridge.active-project-review-count > 0: Rectangle {
-                                border-radius: Tokens.radius-md;
-                                border-width: 1px;
-                                border-color: Tokens.warning-border;
-                                background: Tokens.warning-bg;
-
-                                HorizontalLayout {
-                                    padding: Tokens.space-3;
-                                    spacing: Tokens.space-2;
-
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        text: "▲ [REVISÃO] \{AppBridge.active-project-review-count} registro(s) importado(s) aguardam associação de vestimenta/grupo ou correção de quantidade (\{AppBridge.active-project-unresolved-buckets-count} conjunto(s) sem vestimenta). A lista editável e associação em lote entram no cartão UI-06.";
-                                        font-size: Tokens.font-sm;
-                                        color: Tokens.warning-fg;
-                                        wrap: word-wrap;
-                                    }
-                                }
+                            choose-cell-picker-option(id, kind) => {
+                                AppBridge.request-demand-choose-cell-picker-option(id, kind);
                             }
-
-                            if !AppBridge.has-active-project || AppBridge.active-project-demand-rows.length == 0: Rectangle {
-                                vertical-stretch: 1;
+                            request-delete-record(rid) => { AppBridge.request-demand-request-delete-record(rid); }
+                            explain-blocked(title, reason) => {
+                                AppBridge.request-blocked-explanation(title, reason);
                             }
                         }
 
@@ -1166,9 +971,15 @@ export component MainWindow inherits Window {
                     open: AppBridge.drawer-open;
                     title: AppBridge.drawer-title;
                     body-text: AppBridge.drawer-body;
+                    has-active-project: AppBridge.has-active-project;
+                    demand-rows: AppBridge.active-project-demand-rows;
+                    pending-issues: AppBridge.demand-pending-issues;
                     close-requested => {
                         AppBridge.request-close-drawer();
                         window-keys.focus();
+                    }
+                    jump-to-record(rid) => {
+                        AppBridge.request-demand-jump-to-record(rid);
                     }
                 }
             }
@@ -1372,6 +1183,101 @@ export component MainWindow inherits Window {
             }
             explain-blocked(reason) => {
                 AppBridge.request-import-explain-blocked(reason);
+            }
+        }
+
+        if AppBridge.demand-add-garment-open: AddProjectGarmentDialog {
+            width: 100%;
+            height: 100%;
+            title: AppBridge.demand-add-garment-title;
+            subtitle: AppBridge.demand-add-garment-subtitle;
+            tree-open: AppBridge.demand-add-garment-tree-open;
+            tree-query <=> AppBridge.demand-add-garment-tree-query;
+            tree-rows: AppBridge.demand-add-garment-tree-rows;
+            selected-label: AppBridge.demand-add-garment-selected-label;
+            highlighted-path: AppBridge.demand-add-garment-highlighted-path;
+            highlighted-index: AppBridge.demand-add-garment-highlighted-index;
+            highlighted-y-px: AppBridge.demand-add-garment-highlighted-y-px;
+            selected-already-in-project: AppBridge.demand-add-garment-selected-already-in-project;
+            can-confirm: AppBridge.demand-add-garment-can-confirm;
+            confirm-label: AppBridge.demand-add-garment-confirm-label;
+            blocked-reason: AppBridge.demand-add-garment-blocked-reason;
+            error-message: AppBridge.demand-add-garment-error;
+            busy: AppBridge.demand-busy;
+            create-open: AppBridge.demand-add-garment-create-open;
+            create-parent-label: AppBridge.demand-add-garment-create-parent-label;
+            create-sections: AppBridge.demand-add-garment-create-sections;
+            create-name <=> AppBridge.demand-add-garment-create-name;
+            create-error: AppBridge.demand-add-garment-create-error;
+            focus-tick: root.modal-focus-tick + AppBridge.demand-modal-focus-tick;
+            tree-open-requested => { AppBridge.request-demand-add-garment-tree-open(); }
+            tree-close-requested => { AppBridge.request-demand-add-garment-tree-close(); }
+            tree-query-changed(q) => { AppBridge.request-demand-add-garment-tree-query(q); }
+            tree-clear => { AppBridge.request-demand-add-garment-tree-clear(); }
+            tree-move(d) => { AppBridge.request-demand-add-garment-tree-move(d); }
+            tree-confirm-highlighted => { AppBridge.request-demand-add-garment-tree-confirm-highlighted(); }
+            tree-select(id) => { AppBridge.request-demand-add-garment-tree-select(id); }
+            toggle-create => { AppBridge.request-demand-add-garment-toggle-create(); }
+            select-create-parent(id) => { AppBridge.request-demand-add-garment-select-create-parent(id); }
+            clear-create-error => { AppBridge.request-demand-add-garment-clear-create-error(); }
+            confirm-create => { AppBridge.request-demand-add-garment-confirm-create(); }
+            confirm => { AppBridge.request-demand-confirm-add-garment(); }
+            cancel => {
+                AppBridge.request-demand-close-add-garment();
+                window-keys.focus();
+            }
+            escape-requested => {
+                AppBridge.request-demand-add-garment-escape();
+                if (!AppBridge.demand-add-garment-open) {
+                    window-keys.focus();
+                }
+            }
+            explain-blocked(reason) => {
+                AppBridge.request-demand-add-garment-explain-blocked(reason);
+            }
+            create-explain-blocked(reason) => {
+                AppBridge.request-demand-add-garment-create-explain-blocked(reason);
+            }
+        }
+
+        if AppBridge.demand-add-variation-open: AddVariationDialog {
+            width: 100%;
+            height: 100%;
+            garment-name: AppBridge.demand-add-variation-garment-name;
+            variation-name <=> AppBridge.demand-add-variation-input;
+            error-message: AppBridge.demand-add-variation-error;
+            busy: AppBridge.demand-busy;
+            focus-tick: root.modal-focus-tick + AppBridge.demand-modal-focus-tick;
+            clear-error => { AppBridge.request-demand-clear-add-variation-error(); }
+            confirm => { AppBridge.request-demand-confirm-add-variation(); }
+            cancel => {
+                AppBridge.request-demand-close-add-variation();
+                window-keys.focus();
+            }
+            explain-blocked(reason) => {
+                AppBridge.request-demand-add-variation-explain-blocked(reason);
+            }
+        }
+
+        if AppBridge.demand-confirm-kind != DemandConfirmKind.none: DemandConfirmDialog {
+            width: 100%;
+            height: 100%;
+            kind: AppBridge.demand-confirm-kind;
+            title: AppBridge.demand-confirm-title;
+            body: AppBridge.demand-confirm-body;
+            detail: AppBridge.demand-confirm-detail;
+            action-label: AppBridge.demand-confirm-action-label;
+            is-neutral: AppBridge.demand-confirm-is-neutral;
+            error-message: AppBridge.demand-confirm-error;
+            busy: AppBridge.demand-busy;
+            focus-tick: root.modal-focus-tick + AppBridge.demand-modal-focus-tick;
+            confirm => { AppBridge.request-demand-accept-confirm(); }
+            cancel => {
+                AppBridge.request-demand-cancel-confirm();
+                window-keys.focus();
+            }
+            explain-blocked(reason) => {
+                AppBridge.request-demand-confirm-explain-blocked(reason);
             }
         }
     }

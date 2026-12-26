@@ -1,0 +1,834 @@
+// ui/primitives/g_virtual_table.slint
+// Reusable virtualized ListView-backed demand table primitive (UI-06, §3.5, LIS-01, LIS-03, LIS-04):
+// - Constant memory for 500+ rows via Slint ListView + ModelRc
+// - Deterministic per-row-kind heights so Rust computes exact scroll offsets for [Ir para linha]
+// - Inline Tab/Shift+Tab cell editing, monospace Number ("07") & Quantity, Enter-to-add on last cell
+// - Neutral (never destructive red) "Retirar do projeto" action (LIS-03)
+// - Zero drop-shadow, zero backdrop-blur, zero Tokens.sim-*
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Tokens } from "../tokens.slint";
+import {
+    ButtonSize,
+    ButtonVariant,
+    DemandVirtualRow,
+} from "../contracts.slint";
+import { GButton } from "g_button.slint";
+import { CatalogItemIcon } from "catalog_item_icon.slint";
+
+component InlineCellInput inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "";
+    in property <string> accessible-name: "";
+    in property <bool> monospace: false;
+    in property <bool> has-error: false;
+    in property <bool> enabled: true;
+
+    out property <bool> has-focus: field.has-focus;
+    forward-focus: field;
+
+    callback edited(string);
+    callback accepted();
+    callback focus-lost();
+
+    height: 30px;
+    border-radius: Tokens.radius-sm;
+    border-width: field.has-focus ? 2px : 1px;
+    border-color: field.has-focus ? Tokens.border-focus
+        : (root.has-error ? Tokens.danger-border : Tokens.border-default);
+    background: root.has-error ? Tokens.danger-bg
+        : (root.enabled ? Tokens.bg-surface : Tokens.bg-subtle);
+    clip: true;
+
+    TouchArea {
+        mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+        clicked => {
+            if (root.enabled) {
+                field.focus();
+            }
+        }
+    }
+
+    if root.text == "": Text {
+        x: 7px;
+        y: 0px;
+        width: max(0px, parent.width - 14px);
+        height: parent.height;
+        text: root.placeholder;
+        font-size: Tokens.font-sm;
+        font-family: root.monospace ? "monospace" : "";
+        color: Tokens.text-muted;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    field := TextInput {
+        x: 7px;
+        y: 0px;
+        width: max(0px, parent.width - 14px);
+        height: parent.height;
+        text <=> root.text;
+        enabled: root.enabled;
+        single-line: true;
+        font-size: Tokens.font-sm;
+        font-family: root.monospace ? "monospace" : "";
+        color: Tokens.text-primary;
+        selection-background-color: Tokens.info-bg;
+        selection-foreground-color: Tokens.info-fg;
+        vertical-alignment: center;
+        accessible-role: text-input;
+        accessible-label: root.accessible-name;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+        changed has-focus => {
+            if (!self.has-focus) {
+                root.focus-lost();
+            }
+        }
+    }
+}
+
+component InlineCellButton inherits FocusScope {
+    in property <string> label: "";
+    in property <string> accessible-name: "";
+    in property <bool> pending: false;
+    in property <bool> monospace: false;
+
+    callback clicked();
+
+    height: 30px;
+    accessible-role: button;
+    accessible-label: root.accessible-name;
+    accessible-action-default => { root.clicked(); }
+
+    key-pressed(event) => {
+        if (event.text == Key.Return || event.text == " ") {
+            root.clicked();
+            return accept;
+        }
+        return reject;
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Tokens.radius-sm;
+        border-width: root.has-focus ? 2px : 1px;
+        border-color: root.has-focus ? Tokens.border-focus
+            : (root.pending ? Tokens.warning-border : Tokens.border-default);
+        background: root.pending ? Tokens.warning-bg
+            : (touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface);
+        clip: true;
+
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.focus();
+                root.clicked();
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 7px;
+            padding-right: 6px;
+            spacing: 4px;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: root.label;
+                font-size: Tokens.font-sm;
+                font-family: root.monospace ? "monospace" : "";
+                font-weight: root.pending ? 600 : 400;
+                color: root.pending ? Tokens.warning-fg : Tokens.text-primary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Text {
+                text: "▾";
+                font-size: Tokens.font-xs;
+                color: root.pending ? Tokens.warning-fg : Tokens.text-muted;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+component DemandRecordRowItem inherits Rectangle {
+    in property <DemandVirtualRow> item;
+    in property <string> focus-record-id: "";
+    in property <int> focus-cell: 0;
+    in property <int> focus-tick: 0;
+
+    callback name-edited(string, string);
+    callback number-edited(string, string);
+    callback quantity-edited(string, string);
+    callback quantity-enter(string, string, bool);
+    callback open-group-picker(string);
+    callback open-size-picker(string);
+    callback open-variation-picker(string);
+    callback request-delete-record(string);
+
+    property <string> bound-record-id: root.item.record-id;
+    property <int> applied-focus-tick: 0;
+    property <string> local-name: root.item.name-text;
+    property <string> local-number: root.item.number-text;
+    property <string> local-qty: root.item.quantity-text;
+
+    function apply-pending-focus() {
+        if (root.focus-tick > 0
+            && root.focus-tick != root.applied-focus-tick
+            && root.focus-record-id != ""
+            && root.focus-record-id == root.item.record-id) {
+            root.applied-focus-tick = root.focus-tick;
+            if (root.focus-cell == 0) {
+                name-field.focus();
+            } else if (root.focus-cell == 1) {
+                number-field.focus();
+            } else if (root.focus-cell == 2) {
+                group-btn.focus();
+            } else if (root.focus-cell == 3) {
+                size-btn.focus();
+            } else if (root.focus-cell == 4) {
+                variation-btn.focus();
+            } else if (root.focus-cell == 5) {
+                qty-field.focus();
+            }
+        }
+    }
+
+    init => {
+        root.apply-pending-focus();
+    }
+
+    changed item => {
+        // Guard against ListView delegate recycling writing previous record text onto a different record-id (#2).
+        if (root.bound-record-id != root.item.record-id) {
+            root.bound-record-id = root.item.record-id;
+            root.local-name = root.item.name-text;
+            root.local-number = root.item.number-text;
+            root.local-qty = root.item.quantity-text;
+        } else {
+            if (!name-field.has-focus) {
+                root.local-name = root.item.name-text;
+            }
+            if (!number-field.has-focus) {
+                root.local-number = root.item.number-text;
+            }
+            if (!qty-field.has-focus) {
+                root.local-qty = root.item.quantity-text;
+            }
+        }
+        root.apply-pending-focus();
+    }
+
+    changed focus-tick => {
+        root.apply-pending-focus();
+    }
+
+    height: 44px;
+    background: transparent;
+
+    VerticalLayout {
+        padding-right: 12px;
+        padding-bottom: 4px;
+
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: Tokens.radius-sm;
+            border-width: root.item.is-highlighted ? 2px : 1px;
+            border-color: root.item.is-highlighted ? Tokens.border-focus
+                : (root.item.is-ready ? Tokens.border-subtle : Tokens.warning-border);
+            background: root.item.is-highlighted ? Tokens.info-bg : Tokens.bg-surface;
+
+            HorizontalLayout {
+                padding-left: Tokens.space-2;
+                padding-right: Tokens.space-2;
+                spacing: 6px;
+                alignment: stretch;
+
+                // Col 1: Nome (flexible)
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 108px;
+                    alignment: center;
+
+                    name-field := InlineCellInput {
+                        text <=> root.local-name;
+                        placeholder: "Nome (opcional)";
+                        accessible-name: "Nome da linha \{root.item.row-number} em \{root.item.garment-name}";
+                        edited(val) => { root.name-edited(root.item.record-id, val); }
+                        accepted => { number-field.focus(); }
+                        focus-lost => { root.local-name = root.item.name-text; }
+                    }
+                }
+
+                // Col 2: Número (monospace, preserves "07")
+                VerticalLayout {
+                    width: 66px;
+                    alignment: center;
+
+                    number-field := InlineCellInput {
+                        text <=> root.local-number;
+                        placeholder: "Nº";
+                        monospace: true;
+                        accessible-name: "Número da linha \{root.item.row-number} em \{root.item.garment-name}";
+                        edited(val) => { root.number-edited(root.item.record-id, val); }
+                        accepted => { group-btn.focus(); }
+                        focus-lost => { root.local-number = root.item.number-text; }
+                    }
+                }
+
+                // Col 3: Grupo (picker)
+                VerticalLayout {
+                    width: 124px;
+                    alignment: center;
+
+                    group-btn := InlineCellButton {
+                        label: root.item.group-label;
+                        pending: root.item.group-pending;
+                        accessible-name: "Escolher grupo da linha \{root.item.row-number} em \{root.item.garment-name}";
+                        clicked => { root.open-group-picker(root.item.record-id); }
+                    }
+                }
+
+                // Col 4: Tamanho (picker, amber highlight on group change / pending)
+                VerticalLayout {
+                    width: 82px;
+                    alignment: center;
+
+                    size-btn := InlineCellButton {
+                        label: root.item.size-label;
+                        pending: root.item.size-pending;
+                        monospace: true;
+                        accessible-name: "Escolher tamanho da linha \{root.item.row-number} em \{root.item.garment-name}";
+                        clicked => { root.open-size-picker(root.item.record-id); }
+                    }
+                }
+
+                // Col 5: Variação (project garment scoped; quotes + amber for unmatched imported variation)
+                VerticalLayout {
+                    width: 126px;
+                    alignment: center;
+
+                    variation-btn := InlineCellButton {
+                        label: root.item.variation-label;
+                        pending: root.item.variation-pending;
+                        accessible-name: "Escolher variação da linha \{root.item.row-number} em \{root.item.garment-name}";
+                        clicked => { root.open-variation-picker(root.item.record-id); }
+                    }
+                }
+
+                // Col 6: Quantidade (monospace, positive integer > 0; Enter on last row adds new row)
+                VerticalLayout {
+                    width: 58px;
+                    alignment: center;
+
+                    qty-field := InlineCellInput {
+                        text <=> root.local-qty;
+                        placeholder: "Qtd";
+                        monospace: true;
+                        has-error: root.item.quantity-invalid;
+                        accessible-name: "Quantidade da linha \{root.item.row-number} em \{root.item.garment-name}";
+                        edited(val) => { root.quantity-edited(root.item.record-id, val); }
+                        accepted => {
+                            root.quantity-enter(
+                                root.item.record-id,
+                                root.item.garment-id,
+                                root.item.is-last-in-block,
+                            );
+                        }
+                    }
+                }
+
+                // Col 7: Estado + Remover linha
+                HorizontalLayout {
+                    width: 108px;
+                    spacing: 4px;
+                    alignment: end;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 22px;
+                            border-radius: Tokens.radius-sm;
+                            border-width: 1px;
+                            border-color: root.item.is-ready ? Tokens.success-border : Tokens.warning-border;
+                            background: root.item.is-ready ? Tokens.success-bg : Tokens.warning-bg;
+
+                            HorizontalLayout {
+                                padding-left: 6px;
+                                padding-right: 6px;
+
+                                Text {
+                                    text: root.item.status-badge;
+                                    font-size: Tokens.font-xs;
+                                    font-weight: 700;
+                                    color: root.item.is-ready ? Tokens.success-fg : Tokens.warning-fg;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        GButton {
+                            label: "×";
+                            accessible-name: "Remover linha \{root.item.row-number} de \{root.item.garment-name}";
+                            variant: ButtonVariant.ghost;
+                            size: ButtonSize.sm;
+                            clicked => { root.request-delete-record(root.item.record-id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component GVirtualTable inherits ListView {
+    in property <[DemandVirtualRow]> rows: [];
+    in property <int> scroll-target-y-px: 0;
+    in property <int> scroll-tick: 0;
+    in property <string> focus-record-id: "";
+    in property <int> focus-cell: 0;
+    in property <int> focus-tick: 0;
+
+    callback toggle-garment-block(string);
+    callback add-record(string);
+    callback request-remove-garment(string);
+    callback open-add-variation(string);
+    callback request-delete-variation(string, string);
+    callback record-name-edited(string, string);
+    callback record-number-edited(string, string);
+    callback record-quantity-edited(string, string);
+    callback record-quantity-enter(string, string, bool);
+    callback open-group-picker(string);
+    callback open-size-picker(string);
+    callback open-variation-picker(string);
+    callback request-delete-record(string);
+
+    function apply-scroll() {
+        if (root.scroll-tick > 0 && root.scroll-target-y-px >= 0) {
+            if (root.scroll-target-y-px * 1px < -self.content-y) {
+                self.content-y = -(root.scroll-target-y-px * 1px);
+            } else if ((root.scroll-target-y-px + 44) * 1px > -self.content-y + self.visible-height) {
+                self.content-y = -max(0px, (root.scroll-target-y-px + 44) * 1px - self.visible-height);
+            }
+        }
+    }
+
+    // Apply pending scroll both on mount (cross-view jump PRJ-04) and on subsequent ticks.
+    init => {
+        root.apply-scroll();
+    }
+
+    changed scroll-tick => {
+        root.apply-scroll();
+    }
+
+    for row in root.rows: Rectangle {
+        // Fixed deterministic height per row-kind so Rust computes exact Y offsets without layout drift:
+        // 0 = garment header (46px), 1 = variations bar (42px), 2 = col header (30px),
+        // 3 = record row (44px), 4 = block footer (42px)
+        height: row.row-kind == 0 ? 46px
+            : (row.row-kind == 1 ? 42px
+            : (row.row-kind == 2 ? 30px
+            : (row.row-kind == 3 ? 44px : 42px)));
+        background: transparent;
+
+        // Kind 0: Garment block header (expand/collapse + neutral "Retirar do projeto" LIS-03)
+        if row.row-kind == 0: VerticalLayout {
+            padding-top: 6px;
+            padding-right: 12px;
+
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: Tokens.radius-md;
+                border-width: 1px;
+                border-color: Tokens.border-default;
+                background: Tokens.bg-subtle;
+
+                HorizontalLayout {
+                    padding-left: Tokens.space-3;
+                    padding-right: Tokens.space-2;
+                    spacing: Tokens.space-2;
+                    alignment: space-between;
+
+                    FocusScope {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        accessible-role: button;
+                        accessible-label: row.collapsed
+                            ? "Expandir bloco \{row.garment-name}"
+                            : "Recolher bloco \{row.garment-name}";
+                        accessible-action-default => { root.toggle-garment-block(row.garment-id); }
+
+                        key-pressed(event) => {
+                            if (event.text == Key.Return || event.text == " ") {
+                                root.toggle-garment-block(row.garment-id);
+                                return accept;
+                            }
+                            return reject;
+                        }
+
+                        Rectangle {
+                            width: 100%;
+                            height: 100%;
+                            border-radius: Tokens.radius-sm;
+                            border-width: parent.has-focus ? 2px : 0px;
+                            border-color: Tokens.border-focus;
+
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-garment-block(row.garment-id); }
+                            }
+
+                            HorizontalLayout {
+                                spacing: Tokens.space-2;
+                                padding-left: 4px;
+                                padding-right: 4px;
+
+                                Text {
+                                    text: row.collapsed ? "▸" : "▾";
+                                    font-size: Tokens.font-sm;
+                                    font-weight: 700;
+                                    color: Tokens.text-secondary;
+                                    vertical-alignment: center;
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    CatalogItemIcon {
+                                        rep-kind: row.rep-kind;
+                                        icon-name: row.icon-name;
+                                        custom-image: row.image;
+                                        is-section: false;
+                                        tint: Tokens.text-primary;
+                                        icon-size: 14px;
+                                        box-size: 20px;
+                                    }
+                                }
+
+                                Text {
+                                    text: row.garment-name;
+                                    font-size: Tokens.font-md;
+                                    font-weight: 600;
+                                    color: Tokens.text-primary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: row.stats-label;
+                                    font-size: Tokens.font-xs;
+                                    font-family: "monospace";
+                                    color: Tokens.text-secondary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+                        alignment: end;
+
+                        if row.collapsed: VerticalLayout {
+                            alignment: center;
+                            GButton {
+                                label: "+ Adicionar linha";
+                                accessible-name: "Adicionar linha em \{row.garment-name}";
+                                variant: ButtonVariant.secondary;
+                                size: ButtonSize.sm;
+                                clicked => { root.add-record(row.garment-id); }
+                            }
+                        }
+
+                        // LIS-03: Neutral action (NEVER destructive red)
+                        VerticalLayout {
+                            alignment: center;
+                            GButton {
+                                label: "Retirar do projeto";
+                                accessible-name: "Retirar \{row.garment-name} do projeto";
+                                variant: ButtonVariant.ghost;
+                                size: ButtonSize.sm;
+                                clicked => { root.request-remove-garment(row.garment-id); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Kind 1: Variations bar scoped strictly to this garment in this project (LIS-04)
+        if row.row-kind == 1: VerticalLayout {
+            padding-top: 4px;
+            padding-bottom: 4px;
+            padding-right: 12px;
+
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: Tokens.radius-sm;
+                border-width: 1px;
+                border-color: Tokens.border-subtle;
+                background: Tokens.bg-surface;
+
+                HorizontalLayout {
+                    padding-left: Tokens.space-3;
+                    padding-right: Tokens.space-2;
+                    spacing: Tokens.space-2;
+
+                    Text {
+                        text: "Variações do projeto:";
+                        font-size: Tokens.font-xs;
+                        font-weight: 600;
+                        color: Tokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+
+                    ScrollView {
+                        horizontal-stretch: 1;
+                        min-width: 120px;
+                        vertical-stretch: 1;
+                        vertical-scrollbar-policy: always-off;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 22px;
+                                    border-radius: Tokens.radius-sm;
+                                    border-width: 1px;
+                                    border-color: Tokens.border-subtle;
+                                    background: Tokens.bg-subtle;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+
+                                        Text {
+                                            text: "Sem variação";
+                                            font-size: Tokens.font-xs;
+                                            color: Tokens.text-secondary;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            for chip in row.variations: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 22px;
+                                    border-radius: Tokens.radius-sm;
+                                    border-width: 1px;
+                                    border-color: Tokens.border-default;
+                                    background: Tokens.bg-subtle;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 4px;
+                                        spacing: 4px;
+
+                                        Text {
+                                            text: chip.name;
+                                            font-size: Tokens.font-xs;
+                                            font-weight: 600;
+                                            color: Tokens.text-primary;
+                                            vertical-alignment: center;
+                                        }
+
+                                        FocusScope {
+                                            width: 16px;
+                                            height: 16px;
+                                            accessible-role: button;
+                                            accessible-label: "Remover variação \{chip.name} de \{row.garment-name}";
+                                            accessible-action-default => {
+                                                root.request-delete-variation(chip.garment-id, chip.id);
+                                            }
+
+                                            key-pressed(event) => {
+                                                if (event.text == Key.Return || event.text == " ") {
+                                                    root.request-delete-variation(chip.garment-id, chip.id);
+                                                    return accept;
+                                                }
+                                                return reject;
+                                            }
+
+                                            Rectangle {
+                                                width: 100%;
+                                                height: 100%;
+                                                border-radius: 3px;
+                                                border-width: parent.has-focus ? 1px : 0px;
+                                                border-color: Tokens.border-focus;
+                                                background: chip-del.has-hover ? Tokens.bg-hover : transparent;
+
+                                                chip-del := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.request-delete-variation(chip.garment-id, chip.id);
+                                                    }
+                                                }
+
+                                                Text {
+                                                    text: "×";
+                                                    font-size: Tokens.font-xs;
+                                                    font-weight: 700;
+                                                    color: Tokens.text-secondary;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        GButton {
+                            label: "+ Nova variação";
+                            accessible-name: "Cadastrar nova variação em \{row.garment-name}";
+                            variant: ButtonVariant.secondary;
+                            size: ButtonSize.sm;
+                            clicked => { root.open-add-variation(row.garment-id); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Kind 2: Fixed column header row for the garment table
+        if row.row-kind == 2: VerticalLayout {
+            padding-right: 12px;
+            padding-bottom: 2px;
+
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: Tokens.radius-sm;
+                background: Tokens.bg-subtle;
+
+                HorizontalLayout {
+                    padding-left: Tokens.space-2;
+                    padding-right: Tokens.space-2;
+                    spacing: 6px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 108px;
+                        text: "Nome";
+                        font-size: Tokens.font-xs;
+                        font-weight: 700;
+                        color: Tokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        width: 66px;
+                        text: "Nº (txt)";
+                        font-size: Tokens.font-xs;
+                        font-weight: 700;
+                        color: Tokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        width: 124px;
+                        text: "Grupo";
+                        font-size: Tokens.font-xs;
+                        font-weight: 700;
+                        color: Tokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        width: 82px;
+                        text: "Tam.";
+                        font-size: Tokens.font-xs;
+                        font-weight: 700;
+                        color: Tokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        width: 126px;
+                        text: "Variação";
+                        font-size: Tokens.font-xs;
+                        font-weight: 700;
+                        color: Tokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        width: 58px;
+                        text: "Qtd";
+                        font-size: Tokens.font-xs;
+                        font-weight: 700;
+                        color: Tokens.text-secondary;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        width: 108px;
+                        text: "Estado";
+                        font-size: Tokens.font-xs;
+                        font-weight: 700;
+                        color: Tokens.text-secondary;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // Kind 3: Virtualized inline-editable ProductionRecord row (LIS-01, U05)
+        if row.row-kind == 3: DemandRecordRowItem {
+            width: 100%;
+            item: row;
+            focus-record-id: root.focus-record-id;
+            focus-cell: root.focus-cell;
+            focus-tick: root.focus-tick;
+            name-edited(id, val) => { root.record-name-edited(id, val); }
+            number-edited(id, val) => { root.record-number-edited(id, val); }
+            quantity-edited(id, val) => { root.record-quantity-edited(id, val); }
+            quantity-enter(id, gid, is-last) => { root.record-quantity-enter(id, gid, is-last); }
+            open-group-picker(id) => { root.open-group-picker(id); }
+            open-size-picker(id) => { root.open-size-picker(id); }
+            open-variation-picker(id) => { root.open-variation-picker(id); }
+            request-delete-record(id) => { root.request-delete-record(id); }
+        }
+
+        // Kind 4: Persistent "+ Adicionar linha" footer at end of each garment block (LIS-01)
+        if row.row-kind == 4: VerticalLayout {
+            padding-top: 2px;
+            padding-bottom: 8px;
+            padding-right: 12px;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: Tokens.space-2;
+
+                GButton {
+                    label: "+ Adicionar linha em \{row.garment-name}";
+                    accessible-name: "Adicionar linha em \{row.garment-name}";
+                    variant: ButtonVariant.secondary;
+                    size: ButtonSize.sm;
+                    clicked => { root.add-record(row.garment-id); }
+                }
+
+                Text {
+                    text: "Enter na última célula ou Alt+N";
+                    font-size: Tokens.font-xs;
+                    color: Tokens.text-muted;
+                    vertical-alignment: center;
+                }
+            }
+        }
+    }
+}

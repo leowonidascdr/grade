@@ -1,0 +1,642 @@
+// ui/views/demand_view.slint
+// Stage 1 — Demanda complete workspace view (UI-06, Wireframe 4.2A):
+// - Progressive states: No project -> Empty project -> Active blocks + LIS-02 batch association
+// - Separate record vs. unit counters, live PRJ-03 unlock badge, neutral LIS-03 removal
+// - Contextual inline picker bar (Group, Size, Variation, Bucket Garment) never clipped by ListView
+// - GVirtualTable (500+ virtualized rows in constant RAM)
+// - Fits cleanly in 1280x720 with GDrawer (320px) open; zero drop-shadow / backdrop-blur / violet.
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Tokens } from "../tokens.slint";
+import {
+    ButtonSize,
+    ButtonVariant,
+    DemandPickerOption,
+    DemandUnresolvedBucketRow,
+    DemandVirtualRow,
+} from "../contracts.slint";
+import { GButton } from "../primitives/g_button.slint";
+import { GVirtualTable } from "../primitives/g_virtual_table.slint";
+
+export component DemandView inherits VerticalLayout {
+    in property <bool> has-active-project: false;
+    in property <string> project-name: "";
+    in property <string> project-client: "";
+    in property <string> project-editor-label: "";
+    in property <string> project-stats-label: "";
+    in property <bool> technical-stages-unlocked: false;
+    in property <int> record-count: 0;
+    in property <int> total-units: 0;
+    in property <int> garment-count: 0;
+    in property <int> review-count: 0;
+    in property <string> import-banner: "";
+    in property <string> error-message: "";
+    in property <bool> busy: false;
+    in property <bool> buckets-expanded: true;
+    in property <[DemandUnresolvedBucketRow]> unresolved-buckets: [];
+    in property <[DemandVirtualRow]> virtual-rows: [];
+    in property <int> scroll-target-y-px: 0;
+    in property <int> scroll-tick: 0;
+    in property <string> focus-record-id: "";
+    in property <int> focus-cell: 0;
+    in property <int> focus-tick: 0;
+    in property <int> cell-picker-kind: 0;
+    in property <string> cell-picker-title: "";
+    in property <string> cell-picker-subtitle: "";
+    in property <[DemandPickerOption]> cell-picker-options: [];
+
+    callback open-projects();
+    callback open-import();
+    callback start-manual();
+    callback open-add-garment();
+    callback rename-active-project();
+    callback dismiss-import-banner();
+    callback dismiss-error();
+    callback toggle-buckets();
+    callback open-bucket-picker(int);
+    callback apply-bucket(int);
+    callback open-bucket-add-garment(int);
+    callback toggle-garment-block(string);
+    callback add-record(string);
+    callback request-remove-garment(string);
+    callback open-add-variation(string);
+    callback request-delete-variation(string, string);
+    callback record-name-edited(string, string);
+    callback record-number-edited(string, string);
+    callback record-quantity-edited(string, string);
+    callback record-quantity-enter(string, string, bool);
+    callback open-group-picker(string);
+    callback open-size-picker(string);
+    callback open-variation-picker(string);
+    callback close-cell-picker();
+    callback choose-cell-picker-option(string, int);
+    callback request-delete-record(string);
+    callback explain-blocked(string, string);
+
+    spacing: Tokens.space-3;
+
+    // State 0: No active project open
+    if !root.has-active-project: Rectangle {
+        border-radius: Tokens.radius-lg;
+        border-width: 1px;
+        border-color: Tokens.border-default;
+        background: Tokens.bg-subtle;
+
+        VerticalLayout {
+            padding: Tokens.space-6;
+            spacing: Tokens.space-3;
+
+            Text {
+                text: "Nenhum projeto ativo na etapa Demanda";
+                font-size: Tokens.font-lg;
+                font-weight: 600;
+                color: Tokens.text-primary;
+            }
+
+            Text {
+                text: "Abra um projeto salvo ou crie um novo projeto em Projetos para registrar demanda e liberar as etapas técnicas (PRJ-01 / PRJ-03).";
+                font-size: Tokens.font-md;
+                color: Tokens.text-secondary;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                alignment: start;
+                GButton {
+                    label: "Ir para Projetos";
+                    accessible-name: "Ir para tela de Projetos";
+                    variant: ButtonVariant.secondary;
+                    size: ButtonSize.md;
+                    clicked => { root.open-projects(); }
+                }
+            }
+        }
+    }
+
+    if !root.has-active-project: Rectangle {
+        vertical-stretch: 1;
+    }
+
+    // Active project header strip (counts separated: records vs. units + live PRJ-03 badge + secondary actions)
+    if root.has-active-project: Rectangle {
+        border-radius: Tokens.radius-md;
+        border-width: 1px;
+        border-color: Tokens.border-default;
+        background: Tokens.bg-subtle;
+
+        HorizontalLayout {
+            padding-left: Tokens.space-3;
+            padding-right: Tokens.space-3;
+            padding-top: Tokens.space-2;
+            padding-bottom: Tokens.space-2;
+            spacing: Tokens.space-3;
+            alignment: space-between;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 2px;
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    alignment: start;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.project-name;
+                        font-size: Tokens.font-md;
+                        font-weight: 600;
+                        color: Tokens.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    Rectangle {
+                        height: 22px;
+                        border-radius: Tokens.radius-sm;
+                        border-width: 1px;
+                        border-color: root.technical-stages-unlocked ? Tokens.success-border : Tokens.warning-border;
+                        background: root.technical-stages-unlocked ? Tokens.success-bg : Tokens.warning-bg;
+
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+
+                            Text {
+                                text: root.technical-stages-unlocked
+                                    ? "● [ETAPAS 2–4 LIBERADAS]"
+                                    : "▲ [AGUARDANDO TAMANHO · PRJ-03]";
+                                font-size: Tokens.font-xs;
+                                font-weight: 700;
+                                color: root.technical-stages-unlocked ? Tokens.success-fg : Tokens.warning-fg;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "\{root.project-stats-label}  ·  \{root.project-client}  ·  \{root.project-editor-label}";
+                    font-size: Tokens.font-xs;
+                    font-family: "monospace";
+                    color: Tokens.text-secondary;
+                    overflow: elide;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                alignment: end;
+
+                VerticalLayout {
+                    alignment: center;
+                    GButton {
+                        label: "+ Adicionar vestimenta";
+                        accessible-name: "Adicionar vestimenta do catálogo ao projeto";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.sm;
+                        clicked => { root.open-add-garment(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    GButton {
+                        label: "Renomear";
+                        accessible-name: "Renomear projeto ativo";
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.sm;
+                        clicked => { root.rename-active-project(); }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    GButton {
+                        label: "Projetos";
+                        accessible-name: "Voltar para tela de Projetos";
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.sm;
+                        clicked => { root.open-projects(); }
+                    }
+                }
+            }
+        }
+    }
+
+    // Success banner after spreadsheet import (UI-05 continuity)
+    if root.has-active-project && root.import-banner != "": Rectangle {
+        border-radius: Tokens.radius-md;
+        border-width: 1px;
+        border-color: Tokens.success-border;
+        background: Tokens.success-bg;
+
+        HorizontalLayout {
+            padding-left: Tokens.space-3;
+            padding-right: Tokens.space-3;
+            padding-top: Tokens.space-2;
+            padding-bottom: Tokens.space-2;
+            spacing: Tokens.space-3;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: "● [IMPORTADO] " + root.import-banner;
+                font-size: Tokens.font-sm;
+                font-weight: 600;
+                color: Tokens.success-fg;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+
+            GButton {
+                label: "Fechar";
+                accessible-name: "Fechar aviso de importação concluída";
+                variant: ButtonVariant.secondary;
+                size: ButtonSize.sm;
+                clicked => { root.dismiss-import-banner(); }
+            }
+        }
+    }
+
+    // Inline error banner (invalid quantity <= 0 / non-integer or persistence error)
+    if root.has-active-project && root.error-message != "": Rectangle {
+        border-radius: Tokens.radius-md;
+        border-width: 1px;
+        border-color: Tokens.danger-border;
+        background: Tokens.danger-bg;
+
+        HorizontalLayout {
+            padding-left: Tokens.space-3;
+            padding-right: Tokens.space-3;
+            padding-top: Tokens.space-2;
+            padding-bottom: Tokens.space-2;
+            spacing: Tokens.space-3;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: "▲ [ERRO] " + root.error-message;
+                font-size: Tokens.font-sm;
+                font-weight: 600;
+                color: Tokens.danger-fg;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+
+            GButton {
+                label: "Dispensar";
+                accessible-name: "Dispensar aviso de erro na lista";
+                variant: ButtonVariant.secondary;
+                size: ButtonSize.sm;
+                clicked => { root.dismiss-error(); }
+            }
+        }
+    }
+
+    // Collapsible batch association banner for unresolved imported/removed garment buckets (LIS-02, U04)
+    if root.has-active-project && root.unresolved-buckets.length > 0: Rectangle {
+        border-radius: Tokens.radius-md;
+        border-width: 1px;
+        border-color: Tokens.warning-border;
+        background: Tokens.warning-bg;
+        clip: true;
+
+        VerticalLayout {
+            padding: Tokens.space-3;
+            spacing: Tokens.space-2;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: Tokens.space-2;
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: @image-url("../icons/alert-triangle.svg");
+                            width: 16px;
+                            height: 16px;
+                            colorize: Tokens.warning-fg;
+                        }
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: "[LIS-02] \{root.unresolved-buckets.length} conjunto(s) aguardando associação de vestimenta";
+                        font-size: Tokens.font-sm;
+                        font-weight: 700;
+                        color: Tokens.warning-fg;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                GButton {
+                    label: root.buckets-expanded ? "Recolher ▴" : "Expandir ▾";
+                    accessible-name: root.buckets-expanded
+                        ? "Recolher painel de associação em lote"
+                        : "Expandir painel de associação em lote";
+                    variant: ButtonVariant.secondary;
+                    size: ButtonSize.sm;
+                    clicked => { root.toggle-buckets(); }
+                }
+            }
+
+            if root.buckets-expanded: ListView {
+                height: min(root.cell-picker-kind > 0 ? 82px : 124px, root.unresolved-buckets.length * 42px);
+
+                for bucket in root.unresolved-buckets: Rectangle {
+                    height: 40px;
+                    background: transparent;
+
+                    VerticalLayout {
+                        padding-bottom: 4px;
+                        padding-right: 10px;
+
+                        Rectangle {
+                            vertical-stretch: 1;
+                            border-radius: Tokens.radius-sm;
+                            border-width: 1px;
+                            border-color: Tokens.border-default;
+                            background: Tokens.bg-surface;
+
+                            HorizontalLayout {
+                                padding-left: Tokens.space-2;
+                                padding-right: Tokens.space-2;
+                                spacing: Tokens.space-2;
+                                alignment: space-between;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: "\"\{bucket.source-label}\"";
+                                    font-size: Tokens.font-sm;
+                                    font-weight: 600;
+                                    color: Tokens.text-primary;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                Text {
+                                    text: bucket.stats-label;
+                                    font-size: Tokens.font-xs;
+                                    font-family: "monospace";
+                                    color: Tokens.text-secondary;
+                                    vertical-alignment: center;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 4px;
+                                    alignment: end;
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        GButton {
+                                            label: bucket.selected-garment-label;
+                                            accessible-name: "Selecionar vestimenta do projeto para \{bucket.source-label}";
+                                            variant: ButtonVariant.secondary;
+                                            size: ButtonSize.sm;
+                                            clicked => { root.open-bucket-picker(bucket.bucket-index); }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        GButton {
+                                            label: "Aplicar";
+                                            accessible-name: "Aplicar associação em lote para \{bucket.source-label}";
+                                            variant: ButtonVariant.primary;
+                                            size: ButtonSize.sm;
+                                            blocked: root.busy || !bucket.can-apply;
+                                            blocked-reason: root.busy
+                                                ? "Aguarde a operação atual terminar."
+                                                : bucket.apply-blocked-reason;
+                                            clicked => { root.apply-bucket(bucket.bucket-index); }
+                                            blocked-clicked(reason) => {
+                                                root.explain-blocked("Associação em lote pendente", reason);
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        GButton {
+                                            label: "Catálogo / + Nova";
+                                            accessible-name: "Escolher no catálogo ou cadastrar nova vestimenta para \{bucket.source-label}";
+                                            variant: ButtonVariant.ghost;
+                                            size: ButtonSize.sm;
+                                            clicked => { root.open-bucket-add-garment(bucket.bucket-index); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Contextual inline cell picker bar (Group / Size / Variation / Bucket Garment — never clipped inside ListView)
+    if root.has-active-project && root.cell-picker-kind > 0: Rectangle {
+        border-radius: Tokens.radius-md;
+        border-width: 1px;
+        border-color: Tokens.info-border;
+        background: Tokens.bg-elevated;
+        clip: true;
+
+        VerticalLayout {
+            padding: Tokens.space-3;
+            spacing: Tokens.space-2;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: Tokens.space-2;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    spacing: 2px;
+
+                    Text {
+                        text: root.cell-picker-title;
+                        font-size: Tokens.font-sm;
+                        font-weight: 700;
+                        color: Tokens.text-primary;
+                        overflow: elide;
+                    }
+
+                    if root.cell-picker-subtitle != "": Text {
+                        text: root.cell-picker-subtitle;
+                        font-size: Tokens.font-xs;
+                        color: Tokens.text-secondary;
+                        wrap: word-wrap;
+                    }
+                }
+
+                GButton {
+                    label: "Fechar (Esc)";
+                    accessible-name: "Fechar seletor contextual";
+                    variant: ButtonVariant.ghost;
+                    size: ButtonSize.sm;
+                    clicked => { root.close-cell-picker(); }
+                }
+            }
+
+            if root.cell-picker-options.length == 0: Text {
+                text: "Nenhuma opção disponível para esta célula no momento.";
+                font-size: Tokens.font-xs;
+                color: Tokens.text-secondary;
+            }
+
+            if root.cell-picker-options.length > 0: ScrollView {
+                height: 38px;
+                vertical-scrollbar-policy: always-off;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+
+                    for opt in root.cell-picker-options: VerticalLayout {
+                        alignment: center;
+                        GButton {
+                            label: (opt.selected ? "● " : "")
+                                + (opt.detail != "" ? "\{opt.label} (\{opt.detail})" : opt.label);
+                            accessible-name: "Selecionar \{opt.label}";
+                            variant: opt.selected || opt.action-kind == 2
+                                ? ButtonVariant.primary
+                                : ButtonVariant.secondary;
+                            size: ButtonSize.sm;
+                            clicked => { root.choose-cell-picker-option(opt.id, opt.action-kind); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Empty project card when no garments and no records exist yet (§4.2 Estado Vazio)
+    if root.has-active-project && root.garment-count == 0 && root.record-count == 0: Rectangle {
+        border-radius: Tokens.radius-lg;
+        border-width: 1px;
+        border-color: Tokens.border-default;
+        background: Tokens.bg-subtle;
+
+        VerticalLayout {
+            padding: Tokens.space-6;
+            spacing: Tokens.space-3;
+
+            Text {
+                text: "Comece a lista de demanda deste projeto";
+                font-size: Tokens.font-lg;
+                font-weight: 600;
+                color: Tokens.text-primary;
+            }
+
+            Text {
+                text: "Importe uma planilha CSV/XLSX ou adicione vestimentas do catálogo para preencher linhas manualmente. Ao informar o primeiro tamanho, as etapas técnicas (2 a 4) são liberadas (PRJ-03).";
+                font-size: Tokens.font-md;
+                color: Tokens.text-secondary;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                alignment: start;
+
+                GButton {
+                    label: "Importar planilha";
+                    accessible-name: "Importar planilha no projeto vazio";
+                    variant: ButtonVariant.primary;
+                    size: ButtonSize.md;
+                    clicked => { root.open-import(); }
+                }
+
+                GButton {
+                    label: "Preencher manualmente";
+                    accessible-name: "Iniciar preenchimento manual da demanda";
+                    variant: ButtonVariant.secondary;
+                    size: ButtonSize.md;
+                    clicked => { root.start-manual(); }
+                }
+            }
+        }
+    }
+
+    if root.has-active-project && root.garment-count == 0 && root.record-count == 0: Rectangle {
+        vertical-stretch: 1;
+    }
+
+    // Quick-start bar when garments exist in project but zero records have been added yet
+    if root.has-active-project && root.garment-count > 0 && root.record-count == 0: Rectangle {
+        border-radius: Tokens.radius-md;
+        border-width: 1px;
+        border-color: Tokens.border-subtle;
+        background: Tokens.bg-subtle;
+
+        HorizontalLayout {
+            padding-left: Tokens.space-3;
+            padding-right: Tokens.space-3;
+            padding-top: Tokens.space-2;
+            padding-bottom: Tokens.space-2;
+            spacing: Tokens.space-3;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: "Nenhum registro lançado ainda. Importe uma planilha ou clique em \"Preencher manualmente\" / \"+ Adicionar linha\" abaixo.";
+                font-size: Tokens.font-sm;
+                color: Tokens.text-secondary;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+
+            GButton {
+                label: "Preencher manualmente";
+                accessible-name: "Iniciar preenchimento manual na primeira vestimenta";
+                variant: ButtonVariant.secondary;
+                size: ButtonSize.sm;
+                clicked => { root.start-manual(); }
+            }
+        }
+    }
+
+    // Main virtualized demand table (GVirtualTable — constant memory for 500+ rows; min-height: 0 prevents 1280x720 overflow #11)
+    if root.has-active-project && root.virtual-rows.length > 0: GVirtualTable {
+        vertical-stretch: 1;
+        min-height: 0px;
+        rows: root.virtual-rows;
+        scroll-target-y-px: root.scroll-target-y-px;
+        scroll-tick: root.scroll-tick;
+        focus-record-id: root.focus-record-id;
+        focus-cell: root.focus-cell;
+        focus-tick: root.focus-tick;
+        toggle-garment-block(gid) => { root.toggle-garment-block(gid); }
+        add-record(gid) => { root.add-record(gid); }
+        request-remove-garment(gid) => { root.request-remove-garment(gid); }
+        open-add-variation(gid) => { root.open-add-variation(gid); }
+        request-delete-variation(gid, vid) => { root.request-delete-variation(gid, vid); }
+        record-name-edited(rid, val) => { root.record-name-edited(rid, val); }
+        record-number-edited(rid, val) => { root.record-number-edited(rid, val); }
+        record-quantity-edited(rid, val) => { root.record-quantity-edited(rid, val); }
+        record-quantity-enter(rid, gid, last) => { root.record-quantity-enter(rid, gid, last); }
+        open-group-picker(rid) => { root.open-group-picker(rid); }
+        open-size-picker(rid) => { root.open-size-picker(rid); }
+        open-variation-picker(rid) => { root.open-variation-picker(rid); }
+        request-delete-record(rid) => { root.request-delete-record(rid); }
+    }
+
+    if root.has-active-project && root.virtual-rows.length == 0 && root.record-count > 0: Rectangle {
+        vertical-stretch: 1;
+    }
+}

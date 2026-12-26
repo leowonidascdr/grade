@@ -1,0 +1,756 @@
+// ui/views/demand_dialogs.slint
+// Modal dialogs for UI-06 Stage 1 Demand:
+// 1. AddProjectGarmentDialog (LIS-03, CAT-01, CAT-04, LIS-02 bucket association; reuses GTreeSearchSelect)
+// 2. AddVariationDialog (LIS-04 project-garment scoped variation registration)
+// 3. DemandConfirmDialog (LIS-03 neutral garment removal, LIS-04 variation deletion, LIS-01 record deletion)
+// All dialogs strictly trap Tab/Shift+Tab (including Backtab & Tab+Shift), close cleanly on layered Esc,
+// fit within 1280x720 with pinned footers, and have zero silent disabled buttons.
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Tokens } from "../tokens.slint";
+import {
+    ButtonSize,
+    ButtonVariant,
+    CatalogMoveDestination,
+    DemandConfirmKind,
+    TreeSearchRow,
+} from "../contracts.slint";
+import { GButton } from "../primitives/g_button.slint";
+import { GInput } from "../primitives/g_input.slint";
+import { GTreeSearchSelect } from "../primitives/g_tree_search_select.slint";
+
+export component AddProjectGarmentDialog inherits Rectangle {
+    in property <string> title: "Adicionar vestimenta ao projeto";
+    in property <string> subtitle: "";
+    in property <bool> tree-open: true;
+    in-out property <string> tree-query: "";
+    in property <[TreeSearchRow]> tree-rows: [];
+    in property <string> selected-label: "";
+    in property <string> highlighted-path: "";
+    in property <int> highlighted-index: -1;
+    in property <int> highlighted-y-px: 0;
+    in property <bool> selected-already-in-project: false;
+    in property <bool> can-confirm: false;
+    in property <string> confirm-label: "Adicionar ao projeto";
+    in property <string> blocked-reason: "";
+    in property <string> error-message: "";
+    in property <bool> busy: false;
+    in property <bool> create-open: false;
+    in property <string> create-parent-label: "";
+    in property <[CatalogMoveDestination]> create-sections: [];
+    in-out property <string> create-name: "";
+    in property <string> create-error: "";
+    in property <int> focus-tick: 0;
+
+    forward-focus: close-btn;
+
+    callback tree-open-requested();
+    callback tree-close-requested();
+    callback tree-query-changed(string);
+    callback tree-clear();
+    callback tree-move(int);
+    callback tree-confirm-highlighted();
+    callback tree-select(string);
+    callback toggle-create();
+    callback select-create-parent(string);
+    callback clear-create-error();
+    callback confirm-create();
+    callback confirm();
+    callback cancel();
+    callback escape-requested();
+    callback explain-blocked(string);
+    callback create-explain-blocked(string);
+
+    background: Tokens.bg-backdrop;
+
+    init => {
+        close-btn.focus();
+    }
+
+    changed focus-tick => {
+        close-btn.focus();
+    }
+
+    TouchArea {}
+
+    trap := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        // Trap Tab/Shift+Tab (both Key.Backtab and Key.Tab+Shift).
+        // For Esc: when create-open is active or search query is empty, route directly to layered modal Esc
+        // so closing create-open then pressing Esc closes the dialog in one step; when query != "", let
+        // GTreeSearchSelect handle Esc first to clear the transient search and restore previous selection (#9).
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape && (root.create-open || root.tree-query == "")) {
+                root.escape-requested();
+                return accept;
+            }
+            if ((event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift))
+                && close-btn.has-focus) {
+                confirm-btn.focus();
+                return accept;
+            }
+            if (event.text == Key.Tab && !event.modifiers.shift && confirm-btn.has-focus) {
+                close-btn.focus();
+                return accept;
+            }
+            return reject;
+        }
+
+        // Bubbling Esc: child GTreeSearchSelect handles Esc first when open; otherwise layered modal Esc.
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.escape-requested();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: 680px;
+            height: min(676px, parent.height - 44px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: Tokens.border-strong;
+            background: Tokens.bg-elevated;
+            clip: true;
+
+            VerticalLayout {
+                padding: Tokens.space-4;
+                spacing: Tokens.space-3;
+
+                // Pinned header
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Tokens.space-3;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 2px;
+
+                        Text {
+                            text: root.title;
+                            font-size: Tokens.font-lg;
+                            font-weight: 600;
+                            color: Tokens.text-primary;
+                            overflow: elide;
+                        }
+
+                        if root.subtitle != "": Text {
+                            text: root.subtitle;
+                            font-size: Tokens.font-sm;
+                            color: Tokens.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    close-btn := GButton {
+                        label: "Fechar";
+                        accessible-name: "Fechar diálogo de adicionar vestimenta";
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.sm;
+                        show-icon: true;
+                        icon: @image-url("../icons/x.svg");
+                        clicked => { root.cancel(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                // Scrollable middle body ensures pinned footer NEVER clips in 1280x720 even with errors + CAT-04 open (#1)
+                ScrollView {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        padding-right: 10px;
+                        spacing: Tokens.space-3;
+                        alignment: start;
+
+                        if root.error-message != "": Rectangle {
+                            border-radius: Tokens.radius-sm;
+                            border-width: 1px;
+                            border-color: Tokens.danger-border;
+                            background: Tokens.danger-bg;
+
+                            HorizontalLayout {
+                                padding: Tokens.space-2;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: "▲ [ERRO] " + root.error-message;
+                                    font-size: Tokens.font-sm;
+                                    color: Tokens.danger-fg;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        if root.selected-already-in-project && root.blocked-reason != "": Rectangle {
+                            border-radius: Tokens.radius-sm;
+                            border-width: 1px;
+                            border-color: Tokens.warning-border;
+                            background: Tokens.warning-bg;
+
+                            HorizontalLayout {
+                                padding: Tokens.space-2;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: "▲ [JÁ INCLUÍDA] " + root.blocked-reason;
+                                    font-size: Tokens.font-sm;
+                                    color: Tokens.warning-fg;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        // Shared hierarchical search selector (CAT-01, CAT-03)
+                        GTreeSearchSelect {
+                            open: root.tree-open && !root.create-open;
+                            query <=> root.tree-query;
+                            rows: root.tree-rows;
+                            selected-label: root.selected-label;
+                            highlighted-path: root.highlighted-path;
+                            highlighted-index: root.highlighted-index;
+                            highlighted-y-px: root.highlighted-y-px;
+                            placeholder: "Buscar vestimenta ou seção no catálogo (ignora caixa e acentos)…";
+                            open-requested => { root.tree-open-requested(); }
+                            close-requested => { root.tree-close-requested(); }
+                            query-changed(q) => { root.tree-query-changed(q); }
+                            clear-query => { root.tree-clear(); }
+                            move-highlight(d) => { root.tree-move(d); }
+                            confirm-highlighted => { root.tree-confirm-highlighted(); }
+                            select-garment(id) => { root.tree-select(id); }
+                        }
+
+                        // Contextual garment creation preserving Demand list (CAT-04)
+                        Rectangle {
+                            border-radius: Tokens.radius-md;
+                            border-width: 1px;
+                            border-color: Tokens.border-default;
+                            background: Tokens.bg-subtle;
+
+                            VerticalLayout {
+                                padding: Tokens.space-3;
+                                spacing: Tokens.space-2;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    spacing: Tokens.space-2;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: "Não encontrou no catálogo? Cadastre sem sair da lista (CAT-04)";
+                                        font-size: Tokens.font-xs;
+                                        font-weight: 600;
+                                        color: Tokens.text-secondary;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    GButton {
+                                        label: root.create-open ? "Ocultar cadastro" : "+ Nova vestimenta";
+                                        accessible-name: "Alternar cadastro contextual de nova vestimenta no catálogo";
+                                        variant: ButtonVariant.secondary;
+                                        size: ButtonSize.sm;
+                                        clicked => { root.toggle-create(); }
+                                    }
+                                }
+
+                                if root.create-open: VerticalLayout {
+                                    spacing: Tokens.space-2;
+
+                                    if root.create-error != "": Text {
+                                        text: "▲ " + root.create-error;
+                                        font-size: Tokens.font-xs;
+                                        font-weight: 600;
+                                        color: Tokens.danger-fg;
+                                        wrap: word-wrap;
+                                    }
+
+                                    Text {
+                                        text: "Seção pai selecionada: " + root.create-parent-label;
+                                        font-size: Tokens.font-xs;
+                                        font-weight: 600;
+                                        color: Tokens.text-primary;
+                                    }
+
+                                    // Keyboard-accessible section picker (FocusScope + 2px focus ring + Return/Space — #9)
+                                    if root.create-sections.length > 0: ListView {
+                                        height: min(96px, root.create-sections.length * 30px);
+
+                                        for sec in root.create-sections: Rectangle {
+                                            height: 30px;
+                                            background: transparent;
+
+                                            sec-focus := FocusScope {
+                                                width: parent.width - 10px;
+                                                height: 26px;
+                                                accessible-role: button;
+                                                accessible-label: "Selecionar seção pai \{sec.full-path}";
+                                                accessible-action-default => { root.select-create-parent(sec.id); }
+
+                                                key-pressed(event) => {
+                                                    if (event.text == Key.Return || event.text == " ") {
+                                                        root.select-create-parent(sec.id);
+                                                        return accept;
+                                                    }
+                                                    return reject;
+                                                }
+
+                                                Rectangle {
+                                                    width: 100%;
+                                                    height: 100%;
+                                                    border-radius: 4px;
+                                                    border-width: sec-focus.has-focus ? 2px : 1px;
+                                                    border-color: sec-focus.has-focus ? Tokens.border-focus
+                                                        : (sec.selected ? Tokens.info-border : Tokens.border-subtle);
+                                                    background: sec.selected ? Tokens.info-bg
+                                                        : (sec-touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface);
+
+                                                    sec-touch := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => {
+                                                            sec-focus.focus();
+                                                            root.select-create-parent(sec.id);
+                                                        }
+                                                    }
+
+                                                    HorizontalLayout {
+                                                        padding-left: Tokens.space-2;
+                                                        padding-right: Tokens.space-2;
+                                                        spacing: Tokens.space-1;
+
+                                                        if sec.selected: Text {
+                                                            text: "●";
+                                                            font-size: Tokens.font-xs;
+                                                            color: Tokens.info-fg;
+                                                            vertical-alignment: center;
+                                                        }
+
+                                                        Text {
+                                                            horizontal-stretch: 1;
+                                                            min-width: 0px;
+                                                            text: sec.full-path;
+                                                            font-size: Tokens.font-xs;
+                                                            font-weight: sec.selected ? 700 : 400;
+                                                            color: sec.selected ? Tokens.info-fg : Tokens.text-primary;
+                                                            vertical-alignment: center;
+                                                            overflow: elide;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: Tokens.space-2;
+
+                                        GInput {
+                                            text <=> root.create-name;
+                                            placeholder: "Nome da nova vestimenta (ex.: Agasalho)";
+                                            accessible-name: "Nome da nova vestimenta no catálogo";
+                                            has-error: root.create-error != "";
+                                            enabled: !root.busy;
+                                            edited(_) => { root.clear-create-error(); }
+                                            accepted => { root.confirm-create(); }
+                                        }
+
+                                        GButton {
+                                            label: "Criar no catálogo";
+                                            accessible-name: "Confirmar criação da nova vestimenta no catálogo";
+                                            variant: ButtonVariant.secondary;
+                                            size: ButtonSize.md;
+                                            blocked: root.busy || root.create-sections.length == 0;
+                                            blocked-reason: root.busy
+                                                ? "Aguarde a operação atual terminar."
+                                                : "Crie ao menos uma seção no Catálogo antes de cadastrar uma vestimenta (CAT-04).";
+                                            clicked => { root.confirm-create(); }
+                                            blocked-clicked(reason) => { root.create-explain-blocked(reason); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pinned footer (never pushed out of 1280x720 viewport)
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Tokens.space-2;
+
+                    GButton {
+                        label: "Cancelar";
+                        accessible-name: "Cancelar adição de vestimenta";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.md;
+                        clicked => { root.cancel(); }
+                    }
+
+                    confirm-btn := GButton {
+                        label: root.confirm-label;
+                        accessible-name: root.confirm-label;
+                        variant: ButtonVariant.primary;
+                        size: ButtonSize.md;
+                        blocked: root.busy || !root.can-confirm;
+                        blocked-reason: root.busy
+                            ? "Salvando alteração no projeto…"
+                            : root.blocked-reason;
+                        clicked => { root.confirm(); }
+                        blocked-clicked(reason) => { root.explain-blocked(reason); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component AddVariationDialog inherits Rectangle {
+    in property <string> garment-name: "";
+    in-out property <string> variation-name: "";
+    in property <string> error-message: "";
+    in property <bool> busy: false;
+    in property <int> focus-tick: 0;
+
+    forward-focus: name-input;
+
+    callback clear-error();
+    callback confirm();
+    callback cancel();
+    callback explain-blocked(string);
+
+    background: Tokens.bg-backdrop;
+
+    init => {
+        if (root.busy) {
+            close-btn.focus();
+        } else {
+            name-input.focus();
+        }
+    }
+
+    changed focus-tick => {
+        if (root.busy) {
+            close-btn.focus();
+        } else {
+            name-input.focus();
+        }
+    }
+
+    TouchArea {}
+
+    trap := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        // Always-enabled close-btn as 1st Tab stop keeps trap airtight even while busy (#3).
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            if ((event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift))
+                && close-btn.has-focus) {
+                confirm-btn.focus();
+                return accept;
+            }
+            if (event.text == Key.Tab && !event.modifiers.shift && confirm-btn.has-focus) {
+                close-btn.focus();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: 480px;
+            height: min(308px, parent.height - 48px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: Tokens.border-strong;
+            background: Tokens.bg-elevated;
+            clip: true;
+
+            VerticalLayout {
+                padding: Tokens.space-4;
+                spacing: Tokens.space-3;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Tokens.space-2;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 2px;
+
+                        Text {
+                            text: "Nova variação do projeto (LIS-04)";
+                            font-size: Tokens.font-lg;
+                            font-weight: 600;
+                            color: Tokens.text-primary;
+                        }
+                        Text {
+                            text: "Vestimenta: \{root.garment-name}. Variações existem somente nesta vestimenta deste projeto.";
+                            font-size: Tokens.font-sm;
+                            color: Tokens.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    close-btn := GButton {
+                        label: "Fechar";
+                        accessible-name: "Fechar diálogo de nova variação";
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.sm;
+                        show-icon: true;
+                        icon: @image-url("../icons/x.svg");
+                        clicked => { root.cancel(); }
+                    }
+                }
+
+                name-input := GInput {
+                    text <=> root.variation-name;
+                    placeholder: "Ex.: Raglan, Gola V, Dry";
+                    accessible-name: "Nome da nova variação";
+                    has-error: root.error-message != "";
+                    enabled: !root.busy;
+                    edited(_) => { root.clear-error(); }
+                    accepted => { root.confirm(); }
+                }
+
+                if root.error-message != "": Text {
+                    text: "▲ " + root.error-message;
+                    font-size: Tokens.font-xs;
+                    font-weight: 600;
+                    color: Tokens.danger-fg;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Tokens.space-2;
+
+                    cancel-btn := GButton {
+                        label: "Cancelar";
+                        accessible-name: "Cancelar criação de variação";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.md;
+                        clicked => { root.cancel(); }
+                    }
+
+                    confirm-btn := GButton {
+                        label: "Cadastrar variação";
+                        accessible-name: "Confirmar cadastro de variação";
+                        variant: ButtonVariant.primary;
+                        size: ButtonSize.md;
+                        blocked: root.busy;
+                        blocked-reason: "Salvando variação no projeto…";
+                        clicked => { root.confirm(); }
+                        blocked-clicked(reason) => { root.explain-blocked(reason); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component DemandConfirmDialog inherits Rectangle {
+    in property <DemandConfirmKind> kind: DemandConfirmKind.none;
+    in property <string> title: "";
+    in property <string> body: "";
+    in property <string> detail: "";
+    in property <string> action-label: "Confirmar";
+    in property <bool> is-neutral: false;
+    in property <string> error-message: "";
+    in property <bool> busy: false;
+    in property <int> focus-tick: 0;
+
+    forward-focus: cancel-btn;
+
+    callback confirm();
+    callback cancel();
+    callback explain-blocked(string);
+
+    background: Tokens.bg-backdrop;
+
+    // Safe default focus on Cancel so accidental Enter never triggers removal
+    init => {
+        cancel-btn.focus();
+    }
+
+    changed focus-tick => {
+        cancel-btn.focus();
+    }
+
+    TouchArea {}
+
+    trap := FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            if ((event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift))
+                && cancel-btn.has-focus) {
+                confirm-btn.focus();
+                return accept;
+            }
+            if (event.text == Key.Tab && !event.modifiers.shift && confirm-btn.has-focus) {
+                cancel-btn.focus();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: 520px;
+            height: min(380px, parent.height - 48px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: root.is-neutral ? Tokens.border-strong : Tokens.warning-border;
+            background: Tokens.bg-elevated;
+            clip: true;
+
+            VerticalLayout {
+                padding: Tokens.space-4;
+                spacing: Tokens.space-3;
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-2;
+
+                    Rectangle {
+                        border-radius: Tokens.radius-sm;
+                        border-width: 1px;
+                        border-color: root.is-neutral ? Tokens.info-border : Tokens.warning-border;
+                        background: root.is-neutral ? Tokens.info-bg : Tokens.warning-bg;
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+
+                            Text {
+                                text: root.is-neutral ? "● [AÇÃO REVERSÍVEL · LIS-03]" : "▲ [CONFIRMAÇÃO NECESSÁRIA]";
+                                font-size: Tokens.font-xs;
+                                font-weight: 700;
+                                color: root.is-neutral ? Tokens.info-fg : Tokens.warning-fg;
+                            }
+                        }
+                    }
+                }
+
+                // Scrollable text area guarantees pinned footer never clips even with long garment names + error (#11)
+                ScrollView {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        padding-right: 8px;
+                        spacing: Tokens.space-3;
+                        alignment: start;
+
+                        Text {
+                            text: root.title;
+                            font-size: Tokens.font-lg;
+                            font-weight: 600;
+                            color: Tokens.text-primary;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: root.body;
+                            font-size: Tokens.font-md;
+                            color: Tokens.text-primary;
+                            wrap: word-wrap;
+                        }
+
+                        if root.detail != "": Rectangle {
+                            border-radius: Tokens.radius-sm;
+                            border-width: 1px;
+                            border-color: Tokens.border-subtle;
+                            background: Tokens.bg-subtle;
+
+                            VerticalLayout {
+                                padding: Tokens.space-3;
+                                Text {
+                                    text: root.detail;
+                                    font-size: Tokens.font-xs;
+                                    color: Tokens.text-secondary;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+
+                        if root.error-message != "": Text {
+                            text: "▲ " + root.error-message;
+                            font-size: Tokens.font-xs;
+                            font-weight: 600;
+                            color: Tokens.danger-fg;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Tokens.space-2;
+
+                    cancel-btn := GButton {
+                        label: "Cancelar";
+                        accessible-name: "Cancelar ação";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.md;
+                        clicked => { root.cancel(); }
+                    }
+
+                    // LIS-03: Neutral removal NEVER uses ButtonVariant.destructive
+                    confirm-btn := GButton {
+                        label: root.action-label;
+                        accessible-name: root.action-label;
+                        variant: root.is-neutral ? ButtonVariant.primary : ButtonVariant.destructive;
+                        size: ButtonSize.md;
+                        blocked: root.busy;
+                        blocked-reason: "Aplicando alteração no projeto…";
+                        clicked => { root.confirm(); }
+                        blocked-clicked(reason) => { root.explain-blocked(reason); }
+                    }
+                }
+            }
+        }
+    }
+}
