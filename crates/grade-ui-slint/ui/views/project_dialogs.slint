@@ -14,6 +14,7 @@ import {
 } from "../contracts.slint";
 import { GButton } from "../primitives/g_button.slint";
 import { GInput } from "../primitives/g_input.slint";
+import { CatalogItemIcon } from "../primitives/catalog_item_icon.slint";
 
 component EditorOptionChip inherits Rectangle {
     in property <string> label;
@@ -72,6 +73,9 @@ component EditorOptionChip inherits Rectangle {
 component CatalogSectionRow inherits Rectangle {
     in property <string> name;
     in property <string> child-summary;
+    in property <int> rep-kind: 0;
+    in property <string> icon-name: "";
+    in property <image> custom-image;
 
     callback enter();
 
@@ -118,11 +122,14 @@ component CatalogSectionRow inherits Rectangle {
 
             VerticalLayout {
                 alignment: center;
-                Image {
-                    source: @image-url("../icons/folder.svg");
-                    width: 14px;
-                    height: 14px;
-                    colorize: Tokens.text-secondary;
+                CatalogItemIcon {
+                    rep-kind: root.rep-kind;
+                    icon-name: root.icon-name;
+                    custom-image: root.custom-image;
+                    is-section: true;
+                    tint: Tokens.text-secondary;
+                    icon-size: 14px;
+                    box-size: 20px;
                 }
             }
 
@@ -163,6 +170,9 @@ component CatalogSectionRow inherits Rectangle {
 component CatalogGarmentRow inherits Rectangle {
     in property <string> name;
     in property <bool> selected: false;
+    in property <int> rep-kind: 0;
+    in property <string> icon-name: "";
+    in property <image> custom-image;
 
     callback toggle();
 
@@ -227,6 +237,19 @@ component CatalogGarmentRow inherits Rectangle {
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
+                }
+            }
+
+            if root.rep-kind != 0: VerticalLayout {
+                alignment: center;
+                CatalogItemIcon {
+                    rep-kind: root.rep-kind;
+                    icon-name: root.icon-name;
+                    custom-image: root.custom-image;
+                    is-section: false;
+                    tint: root.selected ? Tokens.info-fg : Tokens.text-secondary;
+                    icon-size: 14px;
+                    box-size: 20px;
                 }
             }
 
@@ -696,6 +719,9 @@ export component NewProjectDialog inherits Rectangle {
                                         for sec in root.sections: CatalogSectionRow {
                                             name: sec.name;
                                             child-summary: sec.child-summary;
+                                            rep-kind: sec.rep-kind;
+                                            icon-name: sec.icon-name;
+                                            custom-image: sec.image;
                                             enter => {
                                                 // Keep focus on a mounted modal control before section row unmounts (H5).
                                                 catalog-back-btn.focus();
@@ -706,6 +732,9 @@ export component NewProjectDialog inherits Rectangle {
                                         for g in root.garments: CatalogGarmentRow {
                                             name: g.name;
                                             selected: g.selected;
+                                            rep-kind: g.rep-kind;
+                                            icon-name: g.icon-name;
+                                            custom-image: g.image;
                                             toggle => { root.toggle-garment(g.id); }
                                         }
                                     }

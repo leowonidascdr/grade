@@ -9,13 +9,15 @@
 //! Note: `#![deny(unsafe_code)]` is used at crate root instead of `forbid` solely because
 //! Slint's code generator emits `#[allow(unsafe_code)]` inside `ItemTreeVTable_static!`.
 //! Handwritten Rust modules (`shell_vm`, `editor_port`, `editor_vm`, `workspace_port`,
-//! `workspace_vm`, `main`) remain strictly `#![forbid(unsafe_code)]`.
+//! `workspace_vm`, `catalog_icons`, `catalog_vm`, `main`) remain strictly `#![forbid(unsafe_code)]`.
 
 mod generated {
     slint::include_modules!();
 }
 
 pub use generated::*;
+pub mod catalog_icons;
+pub mod catalog_vm;
 pub mod editor_port;
 pub mod editor_vm;
 pub mod shell_vm;

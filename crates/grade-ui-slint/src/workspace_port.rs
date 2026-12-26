@@ -4,16 +4,25 @@
 //! All SQLite I/O runs exclusively on the dedicated `grade-workspace-io` background thread (§7.3).
 //! `grade-core` stays 100% pure, and `.slint` receives only validated display projections.
 
-use std::collections::HashSet;
-use std::fs;
-use std::io::ErrorKind;
+use std::collections::{HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use grade_core::catalog::{Catalog, CatalogError, GarmentId, SectionId, normalize_search_key};
+use grade_core::catalog::{
+    Catalog, CatalogError, CatalogImage, GarmentCreationDraft, GarmentEditDraft, GarmentId,
+    MAX_REPRESENTATION_IMAGE_BYTES, SectionCreationDraft, SectionEditDraft, SectionId,
+    normalize_search_key,
+};
 use grade_core::project::{EditorPreference, Project, ProjectDraft, ProjectId, ProjectSummary};
 use grade_store::{ProjectIndexEntry, StoreError, WorkspaceStore};
+
+use crate::catalog_icons::{
+    DecodedThumbnail, build_catalog_thumbnail_map, representation_error_message,
+    validate_and_decode_uploaded_image,
+};
 
 /// Environment variable allowing an explicit absolute directory for Grade local SQLite persistence.
 pub const GRADE_DATA_DIR_ENV: &str = "GRADE_DATA_DIR";
@@ -39,12 +48,16 @@ pub struct ProjectCardSummary {
     pub corrupted_reason: Option<String>,
 }
 
-/// Consistent snapshot of project cards, total persisted count, and authoritative shared catalog.
+/// Consistent snapshot of project cards, total persisted count, garment usage across all saved
+/// projects (`CAT-07`), pre-decoded compact custom thumbnails (`§7.3`), and authoritative catalog.
 #[derive(Debug, Clone)]
 pub struct WorkspaceSnapshot {
     pub projects: Vec<ProjectCardSummary>,
     pub total_project_count: usize,
     pub catalog: Catalog,
+    pub garment_usage_counts: HashMap<GarmentId, usize>,
+    pub unreadable_project_count: usize,
+    pub thumbnails: HashMap<String, DecodedThumbnail>,
 }
 
 /// Complete domain summary returned when opening or creating a project.
@@ -118,6 +131,102 @@ pub trait WorkspacePersistencePort: Send + 'static {
         name: &str,
         query: &str,
     ) -> Result<(GarmentId, WorkspaceSnapshot), String>;
+
+    /// Atomically commits a reversible section creation draft (including optional representation,
+    /// `CAT-04`/`CAT-05`) against the authoritative shared catalog on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable Portuguese error message if validation or persistence fails.
+    fn create_catalog_section_draft(
+        &mut self,
+        _draft: &SectionCreationDraft,
+        _query: &str,
+    ) -> Result<(SectionId, WorkspaceSnapshot), String> {
+        Err("Criação de seção por rascunho não suportada neste adaptador.".to_string())
+    }
+
+    /// Atomically commits a reversible garment creation draft (including optional representation,
+    /// `CAT-04`/`CAT-05`) against the authoritative shared catalog on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable Portuguese error message if validation or persistence fails.
+    fn create_catalog_garment_draft(
+        &mut self,
+        _draft: &GarmentCreationDraft,
+        _query: &str,
+    ) -> Result<(GarmentId, WorkspaceSnapshot), String> {
+        Err("Criação de vestimenta por rascunho não suportada neste adaptador.".to_string())
+    }
+
+    /// Atomically validates and saves a section edit draft (`CAT-05`, `CAT-06`, `U03`)
+    /// against the authoritative shared catalog on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable Portuguese error message if validation or persistence fails.
+    fn save_catalog_section_edit(
+        &mut self,
+        _draft: &SectionEditDraft,
+        _query: &str,
+    ) -> Result<WorkspaceSnapshot, String> {
+        Err("Edição de seção não suportada neste adaptador.".to_string())
+    }
+
+    /// Atomically validates and saves a garment edit draft (`CAT-05`, `CAT-06`)
+    /// against the authoritative shared catalog on disk.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable Portuguese error message if validation or persistence fails.
+    fn save_catalog_garment_edit(
+        &mut self,
+        _draft: &GarmentEditDraft,
+        _query: &str,
+    ) -> Result<WorkspaceSnapshot, String> {
+        Err("Edição de vestimenta não suportada neste adaptador.".to_string())
+    }
+
+    /// Permanently deletes an empty section after re-validating invariants on disk (`CAT-07`, `U04`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable Portuguese error message if the section has children or fails to save.
+    fn delete_catalog_section(
+        &mut self,
+        _section_id: &SectionId,
+        _query: &str,
+    ) -> Result<WorkspaceSnapshot, String> {
+        Err("Exclusão de seção não suportada neste adaptador.".to_string())
+    }
+
+    /// Permanently deletes an unused, non-last garment after verifying all saved projects on disk (`CAT-07`, `U04`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable Portuguese error message if the garment is in use, is the last
+    /// garment, or if any saved project database cannot be inspected safely.
+    fn delete_catalog_garment(
+        &mut self,
+        _garment_id: &GarmentId,
+        _query: &str,
+    ) -> Result<WorkspaceSnapshot, String> {
+        Err("Exclusão de vestimenta não suportada neste adaptador.".to_string())
+    }
+
+    /// Reads, validates, and pre-decodes a custom PNG/JPEG/WebP catalog image file (<= 400 KB)
+    /// off the UI thread (`CAT-05`, `§7.3`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable Portuguese error message on invalid path, symlink, format, size, or decode error.
+    fn load_catalog_image_file(
+        &mut self,
+        _path: &Path,
+    ) -> Result<(CatalogImage, DecodedThumbnail), String> {
+        Err("Carregamento de imagem não suportado neste adaptador.".to_string())
+    }
 }
 
 struct TempWorkspaceDir {
@@ -266,40 +375,6 @@ impl SqliteWorkspacePort {
         })
     }
 
-    fn summarize_entry(&self, entry: &ProjectIndexEntry, catalog: &Catalog) -> ProjectCardSummary {
-        match self.store.open_project(&entry.project_id) {
-            Ok((project, _approvals)) => {
-                let summary = project.summary(catalog);
-                ProjectCardSummary {
-                    project_id: entry.project_id.clone(),
-                    display_name: entry.display_name.clone(),
-                    client_reference: entry.client_reference.clone(),
-                    description: entry.description.clone(),
-                    editor_preference: entry.editor_preference,
-                    garment_count: summary.garment_count,
-                    record_count: summary.record_count,
-                    total_units: summary.total_units,
-                    pending_issue_count: summary.pending_issue_count(),
-                    technical_context_unlocked: summary.technical_context_unlocked,
-                    corrupted_reason: None,
-                }
-            }
-            Err(err) => ProjectCardSummary {
-                project_id: entry.project_id.clone(),
-                display_name: entry.display_name.clone(),
-                client_reference: entry.client_reference.clone(),
-                description: entry.description.clone(),
-                editor_preference: entry.editor_preference,
-                garment_count: 0,
-                record_count: 0,
-                total_units: 0,
-                pending_issue_count: 0,
-                technical_context_unlocked: false,
-                corrupted_reason: Some(format!("Banco do projeto indisponível: {err}")),
-            },
-        }
-    }
-
     fn build_opened_bundle(&self, project: Project, catalog: &Catalog) -> OpenedProjectBundle {
         let summary = project.summary(catalog);
         let garment_names = project
@@ -373,27 +448,69 @@ impl WorkspacePersistencePort for SqliteWorkspacePort {
 
         let normalized = normalize_search_key(query);
         let terms: Vec<&str> = normalized.split_whitespace().collect();
-        let matched_entries: Vec<ProjectIndexEntry> = if terms.is_empty() {
-            all_entries
-        } else {
-            all_entries
-                .into_iter()
-                .filter(|entry| {
-                    let name_key = normalize_search_key(&entry.display_name);
-                    terms.iter().all(|term| name_key.contains(term))
-                })
-                .collect()
-        };
 
-        let projects = matched_entries
-            .iter()
-            .map(|entry| self.summarize_entry(entry, &catalog))
-            .collect();
+        // Compute authoritative garment usage across ALL saved projects (never restricted by search query).
+        let mut garment_usage_counts: HashMap<GarmentId, usize> = HashMap::new();
+        let mut unreadable_project_count = 0usize;
+        let mut projects = Vec::new();
+
+        for entry in &all_entries {
+            let matches_query = terms.is_empty() || {
+                let name_key = normalize_search_key(&entry.display_name);
+                terms.iter().all(|term| name_key.contains(term))
+            };
+            match self.store.open_project(&entry.project_id) {
+                Ok((project, _approvals)) => {
+                    for gid in project.garments() {
+                        *garment_usage_counts.entry(gid.clone()).or_insert(0) += 1;
+                    }
+                    if matches_query {
+                        let summary = project.summary(&catalog);
+                        projects.push(ProjectCardSummary {
+                            project_id: entry.project_id.clone(),
+                            display_name: entry.display_name.clone(),
+                            client_reference: entry.client_reference.clone(),
+                            description: entry.description.clone(),
+                            editor_preference: entry.editor_preference,
+                            garment_count: summary.garment_count,
+                            record_count: summary.record_count,
+                            total_units: summary.total_units,
+                            pending_issue_count: summary.pending_issue_count(),
+                            technical_context_unlocked: summary.technical_context_unlocked,
+                            corrupted_reason: None,
+                        });
+                    }
+                }
+                Err(err) => {
+                    unreadable_project_count = unreadable_project_count.saturating_add(1);
+                    if matches_query {
+                        projects.push(ProjectCardSummary {
+                            project_id: entry.project_id.clone(),
+                            display_name: entry.display_name.clone(),
+                            client_reference: entry.client_reference.clone(),
+                            description: entry.description.clone(),
+                            editor_preference: entry.editor_preference,
+                            garment_count: 0,
+                            record_count: 0,
+                            total_units: 0,
+                            pending_issue_count: 0,
+                            technical_context_unlocked: false,
+                            corrupted_reason: Some(format!("Banco do projeto indisponível: {err}")),
+                        });
+                    }
+                }
+            }
+        }
+
+        let thumbnails = build_catalog_thumbnail_map(&catalog);
 
         Ok(WorkspaceSnapshot {
             projects,
             total_project_count,
             catalog,
+            garment_usage_counts,
+            unreadable_project_count,
+            thumbnails,
         })
     }
 
@@ -495,7 +612,7 @@ impl WorkspacePersistencePort for SqliteWorkspacePort {
             .map_err(|err| format!("Falha ao carregar catálogo compartilhado: {err}"))?;
         let section_id = catalog
             .create_section(parent, name)
-            .map_err(|err| catalog_error_message(&err).to_string())?;
+            .map_err(|err| catalog_error_message(&err))?;
         self.store
             .global_mut()
             .save_catalog(&catalog)
@@ -517,7 +634,7 @@ impl WorkspacePersistencePort for SqliteWorkspacePort {
             .map_err(|err| format!("Falha ao carregar catálogo compartilhado: {err}"))?;
         let garment_id = catalog
             .create_garment(parent, name)
-            .map_err(|err| catalog_error_message(&err).to_string())?;
+            .map_err(|err| catalog_error_message(&err))?;
         self.store
             .global_mut()
             .save_catalog(&catalog)
@@ -525,19 +642,265 @@ impl WorkspacePersistencePort for SqliteWorkspacePort {
         let snapshot = self.load_snapshot(query)?;
         Ok((garment_id, snapshot))
     }
+
+    fn create_catalog_section_draft(
+        &mut self,
+        draft: &SectionCreationDraft,
+        query: &str,
+    ) -> Result<(SectionId, WorkspaceSnapshot), String> {
+        let mut catalog = self
+            .store
+            .global()
+            .load_catalog()
+            .map_err(|err| format!("Falha ao carregar catálogo compartilhado: {err}"))?;
+        let section_id = catalog
+            .confirm_section_creation(draft.clone())
+            .map_err(|err| catalog_error_message(&err))?;
+        self.store
+            .global_mut()
+            .save_catalog(&catalog)
+            .map_err(|err| format!("Falha ao salvar catálogo compartilhado: {err}"))?;
+        let snapshot = self.load_snapshot(query)?;
+        Ok((section_id, snapshot))
+    }
+
+    fn create_catalog_garment_draft(
+        &mut self,
+        draft: &GarmentCreationDraft,
+        query: &str,
+    ) -> Result<(GarmentId, WorkspaceSnapshot), String> {
+        let mut catalog = self
+            .store
+            .global()
+            .load_catalog()
+            .map_err(|err| format!("Falha ao carregar catálogo compartilhado: {err}"))?;
+        let garment_id = catalog
+            .confirm_garment_creation(draft.clone())
+            .map_err(|err| catalog_error_message(&err))?;
+        self.store
+            .global_mut()
+            .save_catalog(&catalog)
+            .map_err(|err| format!("Falha ao salvar catálogo compartilhado: {err}"))?;
+        let snapshot = self.load_snapshot(query)?;
+        Ok((garment_id, snapshot))
+    }
+
+    fn save_catalog_section_edit(
+        &mut self,
+        draft: &SectionEditDraft,
+        query: &str,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let mut catalog = self
+            .store
+            .global()
+            .load_catalog()
+            .map_err(|err| format!("Falha ao carregar catálogo compartilhado: {err}"))?;
+        catalog
+            .save_section_edit(draft.clone())
+            .map_err(|err| catalog_error_message(&err))?;
+        self.store
+            .global_mut()
+            .save_catalog(&catalog)
+            .map_err(|err| format!("Falha ao salvar alterações da seção: {err}"))?;
+        self.load_snapshot(query)
+    }
+
+    fn save_catalog_garment_edit(
+        &mut self,
+        draft: &GarmentEditDraft,
+        query: &str,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let mut catalog = self
+            .store
+            .global()
+            .load_catalog()
+            .map_err(|err| format!("Falha ao carregar catálogo compartilhado: {err}"))?;
+        catalog
+            .save_garment_edit(draft.clone())
+            .map_err(|err| catalog_error_message(&err))?;
+        self.store
+            .global_mut()
+            .save_catalog(&catalog)
+            .map_err(|err| format!("Falha ao salvar alterações da vestimenta: {err}"))?;
+        self.load_snapshot(query)
+    }
+
+    fn delete_catalog_section(
+        &mut self,
+        section_id: &SectionId,
+        query: &str,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let mut catalog = self
+            .store
+            .global()
+            .load_catalog()
+            .map_err(|err| format!("Falha ao carregar catálogo compartilhado: {err}"))?;
+        let confirmation = catalog
+            .request_delete_section(section_id)
+            .map_err(|err| catalog_error_message(&err))?;
+        catalog
+            .confirm_delete_section(confirmation)
+            .map_err(|err| catalog_error_message(&err))?;
+        self.store
+            .global_mut()
+            .save_catalog(&catalog)
+            .map_err(|err| format!("Falha ao persistir exclusão da seção: {err}"))?;
+        self.load_snapshot(query)
+    }
+
+    fn delete_catalog_garment(
+        &mut self,
+        garment_id: &GarmentId,
+        query: &str,
+    ) -> Result<WorkspaceSnapshot, String> {
+        let mut catalog = self
+            .store
+            .global()
+            .load_catalog()
+            .map_err(|err| format!("Falha ao carregar catálogo compartilhado: {err}"))?;
+        let entries = self.store.global().list_projects().map_err(|err| {
+            format!("Falha ao verificar projetos salvos antes da exclusão: {err}")
+        })?;
+
+        let mut opened_projects = Vec::with_capacity(entries.len());
+        let mut unreadable_count = 0usize;
+        for entry in &entries {
+            match self.store.open_project(&entry.project_id) {
+                Ok((project, _approvals)) => opened_projects.push(project),
+                Err(_) => unreadable_count = unreadable_count.saturating_add(1),
+            }
+        }
+        // Fail-safe: never delete a garment if any registered project DB cannot be inspected.
+        if unreadable_count > 0 {
+            return Err(format!(
+                "Exclusão bloqueada: {unreadable_count} banco(s) de projeto indisponível(is) impedem verificar referências com segurança (CAT-07)."
+            ));
+        }
+        let project_refs: Vec<&Project> = opened_projects.iter().collect();
+        let confirmation = catalog
+            .request_delete_garment(garment_id, &project_refs)
+            .map_err(|err| catalog_error_message(&err))?;
+        catalog
+            .confirm_delete_garment(confirmation, &project_refs)
+            .map_err(|err| catalog_error_message(&err))?;
+        self.store
+            .global_mut()
+            .save_catalog(&catalog)
+            .map_err(|err| format!("Falha ao persistir exclusão da vestimenta: {err}"))?;
+        self.load_snapshot(query)
+    }
+
+    fn load_catalog_image_file(
+        &mut self,
+        path: &Path,
+    ) -> Result<(CatalogImage, DecodedThumbnail), String> {
+        let meta = fs::symlink_metadata(path)
+            .map_err(|err| format!("Não foi possível acessar o arquivo de imagem: {err}"))?;
+        if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+            return Err(
+                "Selecione um arquivo regular de imagem PNG, JPEG ou WebP (atalhos/symlinks não são permitidos · CAT-05)."
+                    .to_string(),
+            );
+        }
+        if meta.len() == 0 {
+            return Err("O arquivo de imagem está vazio (CAT-05).".to_string());
+        }
+        if meta.len() > MAX_REPRESENTATION_IMAGE_BYTES as u64 {
+            let size_kb = (meta.len() as f64) / 1024.0;
+            return Err(format!(
+                "Imagem excede o limite de 400 KB (arquivo atual: {size_kb:.1} KB · CAT-05)."
+            ));
+        }
+
+        // Guard against TOCTOU symlink/reparse swaps between symlink_metadata and open (H6).
+        let mut opts = OpenOptions::new();
+        opts.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        }
+        let file = opts
+            .open(path)
+            .map_err(|err| format!("Não foi possível ler o arquivo de imagem: {err}"))?;
+        let opened_meta = file
+            .metadata()
+            .map_err(|err| format!("Falha ao verificar metadados do arquivo aberto: {err}"))?;
+        if is_symlink_or_reparse(&opened_meta) || !opened_meta.file_type().is_file() {
+            return Err(
+                "Selecione um arquivo regular de imagem PNG, JPEG ou WebP (atalhos/symlinks não são permitidos · CAT-05)."
+                    .to_string(),
+            );
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if (meta.dev(), meta.ino()) != (opened_meta.dev(), opened_meta.ino()) {
+                return Err(
+                    "O arquivo de imagem foi substituído durante a leitura; tente selecionar novamente (CAT-05)."
+                        .to_string(),
+                );
+            }
+        }
+        if opened_meta.len() == 0 {
+            return Err("O arquivo de imagem está vazio (CAT-05).".to_string());
+        }
+        if opened_meta.len() > MAX_REPRESENTATION_IMAGE_BYTES as u64 {
+            let size_kb = (opened_meta.len() as f64) / 1024.0;
+            return Err(format!(
+                "Imagem excede o limite de 400 KB (arquivo atual: {size_kb:.1} KB · CAT-05)."
+            ));
+        }
+
+        let mut bytes = Vec::with_capacity(
+            usize::try_from(opened_meta.len())
+                .unwrap_or(MAX_REPRESENTATION_IMAGE_BYTES)
+                .min(MAX_REPRESENTATION_IMAGE_BYTES + 1),
+        );
+        file.take((MAX_REPRESENTATION_IMAGE_BYTES + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|err| format!("Falha durante a leitura do arquivo de imagem: {err}"))?;
+        validate_and_decode_uploaded_image(bytes)
+    }
 }
 
-pub(crate) fn catalog_error_message(err: &CatalogError) -> &'static str {
+pub(crate) fn catalog_error_message(err: &CatalogError) -> String {
     match err {
-        CatalogError::EmptyName => "Informe um nome não vazio para continuar.",
-        CatalogError::DuplicateName => "Já existe um item com esse nome neste nível do catálogo.",
+        CatalogError::EmptyName => "Informe um nome não vazio para continuar.".to_string(),
+        CatalogError::DuplicateName => {
+            "Já existe um item do mesmo tipo com esse nome no nível de destino.".to_string()
+        }
         CatalogError::GarmentRequiresParentSection => {
-            "Entre em uma seção antes de cadastrar uma vestimenta (CAT-04)."
+            "Uma vestimenta precisa pertencer a uma seção pai (CAT-04 / CAT-06).".to_string()
         }
         CatalogError::UnknownParentSection | CatalogError::UnknownSection => {
-            "A seção de destino não está mais disponível no catálogo."
+            "A seção de destino não está mais disponível no catálogo.".to_string()
         }
-        _ => "Não foi possível atualizar o catálogo compartilhado.",
+        CatalogError::UnknownGarment => {
+            "A vestimenta selecionada não está mais disponível no catálogo.".to_string()
+        }
+        CatalogError::CannotMoveIntoSelf => {
+            "Não é possível mover uma seção para dentro de si mesma (CAT-06).".to_string()
+        }
+        CatalogError::CannotMoveIntoDescendant => {
+            "Não é possível mover uma seção para dentro de uma subseção descendente (CAT-06)."
+                .to_string()
+        }
+        CatalogError::SectionNotEmpty => {
+            "Exclusão bloqueada: remova ou mova todas as subseções e vestimentas desta seção antes de excluí-la (CAT-07)."
+                .to_string()
+        }
+        CatalogError::CannotDeleteLastGarment => {
+            "Exclusão bloqueada: o catálogo precisa manter ao menos uma vestimenta cadastrada (CAT-07)."
+                .to_string()
+        }
+        CatalogError::GarmentInUseInProject => {
+            "Exclusão bloqueada: esta vestimenta está em uso em um ou mais projetos salvos. Retire-a dos projetos antes de excluir (CAT-07)."
+                .to_string()
+        }
+        CatalogError::Representation(rep_err) => representation_error_message(rep_err.clone()),
+        _ => "Não foi possível atualizar o catálogo compartilhado.".to_string(),
     }
 }
 

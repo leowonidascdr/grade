@@ -1,0 +1,208 @@
+// ui/views/catalog_delete_dialog.slint
+// UI-04 Protected Permanent Catalog Deletion Modal (CAT-07, U04):
+// - Opens ONLY after authoritative reference verification succeeds
+// - States exact item, scope (size groups / sizes for garments), and irreversibility
+// - Defaults focus strictly to Cancel; uses GHoldConfirmButton ("Sim, tenho certeza")
+// - Traps Tab/Shift+Tab inside modal; zero drop-shadow / backdrop-blur
+
+import { Tokens } from "../tokens.slint";
+import { ButtonSize, ButtonVariant } from "../contracts.slint";
+import { GButton } from "../primitives/g_button.slint";
+import { GHoldConfirmButton } from "../primitives/g_hold_confirm_button.slint";
+
+export component CatalogDeleteDialog inherits Rectangle {
+    in property <string> target-kind: "seção";
+    in property <string> target-name: "";
+    in property <string> scope-summary: "";
+    in property <string> error-message: "";
+    in property <bool> busy: false;
+    in property <int> focus-tick: 0;
+
+    callback confirm();
+    callback cancel();
+
+    forward-focus: cancel-btn;
+    background: Tokens.bg-backdrop;
+
+    changed focus-tick => {
+        cancel-btn.focus();
+    }
+
+    init => {
+        cancel-btn.focus();
+    }
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.cancel();
+                return accept;
+            }
+            if (event.text == Key.Tab && !event.modifiers.shift && hold-confirm-btn.has-focus) {
+                header-close.focus();
+                return accept;
+            }
+            if ((event.text == Key.Backtab || (event.text == Key.Tab && event.modifiers.shift)) && header-close.has-focus) {
+                hold-confirm-btn.focus();
+                return accept;
+            }
+            return reject;
+        }
+
+        TouchArea {
+            clicked => { root.cancel(); }
+        }
+
+        Rectangle {
+            width: min(520px, parent.width - 48px);
+            height: min(350px, parent.height - 48px);
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: Tokens.danger-border;
+            background: Tokens.bg-elevated;
+
+            TouchArea { }
+
+            VerticalLayout {
+                padding: Tokens.space-4;
+                spacing: Tokens.space-3;
+
+                HorizontalLayout {
+                    alignment: space-between;
+                    spacing: Tokens.space-3;
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+                        horizontal-stretch: 1;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                source: @image-url("../icons/alert-triangle.svg");
+                                width: 18px;
+                                height: 18px;
+                                colorize: Tokens.danger-fg;
+                            }
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: "Excluir definitivamente \{root.target-kind}?";
+                            font-size: Tokens.font-lg;
+                            font-weight: 600;
+                            color: Tokens.danger-fg;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+
+                    header-close := GButton {
+                        label: "Fechar";
+                        accessible-name: "Fechar confirmação de exclusão do catálogo";
+                        variant: ButtonVariant.ghost;
+                        size: ButtonSize.sm;
+                        show-icon: true;
+                        icon: @image-url("../icons/x.svg");
+                        clicked => { root.cancel(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                Text {
+                    text: "Você está prestes a remover permanentemente a \{root.target-kind} \"\{root.target-name}\" do catálogo compartilhado.";
+                    font-size: Tokens.font-md;
+                    font-weight: 600;
+                    color: Tokens.text-primary;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    border-radius: Tokens.radius-sm;
+                    border-width: 1px;
+                    border-color: Tokens.danger-border;
+                    background: Tokens.danger-bg;
+
+                    VerticalLayout {
+                        padding: Tokens.space-3;
+                        spacing: Tokens.space-1;
+
+                        Text {
+                            text: "✕ [IRREVERSÍVEL] Esta exclusão não pode ser desfeita (CAT-07).";
+                            font-size: Tokens.font-xs;
+                            font-weight: 700;
+                            color: Tokens.danger-fg;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: root.scope-summary;
+                            font-size: Tokens.font-xs;
+                            color: Tokens.text-primary;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "Confirmação protegida: mantenha \"Sim, tenho certeza\" pressionado ou pressione Enter duas vezes no botão.";
+                            font-size: Tokens.font-xs;
+                            color: Tokens.text-secondary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if hold-confirm-btn.interaction-hint != "": Text {
+                    text: "▲ " + hold-confirm-btn.interaction-hint;
+                    font-size: Tokens.font-xs;
+                    color: Tokens.warning-fg;
+                    wrap: word-wrap;
+                }
+
+                if root.error-message != "": Text {
+                    text: "✕ " + root.error-message;
+                    font-size: Tokens.font-xs;
+                    color: Tokens.danger-fg;
+                    wrap: word-wrap;
+                }
+
+                Rectangle {
+                    vertical-stretch: 1;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: Tokens.space-2;
+
+                    cancel-btn := GButton {
+                        label: "Cancelar";
+                        accessible-name: "Cancelar exclusão definitiva";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.lg;
+                        clicked => { root.cancel(); }
+                    }
+
+                    hold-confirm-btn := GHoldConfirmButton {
+                        label: "Sim, tenho certeza";
+                        accessible-name: "Sim, tenho certeza — excluir definitivamente";
+                        blocked: root.busy;
+                        blocked-reason: "Exclusão já está em andamento.";
+                        confirmed => { root.confirm(); }
+                        blocked-clicked(reason) => {
+                            // Hint is already rendered above via hold-confirm-btn.interaction-hint (M2).
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

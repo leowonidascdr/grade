@@ -1,0 +1,385 @@
+// ui/primitives/g_tree_search_select.slint
+// Reusable hierarchical catalog search selector (§3.5, CAT-01, CAT-03, U02):
+// - Case/accent-insensitive multi-term search preserving unique ancestor paths per branch identity
+// - Virtualized ListView over flattened TreeSearchRow items
+// - Arrow Up/Down navigates exclusively across garments; Enter selects; Escape closes & restores
+// - Full path caption prevents deep-tree truncation ambiguity
+
+import { ListView } from "std-widgets.slint";
+import { Tokens } from "../tokens.slint";
+import { ButtonSize, ButtonVariant, TreeSearchRow } from "../contracts.slint";
+import { GButton } from "g_button.slint";
+import { GInput } from "g_input.slint";
+import { CatalogItemIcon } from "catalog_item_icon.slint";
+
+component TreeSearchList inherits ListView {
+    in property <[TreeSearchRow]> rows: [];
+    in property <int> highlighted-index: -1;
+    in property <int> highlighted-y-px: 0;
+
+    callback select-garment(string);
+
+    changed highlighted-index => {
+        if (root.highlighted-index >= 0) {
+            // Keep the highlighted garment row (34px tall) inside the visible ListView viewport (H4).
+            if (root.highlighted-y-px * 1px < -self.content-y) {
+                self.content-y = -(root.highlighted-y-px * 1px);
+            } else if ((root.highlighted-y-px + 34) * 1px > -self.content-y + self.visible-height) {
+                self.content-y = -((root.highlighted-y-px + 34) * 1px - self.visible-height);
+            }
+        }
+    }
+
+    for row in root.rows: Rectangle {
+        height: row.is-section ? 28px : 34px;
+        background: transparent;
+
+        // Ancestor section header row (visual hierarchy context, skipped by garment arrow nav)
+        if row.is-section: Rectangle {
+            x: min(row.depth, 6) * 14px;
+            y: 2px;
+            width: max(120px, parent.width - self.x - 12px);
+            height: parent.height - 4px;
+            border-radius: 4px;
+            background: Tokens.bg-subtle;
+
+            HorizontalLayout {
+                padding-left: Tokens.space-2;
+                padding-right: Tokens.space-2;
+                spacing: Tokens.space-1;
+
+                VerticalLayout {
+                    alignment: center;
+                    CatalogItemIcon {
+                        rep-kind: row.rep-kind;
+                        icon-name: row.icon-name;
+                        custom-image: row.image;
+                        is-section: true;
+                        tint: Tokens.text-secondary;
+                        icon-size: 13px;
+                        box-size: 18px;
+                    }
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    text: row.label;
+                    font-size: Tokens.font-xs;
+                    font-weight: 700;
+                    color: Tokens.text-secondary;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+        }
+
+        // Selectable garment row
+        if !row.is-section: Rectangle {
+            x: min(row.depth, 6) * 14px;
+            y: 2px;
+            width: max(120px, parent.width - self.x - 12px);
+            height: parent.height - 4px;
+            border-radius: Tokens.radius-sm;
+            border-width: row.is-highlighted ? 2px : 1px;
+            border-color: row.is-highlighted ? Tokens.border-focus
+                : (row.is-selected ? Tokens.info-border : Tokens.border-subtle);
+            background: row.is-highlighted ? Tokens.info-bg
+                : (row-touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface);
+
+            accessible-role: button;
+            accessible-label: "Selecionar vestimenta \{row.full-path}";
+            accessible-action-default => { root.select-garment(row.id); }
+
+            row-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.select-garment(row.id); }
+            }
+
+            HorizontalLayout {
+                padding-left: Tokens.space-2;
+                padding-right: Tokens.space-2;
+                spacing: Tokens.space-2;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        CatalogItemIcon {
+                            rep-kind: row.rep-kind;
+                            icon-name: row.icon-name;
+                            custom-image: row.image;
+                            is-section: false;
+                            tint: row.is-highlighted || row.is-selected
+                                ? Tokens.info-fg : Tokens.text-primary;
+                            icon-size: 14px;
+                            box-size: 20px;
+                        }
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: row.label;
+                        font-size: Tokens.font-sm;
+                        font-weight: row.is-highlighted || row.is-selected ? 600 : 500;
+                        color: row.is-highlighted || row.is-selected
+                            ? Tokens.info-fg : Tokens.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    alignment: end;
+
+                    Text {
+                        text: row.size-summary;
+                        font-size: Tokens.font-xs;
+                        font-family: "monospace";
+                        color: Tokens.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    if row.is-selected: Text {
+                        text: "● [ATIVA]";
+                        font-size: Tokens.font-xs;
+                        font-weight: 700;
+                        color: Tokens.info-fg;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component GTreeSearchSelect inherits VerticalLayout {
+    in property <bool> open: false;
+    in-out property <string> query: "";
+    in property <[TreeSearchRow]> rows: [];
+    in property <string> selected-label: "";
+    in property <string> highlighted-path: "";
+    in property <int> highlighted-index: -1;
+    in property <int> highlighted-y-px: 0;
+    in property <string> placeholder: "Buscar seção ou vestimenta (ignora caixa e acentos)…";
+
+    callback open-requested();
+    callback close-requested();
+    callback query-changed(string);
+    callback clear-query();
+    callback move-highlight(int);
+    callback confirm-highlighted();
+    callback select-garment(string);
+
+    spacing: Tokens.space-2;
+
+    changed open => {
+        if (root.open) {
+            search-input.focus();
+        }
+    }
+
+    // Trigger + live search input bar
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+
+        key-scope := FocusScope {
+            horizontal-stretch: 1;
+            focus-on-tab-navigation: false;
+
+            // Capture Up/Down/Escape before child TextInput consumes vertical cursor keys.
+            capture-key-pressed(event) => {
+                if (event.text == Key.DownArrow) {
+                    if (!root.open) {
+                        root.open-requested();
+                    } else {
+                        root.move-highlight(1);
+                    }
+                    return accept;
+                }
+                if (event.text == Key.UpArrow && root.open) {
+                    root.move-highlight(-1);
+                    return accept;
+                }
+                if (event.text == Key.Return && root.open) {
+                    root.confirm-highlighted();
+                    return accept;
+                }
+                if (event.text == Key.Escape && root.open) {
+                    root.close-requested();
+                    return accept;
+                }
+                return reject;
+            }
+
+            search-input := GInput {
+                width: 100%;
+                text <=> root.query;
+                placeholder: root.selected-label != ""
+                    ? "Selecionada: \{root.selected-label} · digite para buscar…"
+                    : root.placeholder;
+                accessible-name: "Buscar vestimenta ou seção no catálogo";
+                edited(val) => {
+                    root.query-changed(val);
+                }
+                accepted => {
+                    if (root.open) {
+                        root.confirm-highlighted();
+                    } else {
+                        root.open-requested();
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            GButton {
+                label: root.open ? "Fechar busca" : "Buscar árvore";
+                accessible-name: root.open
+                    ? "Fechar busca hierárquica no catálogo"
+                    : "Abrir busca hierárquica no catálogo";
+                variant: ButtonVariant.secondary;
+                size: ButtonSize.md;
+                show-icon: true;
+                icon: root.open ? @image-url("../icons/x.svg") : @image-url("../icons/search.svg");
+                clicked => {
+                    if (root.open) {
+                        root.close-requested();
+                    } else {
+                        root.open-requested();
+                    }
+                }
+            }
+        }
+    }
+
+    // Hierarchical search result surface (virtualized ListView preserving unique ancestor branches)
+    if root.open: Rectangle {
+        height: 224px;
+        border-radius: Tokens.radius-md;
+        border-width: 1px;
+        border-color: Tokens.border-strong;
+        background: Tokens.bg-elevated;
+
+        VerticalLayout {
+            padding: Tokens.space-2;
+            spacing: Tokens.space-2;
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: Tokens.space-2;
+
+                Text {
+                    text: root.query == ""
+                        ? "Árvore completa do catálogo (↑/↓ vestimentas · Enter seleciona · Esc restaura)"
+                        : "Resultados com ancestrais preservados (CAT-03)";
+                    font-size: Tokens.font-xs;
+                    font-weight: 600;
+                    color: Tokens.text-secondary;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    overflow: elide;
+                }
+
+                if root.query != "": GButton {
+                    label: "Limpar busca";
+                    accessible-name: "Limpar busca hierárquica";
+                    variant: ButtonVariant.ghost;
+                    size: ButtonSize.sm;
+                    clicked => {
+                        root.clear-query();
+                        search-input.focus();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Tokens.border-subtle;
+            }
+
+            if root.rows.length == 0: VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                spacing: Tokens.space-2;
+
+                Text {
+                    text: "Nenhuma vestimenta encontrada para \"\{root.query}\".";
+                    font-size: Tokens.font-sm;
+                    font-weight: 600;
+                    color: Tokens.text-primary;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Tente termos da vestimenta ou de qualquer seção ancestral em outra ordem.";
+                    font-size: Tokens.font-xs;
+                    color: Tokens.text-secondary;
+                    horizontal-alignment: center;
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    GButton {
+                        label: "Limpar busca";
+                        accessible-name: "Limpar busca hierárquica";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.sm;
+                        clicked => {
+                            root.clear-query();
+                            search-input.focus();
+                        }
+                    }
+                }
+            }
+
+            if root.rows.length > 0: TreeSearchList {
+                vertical-stretch: 1;
+                rows: root.rows;
+                highlighted-index: root.highlighted-index;
+                highlighted-y-px: root.highlighted-y-px;
+                select-garment(id) => { root.select-garment(id); }
+            }
+
+            // Full untruncated ancestor path caption for active item (guards deep trees)
+            if root.highlighted-path != "": Rectangle {
+                height: 24px;
+                border-radius: 4px;
+                background: Tokens.bg-subtle;
+
+                HorizontalLayout {
+                    padding-left: Tokens.space-2;
+                    padding-right: Tokens.space-2;
+                    spacing: Tokens.space-1;
+
+                    Text {
+                        text: "Caminho:";
+                        font-size: Tokens.font-xs;
+                        font-weight: 600;
+                        color: Tokens.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.highlighted-path;
+                        font-size: Tokens.font-xs;
+                        font-family: "monospace";
+                        color: Tokens.text-primary;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+    }
+}
