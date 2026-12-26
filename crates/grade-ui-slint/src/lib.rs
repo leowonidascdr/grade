@@ -18,6 +18,7 @@ mod generated {
 pub use generated::*;
 pub mod catalog_icons;
 pub mod catalog_vm;
+pub mod demand_vm;
 pub mod editor_port;
 pub mod editor_vm;
 pub mod import_vm;

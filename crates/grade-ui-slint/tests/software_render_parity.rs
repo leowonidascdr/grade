@@ -5,9 +5,11 @@ use std::path::Path;
 use std::rc::Rc;
 
 use grade_ui_slint::{
-    ActiveStage, AppBridge, DemandSummaryRow, ImportColumnHeader, ImportSampleCell,
-    ImportSampleRow, ImportSheetTab, ImportTargetOption, MotionProfile, OsColorScheme,
-    StatusPopoverKind, ThemeMode, Tokens, UiSessionState, UtilityView, create_main_window,
+    ActiveStage, AppBridge, CatalogMoveDestination, DemandConfirmKind, DemandPendingIssueRow,
+    DemandPickerOption, DemandSummaryRow, DemandUnresolvedBucketRow, DemandVariationChip,
+    DemandVirtualRow, ImportColumnHeader, ImportSampleCell, ImportSampleRow, ImportSheetTab,
+    ImportTargetOption, MotionProfile, OsColorScheme, StatusPopoverKind, ThemeMode, Tokens,
+    TreeSearchRow, UiSessionState, UtilityView, create_main_window,
 };
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Platform, PlatformError, WindowAdapter};
@@ -743,4 +745,514 @@ fn software_renderer_verifies_all_six_theme_combinations_about_slint_contrast_an
     );
     assert_ne!(import_s2_dark, import_s2_conflict_dark);
     bridge.invoke_request_close_import_dialog();
+
+    // 8. UI-06 Stage 1 Demand (GVirtualTable + LIS-02 batch card + GDrawer TAM-04/PRJ-04 +
+    // contextual cell picker + LIS-03 neutral removal + AddProjectGarmentDialog) at 1280x720.
+    bridge.set_active_utility(UtilityView::None);
+    bridge.set_active_stage(ActiveStage::Demand);
+    bridge.set_has_active_project(true);
+    bridge.set_active_project_name("Uniforme Copa 2026".into());
+    bridge.set_active_project_client("Clube Aurora".into());
+    bridge.set_active_project_editor_label("TraceDraw (pref.)".into());
+    bridge.set_active_project_stats_label("3 registros · 6 unidades · 2 vestimentas".into());
+    bridge.set_active_project_record_count(3);
+    bridge.set_active_project_total_units(6);
+    bridge.set_active_project_garment_count(2);
+    bridge.set_active_project_review_count(1);
+    bridge.set_technical_stages_unlocked(true);
+    bridge.set_active_project_import_banner("".into());
+    bridge.set_demand_error("".into());
+    bridge.set_demand_buckets_expanded(true);
+
+    let ui06_buckets = vec![
+        DemandUnresolvedBucketRow {
+            bucket_index: 0,
+            source_label: "Camisa Masc.".into(),
+            record_count: 3,
+            total_units: 6,
+            stats_label: "3 linhas · 6 un".into(),
+            selected_garment_id: "g-camisa".into(),
+            selected_garment_label: "Camisa esportiva".into(),
+            can_apply: true,
+            apply_blocked_reason: "".into(),
+        },
+        DemandUnresolvedBucketRow {
+            bucket_index: 1,
+            source_label: "Short Goleiro".into(),
+            record_count: 2,
+            total_units: 2,
+            stats_label: "2 linhas · 2 un".into(),
+            selected_garment_id: "".into(),
+            selected_garment_label: "Escolher vestimenta…".into(),
+            can_apply: false,
+            apply_blocked_reason: "Escolha uma vestimenta destino.".into(),
+        },
+    ];
+    bridge.set_demand_unresolved_buckets(ModelRc::from(Rc::new(VecModel::from(ui06_buckets))));
+
+    let raglan_chip = vec![DemandVariationChip {
+        id: "v-1".into(),
+        name: "Raglan".into(),
+        garment_id: "g-camisa".into(),
+    }];
+    let ui06_rows = vec![
+        DemandVirtualRow {
+            row_kind: 0,
+            garment_id: "g-camisa".into(),
+            garment_name: "Camisa esportiva".into(),
+            record_id: "".into(),
+            row_number: 0,
+            collapsed: false,
+            rep_kind: 1,
+            icon_name: "shirt".into(),
+            image: slint::Image::default(),
+            stats_label: "3 registros · 6 unidades".into(),
+            variations: ModelRc::default(),
+            name_text: "".into(),
+            number_text: "".into(),
+            group_label: "".into(),
+            group_pending: false,
+            size_label: "".into(),
+            size_pending: false,
+            variation_label: "".into(),
+            variation_pending: false,
+            quantity_text: "".into(),
+            quantity_invalid: false,
+            status_badge: "".into(),
+            is_ready: true,
+            is_highlighted: false,
+            is_last_in_block: false,
+        },
+        DemandVirtualRow {
+            row_kind: 1,
+            garment_id: "g-camisa".into(),
+            garment_name: "Camisa esportiva".into(),
+            record_id: "".into(),
+            row_number: 0,
+            collapsed: false,
+            rep_kind: 0,
+            icon_name: "".into(),
+            image: slint::Image::default(),
+            stats_label: "".into(),
+            variations: ModelRc::from(Rc::new(VecModel::from(raglan_chip))),
+            name_text: "".into(),
+            number_text: "".into(),
+            group_label: "".into(),
+            group_pending: false,
+            size_label: "".into(),
+            size_pending: false,
+            variation_label: "".into(),
+            variation_pending: false,
+            quantity_text: "".into(),
+            quantity_invalid: false,
+            status_badge: "".into(),
+            is_ready: true,
+            is_highlighted: false,
+            is_last_in_block: false,
+        },
+        DemandVirtualRow {
+            row_kind: 2,
+            garment_id: "g-camisa".into(),
+            garment_name: "Camisa esportiva".into(),
+            record_id: "".into(),
+            row_number: 0,
+            collapsed: false,
+            rep_kind: 0,
+            icon_name: "".into(),
+            image: slint::Image::default(),
+            stats_label: "".into(),
+            variations: ModelRc::default(),
+            name_text: "".into(),
+            number_text: "".into(),
+            group_label: "".into(),
+            group_pending: false,
+            size_label: "".into(),
+            size_pending: false,
+            variation_label: "".into(),
+            variation_pending: false,
+            quantity_text: "".into(),
+            quantity_invalid: false,
+            status_badge: "".into(),
+            is_ready: true,
+            is_highlighted: false,
+            is_last_in_block: false,
+        },
+        DemandVirtualRow {
+            row_kind: 3,
+            garment_id: "g-camisa".into(),
+            garment_name: "Camisa esportiva".into(),
+            record_id: "rec-1".into(),
+            row_number: 1,
+            collapsed: false,
+            rep_kind: 0,
+            icon_name: "".into(),
+            image: slint::Image::default(),
+            stats_label: "".into(),
+            variations: ModelRc::default(),
+            name_text: "Gabriel".into(),
+            number_text: "10".into(),
+            group_label: "Jogador".into(),
+            group_pending: false,
+            size_label: "M".into(),
+            size_pending: false,
+            variation_label: "—".into(),
+            variation_pending: false,
+            quantity_text: "2".into(),
+            quantity_invalid: false,
+            status_badge: "● [OK]".into(),
+            is_ready: true,
+            is_highlighted: false,
+            is_last_in_block: false,
+        },
+        DemandVirtualRow {
+            row_kind: 3,
+            garment_id: "g-camisa".into(),
+            garment_name: "Camisa esportiva".into(),
+            record_id: "rec-2".into(),
+            row_number: 2,
+            collapsed: false,
+            rep_kind: 0,
+            icon_name: "".into(),
+            image: slint::Image::default(),
+            stats_label: "".into(),
+            variations: ModelRc::default(),
+            name_text: "Lucas".into(),
+            number_text: "07".into(),
+            group_label: "Jogador".into(),
+            group_pending: false,
+            size_label: "G".into(),
+            size_pending: false,
+            variation_label: "\"Dry\" !".into(),
+            variation_pending: true,
+            quantity_text: "1".into(),
+            quantity_invalid: false,
+            status_badge: "▲ [Rev]".into(),
+            is_ready: false,
+            is_highlighted: true,
+            is_last_in_block: false,
+        },
+        DemandVirtualRow {
+            row_kind: 3,
+            garment_id: "g-camisa".into(),
+            garment_name: "Camisa esportiva".into(),
+            record_id: "rec-3".into(),
+            row_number: 3,
+            collapsed: false,
+            rep_kind: 0,
+            icon_name: "".into(),
+            image: slint::Image::default(),
+            stats_label: "".into(),
+            variations: ModelRc::default(),
+            name_text: "Rafael".into(),
+            number_text: "9".into(),
+            group_label: "Jogador".into(),
+            group_pending: false,
+            size_label: "GG".into(),
+            size_pending: false,
+            variation_label: "Raglan".into(),
+            variation_pending: false,
+            quantity_text: "3".into(),
+            quantity_invalid: false,
+            status_badge: "● [OK]".into(),
+            is_ready: true,
+            is_highlighted: false,
+            is_last_in_block: true,
+        },
+        DemandVirtualRow {
+            row_kind: 4,
+            garment_id: "g-camisa".into(),
+            garment_name: "Camisa esportiva".into(),
+            record_id: "".into(),
+            row_number: 0,
+            collapsed: false,
+            rep_kind: 0,
+            icon_name: "".into(),
+            image: slint::Image::default(),
+            stats_label: "".into(),
+            variations: ModelRc::default(),
+            name_text: "".into(),
+            number_text: "".into(),
+            group_label: "".into(),
+            group_pending: false,
+            size_label: "".into(),
+            size_pending: false,
+            variation_label: "".into(),
+            variation_pending: false,
+            quantity_text: "".into(),
+            quantity_invalid: false,
+            status_badge: "".into(),
+            is_ready: true,
+            is_highlighted: false,
+            is_last_in_block: false,
+        },
+        DemandVirtualRow {
+            row_kind: 0,
+            garment_id: "g-calcao".into(),
+            garment_name: "Calção".into(),
+            record_id: "".into(),
+            row_number: 0,
+            collapsed: true,
+            rep_kind: 1,
+            icon_name: "tag".into(),
+            image: slint::Image::default(),
+            stats_label: "0 registros · 0 unidades".into(),
+            variations: ModelRc::default(),
+            name_text: "".into(),
+            number_text: "".into(),
+            group_label: "".into(),
+            group_pending: false,
+            size_label: "".into(),
+            size_pending: false,
+            variation_label: "".into(),
+            variation_pending: false,
+            quantity_text: "".into(),
+            quantity_invalid: false,
+            status_badge: "".into(),
+            is_ready: true,
+            is_highlighted: false,
+            is_last_in_block: false,
+        },
+    ];
+    bridge.set_demand_virtual_rows(ModelRc::from(Rc::new(VecModel::from(ui06_rows))));
+
+    let ui06_demand = vec![
+        DemandSummaryRow {
+            garment_name: "Camisa esportiva".into(),
+            group_label: "Jogador".into(),
+            size_label: "M".into(),
+            stats_label: "1 reg · 2 un".into(),
+            needs_review: false,
+        },
+        DemandSummaryRow {
+            garment_name: "Camisa esportiva".into(),
+            group_label: "Jogador".into(),
+            size_label: "G".into(),
+            stats_label: "1 reg · 1 un".into(),
+            needs_review: false,
+        },
+        DemandSummaryRow {
+            garment_name: "Camisa esportiva".into(),
+            group_label: "Jogador".into(),
+            size_label: "GG".into(),
+            stats_label: "1 reg · 3 un".into(),
+            needs_review: false,
+        },
+    ];
+    bridge.set_active_project_demand_rows(ModelRc::from(Rc::new(VecModel::from(ui06_demand))));
+
+    let ui06_pending = vec![DemandPendingIssueRow {
+        record_id: "rec-2".into(),
+        line_label: "Linha #2 (Lucas)".into(),
+        issue_summary: "Variação \"Dry\" não cadastrada na vestimenta".into(),
+        is_unresolved_bucket: false,
+    }];
+    bridge.set_demand_pending_issues(ModelRc::from(Rc::new(VecModel::from(ui06_pending))));
+    bridge.set_drawer_title("Resumo · Uniforme Copa 2026".into());
+    bridge.set_drawer_open(true);
+
+    // Light + Dark with GDrawer OPEN (tightest 896px workspace width in 1280x720).
+    tokens.set_theme_mode(ThemeMode::Light);
+    let ui06_light = render_frame(1280, 720);
+    maybe_save_snapshot("ui06_demand_drawer_light", 1280, 720, &ui06_light);
+    assert_eq!(
+        pixel_at(&ui06_light, 1280, 2, 710),
+        (0xf4, 0xf4, 0xf5),
+        "StatusIsland must stay intact under UI-06 DemandView + LIS-02 + GDrawer (Light)"
+    );
+
+    tokens.set_theme_mode(ThemeMode::Dark);
+    let ui06_dark = render_frame(1280, 720);
+    maybe_save_snapshot("ui06_demand_drawer_dark", 1280, 720, &ui06_dark);
+    assert_ne!(ui06_light, ui06_dark);
+    assert_eq!(
+        pixel_at(&ui06_dark, 1280, 2, 710),
+        (0x09, 0x09, 0x0b),
+        "StatusIsland must stay intact under UI-06 DemandView + LIS-02 + GDrawer (Dark)"
+    );
+
+    // Contextual Size picker open WHILE LIS-02 buckets remain expanded + GDrawer open (worst-case 1280x720 height #11).
+    bridge.set_demand_buckets_expanded(true);
+    bridge.set_demand_cell_picker_kind(2);
+    bridge.set_demand_cell_picker_title("Escolher tamanho (Grupo: Goleiro) · Lucas #07".into());
+    bridge.set_demand_cell_picker_subtitle(
+        "O tamanho anterior foi limpo ao trocar para o grupo Goleiro; escolha um tamanho válido abaixo (U05 / LIS-01).".into(),
+    );
+    bridge.set_demand_cell_picker_options(ModelRc::from(Rc::new(VecModel::from(vec![
+        DemandPickerOption {
+            id: "sz-g1".into(),
+            label: "G1".into(),
+            detail: "".into(),
+            selected: true,
+            action_kind: 0,
+        },
+        DemandPickerOption {
+            id: "sz-g2".into(),
+            label: "G2".into(),
+            detail: "".into(),
+            selected: false,
+            action_kind: 0,
+        },
+    ]))));
+    tokens.set_theme_mode(ThemeMode::Light);
+    let ui06_picker_light = render_frame(1280, 720);
+    maybe_save_snapshot("ui06_cell_picker_light", 1280, 720, &ui06_picker_light);
+    assert_ne!(ui06_light, ui06_picker_light);
+    assert_eq!(
+        pixel_at(&ui06_picker_light, 1280, 2, 710),
+        (0xf4, 0xf4, 0xf5),
+        "StatusIsland must stay intact even when LIS-02 + cell-picker + GDrawer are all open simultaneously at 1280x720 (#11)"
+    );
+    bridge.set_demand_cell_picker_kind(0);
+
+    // LIS-03 Neutral garment removal confirmation dialog with long text + error (must NOT clip footer or use red #11).
+    bridge.set_drawer_open(false);
+    bridge.set_demand_confirm_kind(DemandConfirmKind::RemoveGarment);
+    bridge.set_demand_confirm_title(
+        "Retirar \"Camisa esportiva profissional sublimada\" deste projeto?".into(),
+    );
+    bridge.set_demand_confirm_body(
+        "Ação neutra e reversível (LIS-03): 3 registros existentes permanecem preservados para reorganização em lote (LIS-02) e a vestimenta continua intacta no catálogo global (sem exclusão definitiva CAT-07).".into(),
+    );
+    bridge.set_demand_confirm_detail(
+        "As 2 variações cadastradas nesta vestimenta do projeto deixam de ficar ativas neste bloco e podem ser reassociadas depois.".into(),
+    );
+    bridge.set_demand_confirm_action_label("Retirar do projeto".into());
+    bridge.set_demand_confirm_is_neutral(true);
+    let ui06_remove_light = render_frame(1280, 720);
+    maybe_save_snapshot("ui06_remove_neutral_light", 1280, 720, &ui06_remove_light);
+    // Verify pinned neutral primary confirm button (#18181b) renders cleanly inside the 520x380 modal
+    // and ZERO destructive red pixels appear inside the confirm button region (#11).
+    let mut destructive_red_pixels = 0usize;
+    let mut neutral_confirm_pixels = 0usize;
+    for y in 470..540 {
+        for x in 680..890 {
+            let p = pixel_at(&ui06_remove_light, 1280, x, y);
+            if p == (0xb9, 0x1c, 0x1c) || p == (0xdc, 0x26, 0x26) || p == (0xef, 0x44, 0x44) {
+                destructive_red_pixels += 1;
+            }
+            if p == (0x18, 0x18, 0x1b) {
+                neutral_confirm_pixels += 1;
+            }
+        }
+    }
+    assert_eq!(
+        destructive_red_pixels, 0,
+        "LIS-03 neutral Retirar do projeto confirmation must NEVER render destructive red"
+    );
+    assert!(
+        neutral_confirm_pixels >= 200,
+        "DemandConfirmDialog pinned neutral confirm button must remain visible without vertical clipping (#11)"
+    );
+    bridge.set_demand_confirm_kind(DemandConfirmKind::None);
+
+    // AddVariationDialog parity in Dark mode (#12).
+    tokens.set_theme_mode(ThemeMode::Dark);
+    bridge.set_demand_add_variation_open(true);
+    bridge.set_demand_add_variation_garment_name("Camisa esportiva".into());
+    bridge.set_demand_add_variation_input("Raglan".into());
+    let ui06_var_dark = render_frame(1280, 720);
+    maybe_save_snapshot("ui06_add_variation_dark", 1280, 720, &ui06_var_dark);
+    assert_ne!(ui06_dark, ui06_var_dark);
+    bridge.set_demand_add_variation_open(false);
+
+    // AddProjectGarmentDialog with GTreeSearchSelect + contextual CAT-04 creation AND populated create-sections + error (#1).
+    bridge.set_demand_add_garment_open(true);
+    bridge.set_demand_add_garment_title("Adicionar vestimenta ao projeto (LIS-03)".into());
+    bridge.set_demand_add_garment_subtitle(
+        "Percorra o catálogo compartilhado (CAT-01 / CAT-03). Vestimentas já incluídas aparecem marcadas.".into(),
+    );
+    bridge.set_demand_add_garment_tree_open(true);
+    bridge.set_demand_add_garment_tree_rows(ModelRc::from(Rc::new(VecModel::from(vec![
+        TreeSearchRow {
+            id: "sec-1".into(),
+            label: "Esportiva".into(),
+            full_path: "Esportiva".into(),
+            depth: 0,
+            is_section: true,
+            is_selected: false,
+            is_highlighted: false,
+            rep_kind: 0,
+            icon_name: "".into(),
+            image: slint::Image::default(),
+            size_summary: "".into(),
+        },
+        TreeSearchRow {
+            id: "g-regata".into(),
+            label: "Regata".into(),
+            full_path: "Esportiva / Regata".into(),
+            depth: 1,
+            is_section: false,
+            is_selected: true,
+            is_highlighted: true,
+            rep_kind: 1,
+            icon_name: "shirt".into(),
+            image: slint::Image::default(),
+            size_summary: "1 grupo".into(),
+        },
+    ]))));
+    bridge.set_demand_add_garment_selected_label("Regata".into());
+    bridge.set_demand_add_garment_highlighted_path("Esportiva / Regata".into());
+    bridge.set_demand_add_garment_can_confirm(true);
+    bridge.set_demand_add_garment_confirm_label("Adicionar ao projeto".into());
+    bridge.set_demand_add_garment_create_open(true);
+    bridge.set_demand_add_garment_create_parent_label("Esportiva / Parte Superior".into());
+    bridge.set_demand_add_garment_create_error("Exemplo de erro de validação contextual.".into());
+    bridge.set_demand_add_garment_create_sections(ModelRc::from(Rc::new(VecModel::from(vec![
+        CatalogMoveDestination {
+            id: "sec-1".into(),
+            label: "Esportiva".into(),
+            full_path: "Esportiva".into(),
+            depth: 0,
+            selected: false,
+            is_current: false,
+            blocked: false,
+            blocked_reason: "".into(),
+        },
+        CatalogMoveDestination {
+            id: "sec-2".into(),
+            label: "Parte Superior".into(),
+            full_path: "Esportiva / Parte Superior".into(),
+            depth: 1,
+            selected: true,
+            is_current: false,
+            blocked: false,
+            blocked_reason: "".into(),
+        },
+        CatalogMoveDestination {
+            id: "sec-3".into(),
+            label: "Parte Inferior".into(),
+            full_path: "Esportiva / Parte Inferior".into(),
+            depth: 1,
+            selected: false,
+            is_current: false,
+            blocked: false,
+            blocked_reason: "".into(),
+        },
+    ]))));
+    let ui06_add_garment_dark = render_frame(1280, 720);
+    maybe_save_snapshot(
+        "ui06_add_garment_modal_dark",
+        1280,
+        720,
+        &ui06_add_garment_dark,
+    );
+    assert_ne!(ui06_dark, ui06_add_garment_dark);
+    // Verify pinned Dark-mode primary footer button (#fafafa) remains visible at bottom of 676px modal (#1).
+    let mut found_add_garment_footer = false;
+    for y in 636..692 {
+        for x in 780..970 {
+            if pixel_at(&ui06_add_garment_dark, 1280, x, y) == (0xfa, 0xfa, 0xfa) {
+                found_add_garment_footer = true;
+                break;
+            }
+        }
+        if found_add_garment_footer {
+            break;
+        }
+    }
+    assert!(
+        found_add_garment_footer,
+        "AddProjectGarmentDialog pinned footer button must stay visible with create-sections + error open (#1)"
+    );
+    bridge.set_demand_add_garment_open(false);
 }

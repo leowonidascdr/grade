@@ -23,10 +23,13 @@ use std::time::{Duration, Instant};
 
 use grade_core::catalog::{
     Catalog, CatalogImage, GarmentCreationDraft, GarmentEditDraft, GarmentId, SectionCreationDraft,
-    SectionEditDraft, SectionId,
+    SectionEditDraft, SectionId, normalize_search_key,
 };
 use grade_core::import::{ColumnTarget, ImportConflictPolicy, ImportOutcome};
-use grade_core::project::{EditorPreference, ProjectDraft, ProjectId};
+use grade_core::parse_quantity;
+use grade_core::project::{EditorPreference, Project, ProjectDraft, ProjectId, ProjectSummary};
+use grade_core::records::{RecordId, VariationId};
+use grade_core::sizing::{SizeGroupId, SizeId};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::catalog_icons::{DecodedThumbnail, project_representation_cached};
@@ -34,6 +37,12 @@ use crate::catalog_vm::{
     CatalogDeleteTarget, CatalogDraftState, CatalogUiState, evaluate_delete_guard,
     move_tree_search_highlight_in_place, project_catalog_view, project_draft_panel,
     project_tree_search, propose_draft_parent,
+};
+use crate::demand_vm::{
+    DemandCellPickerState, DemandConfirmTarget, DemandUiState, clear_add_garment_modal_props,
+    clear_add_variation_props, clear_cell_picker_props, clear_confirm_props,
+    move_add_garment_tree_highlight, project_add_garment_modal, project_cell_picker,
+    project_demand_view, record_display_name,
 };
 use crate::editor_port::sanitize_metadata_field;
 use crate::import_vm::{
@@ -49,7 +58,8 @@ use crate::workspace_port::{
     WorkspaceSnapshot,
 };
 use crate::{
-    ActiveStage, AppBridge, DemandSummaryRow, DraftGarmentItem, DraftSectionItem, MainWindow,
+    ActiveStage, AppBridge, DemandConfirmKind, DemandPendingIssueRow, DemandSummaryRow,
+    DemandUnresolvedBucketRow, DemandVirtualRow, DraftGarmentItem, DraftSectionItem, MainWindow,
     ProjectListItem, SelectedGarmentPill, StatusPopoverKind, UtilityView,
 };
 
@@ -150,6 +160,105 @@ enum WorkspaceCommand {
         query: String,
     },
     DiscardImportSession,
+    DemandAddGarment {
+        project_id: ProjectId,
+        garment_id: GarmentId,
+        project_gen: u64,
+        modal_gen: u64,
+        query: String,
+    },
+    DemandRemoveGarment {
+        project_id: ProjectId,
+        garment_id: GarmentId,
+        project_gen: u64,
+        confirm_gen: u64,
+        query: String,
+    },
+    DemandAssociateBucket {
+        project_id: ProjectId,
+        record_ids: Vec<RecordId>,
+        target_garment: GarmentId,
+        add_garment_if_missing: bool,
+        close_add_garment: bool,
+        project_gen: u64,
+        modal_gen: u64,
+        query: String,
+    },
+    DemandCreateCatalogGarment {
+        parent: SectionId,
+        name: String,
+        project_gen: u64,
+        modal_gen: u64,
+        query: String,
+    },
+    DemandAddVariation {
+        project_id: ProjectId,
+        garment_id: GarmentId,
+        name: String,
+        project_gen: u64,
+        variation_gen: u64,
+    },
+    DemandAddAndAssignVariation {
+        project_id: ProjectId,
+        garment_id: GarmentId,
+        record_id: RecordId,
+        name: String,
+        project_gen: u64,
+    },
+    DemandDeleteVariation {
+        project_id: ProjectId,
+        garment_id: GarmentId,
+        variation_id: VariationId,
+        project_gen: u64,
+        confirm_gen: u64,
+    },
+    DemandAddRecord {
+        project_id: ProjectId,
+        garment_id: GarmentId,
+        project_gen: u64,
+    },
+    DemandSetRecordName {
+        project_id: ProjectId,
+        record_id: RecordId,
+        name: Option<String>,
+        project_gen: u64,
+    },
+    DemandSetRecordNumber {
+        project_id: ProjectId,
+        record_id: RecordId,
+        number: Option<String>,
+        project_gen: u64,
+    },
+    DemandSetRecordQuantity {
+        project_id: ProjectId,
+        record_id: RecordId,
+        raw_quantity: String,
+        project_gen: u64,
+    },
+    DemandSetRecordGroup {
+        project_id: ProjectId,
+        record_id: RecordId,
+        group_id: SizeGroupId,
+        project_gen: u64,
+    },
+    DemandSetRecordSize {
+        project_id: ProjectId,
+        record_id: RecordId,
+        size_id: SizeId,
+        project_gen: u64,
+    },
+    DemandSetRecordVariation {
+        project_id: ProjectId,
+        record_id: RecordId,
+        variation_id: Option<VariationId>,
+        project_gen: u64,
+    },
+    DemandDeleteRecord {
+        project_id: ProjectId,
+        record_id: RecordId,
+        project_gen: u64,
+        confirm_gen: u64,
+    },
 }
 
 enum WorkspaceEvent {
@@ -215,6 +324,28 @@ enum WorkspaceEvent {
             Result<(OpenedProjectBundle, ImportOutcome, WorkspaceSnapshot), ImportCommitFailure>,
     },
     ImportSessionDiscarded,
+    DemandProjectUpdated {
+        project_gen: u64,
+        focus_new_record: Option<RecordId>,
+        open_size_picker_for: Option<RecordId>,
+        variation_gen: Option<u64>,
+        confirm_gen: Option<u64>,
+        outcome: Result<OpenedProjectBundle, String>,
+    },
+    DemandProjectAndSnapshotUpdated {
+        project_gen: u64,
+        query: String,
+        add_garment_gen: Option<u64>,
+        confirm_gen: Option<u64>,
+        from_bucket_apply: bool,
+        outcome: Result<(OpenedProjectBundle, WorkspaceSnapshot), String>,
+    },
+    DemandCatalogGarmentCreated {
+        project_gen: u64,
+        modal_gen: u64,
+        query: String,
+        outcome: Result<(GarmentId, WorkspaceSnapshot), String>,
+    },
 }
 
 struct SharedWorkspaceRuntime {
@@ -265,6 +396,9 @@ struct UiWorkspaceState {
     active_project_name: String,
     active_project_garment_ids: Vec<GarmentId>,
     active_project_record_count: usize,
+    active_project: Option<Project>,
+    active_project_summary: Option<ProjectSummary>,
+    demand_ui: DemandUiState,
     import_ui: ImportWizardUiState,
     active_query: String,
     rename_target_id: Option<ProjectId>,
@@ -287,6 +421,9 @@ impl Default for UiWorkspaceState {
             active_project_name: String::new(),
             active_project_garment_ids: Vec::new(),
             active_project_record_count: 0,
+            active_project: None,
+            active_project_summary: None,
+            demand_ui: DemandUiState::default(),
             import_ui: ImportWizardUiState::default(),
             active_query: String::new(),
             rename_target_id: None,
@@ -1151,9 +1288,1746 @@ pub fn bind_workspace_callbacks(
     // Bind UI-05 2-Step CSV/XLSX Spreadsheet Import Wizard callbacks.
     bind_import_callbacks(window, &shared, &ui_state);
 
+    // Bind UI-06 Stage 1 Demand virtualized list, batch association (LIS-02), variations (LIS-04),
+    // neutral garment removal (LIS-03), and GDrawer pending jump (PRJ-04) callbacks.
+    bind_demand_callbacks(window, &shared, &ui_state);
+
     WorkspaceControllerHandle {
         guard: worker_guard,
         ui_state,
+    }
+}
+
+fn bind_demand_callbacks(
+    window: &MainWindow,
+    shared: &Arc<(Mutex<SharedWorkspaceRuntime>, Condvar)>,
+    ui_state: &Rc<RefCell<UiWorkspaceState>>,
+) {
+    // Empty-state "Preencher manualmente" (LIS-01): adds first line in first garment, or opens Add Garment modal if none exist.
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_start_manual(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let action = {
+                    let mut st = ui_state.borrow_mut();
+                    let Some(project_id) = st.active_project_id.clone() else {
+                        return;
+                    };
+                    if let Some(first_gid) = st.active_project_garment_ids.first().cloned() {
+                        st.demand_ui.collapsed_garments.remove(&first_gid);
+                        st.demand_ui.last_active_garment_id = Some(first_gid.clone());
+                        st.demand_ui.in_flight_demand_ops += 1;
+                        let pgen = st.demand_ui.project_gen;
+                        bridge.set_demand_busy(true);
+                        Some(WorkspaceCommand::DemandAddRecord {
+                            project_id,
+                            garment_id: first_gid,
+                            project_gen: pgen,
+                        })
+                    } else {
+                        None
+                    }
+                };
+                if let Some(cmd) = action {
+                    enqueue_workspace_command(&shared, cmd);
+                } else {
+                    open_add_garment_dialog(&bridge, &ui_state, None);
+                }
+            });
+    }
+
+    // Dismiss Demand inline error banner
+    {
+        let weak = window.as_weak();
+        window
+            .global::<AppBridge>()
+            .on_request_demand_dismiss_error(move || {
+                if let Some(window) = weak.upgrade() {
+                    window.global::<AppBridge>().set_demand_error("".into());
+                }
+            });
+    }
+
+    // Toggle collapsible LIS-02 unresolved buckets panel
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_toggle_buckets(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui.buckets_expanded = !st.demand_ui.buckets_expanded;
+                bridge.set_demand_buckets_expanded(st.demand_ui.buckets_expanded);
+            });
+    }
+
+    // Open inline project-garment picker for LIS-02 bucket
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_open_bucket_picker(move |bucket_idx| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let Ok(idx) = usize::try_from(bucket_idx) else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                let source_label = {
+                    let Some(ref project) = st.active_project else {
+                        return;
+                    };
+                    let buckets = project.unresolved_garment_buckets();
+                    let Some(bucket) = buckets.get(idx) else {
+                        return;
+                    };
+                    bucket.source_label.clone()
+                };
+                st.demand_ui.cell_picker = DemandCellPickerState::BucketGarment {
+                    bucket_index: idx,
+                    source_label,
+                };
+                if let Some(ref project) = st.active_project {
+                    project_cell_picker(&bridge, project, &st.catalog, &st.demand_ui);
+                }
+            });
+    }
+
+    // Apply LIS-02 batch association using the selected project garment
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_apply_bucket(move |bucket_idx| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let Ok(idx) = usize::try_from(bucket_idx) else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let cmd = {
+                    let mut st = ui_state.borrow_mut();
+                    let (Some(project_id), Some(project)) =
+                        (st.active_project_id.clone(), st.active_project.as_ref())
+                    else {
+                        return;
+                    };
+                    let buckets = project.unresolved_garment_buckets();
+                    let Some(bucket) = buckets.get(idx) else {
+                        return;
+                    };
+                    let key = normalize_search_key(&bucket.source_label);
+                    let Some(target_garment) = st.demand_ui.bucket_selected_garments.get(&key).cloned()
+                    else {
+                        bridge.set_demand_error(
+                            "Escolha uma vestimenta destino antes de aplicar a associação em lote (LIS-02)."
+                                .into(),
+                        );
+                        return;
+                    };
+                    st.demand_ui.cell_picker = DemandCellPickerState::None;
+                    clear_cell_picker_props(&bridge);
+                    st.demand_ui.in_flight_demand_ops += 1;
+                    let pgen = st.demand_ui.project_gen;
+                    let query = st.active_query.clone();
+                    bridge.set_demand_busy(true);
+                    bridge.set_demand_error("".into());
+                    WorkspaceCommand::DemandAssociateBucket {
+                        project_id,
+                        record_ids: bucket.record_ids.clone(),
+                        target_garment,
+                        add_garment_if_missing: false,
+                        close_add_garment: false,
+                        project_gen: pgen,
+                        modal_gen: 0,
+                        query,
+                    }
+                };
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+
+    // Open AddProjectGarmentDialog in LIS-02 bucket association mode
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_open_bucket_add_garment(move |bucket_idx| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let Ok(idx) = usize::try_from(bucket_idx) else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                if any_modal_open(&bridge) {
+                    return;
+                }
+                let bucket_info = {
+                    let st = ui_state.borrow();
+                    st.active_project.as_ref().and_then(|project| {
+                        project
+                            .unresolved_garment_buckets()
+                            .get(idx)
+                            .map(|b| (b.source_label.clone(), b.record_ids.clone()))
+                    })
+                };
+                if let Some(info) = bucket_info {
+                    open_add_garment_dialog(&bridge, &ui_state, Some(info));
+                }
+            });
+    }
+
+    // Toggle collapse/expand garment block
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_toggle_garment_block(move |gid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let gid = GarmentId::new(gid_str.to_string());
+                let mut st = ui_state.borrow_mut();
+                if st.demand_ui.collapsed_garments.contains(&gid) {
+                    st.demand_ui.collapsed_garments.remove(&gid);
+                    st.demand_ui.last_active_garment_id = Some(gid);
+                } else {
+                    st.demand_ui.collapsed_garments.insert(gid);
+                }
+                reproject_active_demand(&bridge, &mut st);
+                drop(st);
+                window.invoke_restore_window_focus();
+            });
+    }
+
+    // Add record to garment block (LIS-01)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_record(move |gid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let gid = GarmentId::new(gid_str.to_string());
+                let cmd = {
+                    let mut st = ui_state.borrow_mut();
+                    let Some(project_id) = st.active_project_id.clone() else {
+                        return;
+                    };
+                    st.demand_ui.collapsed_garments.remove(&gid);
+                    st.demand_ui.last_active_garment_id = Some(gid.clone());
+                    st.demand_ui.in_flight_demand_ops += 1;
+                    let pgen = st.demand_ui.project_gen;
+                    bridge.set_demand_busy(true);
+                    bridge.set_demand_error("".into());
+                    WorkspaceCommand::DemandAddRecord {
+                        project_id,
+                        garment_id: gid,
+                        project_gen: pgen,
+                    }
+                };
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+
+    // Alt+N shortcut: add record to last active (or first) garment block; if 0 garments, open Add Garment modal (#22).
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_record_shortcut(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let action = {
+                    let mut st = ui_state.borrow_mut();
+                    let Some(project_id) = st.active_project_id.clone() else {
+                        return;
+                    };
+                    let target_gid = st
+                        .demand_ui
+                        .last_active_garment_id
+                        .clone()
+                        .filter(|g| st.active_project_garment_ids.contains(g))
+                        .or_else(|| st.active_project_garment_ids.first().cloned());
+                    if let Some(gid) = target_gid {
+                        st.demand_ui.collapsed_garments.remove(&gid);
+                        st.demand_ui.last_active_garment_id = Some(gid.clone());
+                        st.demand_ui.in_flight_demand_ops += 1;
+                        let pgen = st.demand_ui.project_gen;
+                        bridge.set_demand_busy(true);
+                        bridge.set_demand_error("".into());
+                        Some(WorkspaceCommand::DemandAddRecord {
+                            project_id,
+                            garment_id: gid,
+                            project_gen: pgen,
+                        })
+                    } else {
+                        None
+                    }
+                };
+                if let Some(cmd) = action {
+                    enqueue_workspace_command(&shared, cmd);
+                } else if !any_modal_open(&bridge) {
+                    open_add_garment_dialog(&bridge, &ui_state, None);
+                }
+            });
+    }
+
+    // Inline Name edited (LIS-01)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_record_name_edited(move |rid_str, raw_val| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let rid = RecordId::new(rid_str.to_string());
+                if raw_val.chars().any(is_disallowed_control_or_bidi) {
+                    bridge.set_demand_error(
+                        "O nome da linha não pode conter caracteres de controle ou formatação invisível."
+                            .into(),
+                    );
+                    return;
+                }
+                let cleaned = {
+                    let trimmed = raw_val.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                };
+                let cmd = {
+                    let mut st = ui_state.borrow_mut();
+                    let Some(project_id) = st.active_project_id.clone() else {
+                        return;
+                    };
+                    if let Some(gid) = st
+                        .active_project
+                        .as_ref()
+                        .and_then(|p| p.record(&rid))
+                        .and_then(|r| r.garment_id.clone())
+                    {
+                        st.demand_ui.last_active_garment_id = Some(gid);
+                    }
+                    st.demand_ui.in_flight_demand_ops += 1;
+                    let pgen = st.demand_ui.project_gen;
+                    if st.demand_ui.invalid_qty_drafts.is_empty() {
+                        bridge.set_demand_error("".into());
+                    }
+                    WorkspaceCommand::DemandSetRecordName {
+                        project_id,
+                        record_id: rid,
+                        name: cleaned,
+                        project_gen: pgen,
+                    }
+                };
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+
+    // Inline Number edited (LIS-01 — verbatim text preserving leading zeros like "07")
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_record_number_edited(move |rid_str, raw_val| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let rid = RecordId::new(rid_str.to_string());
+                if raw_val.chars().any(is_disallowed_control_or_bidi) {
+                    bridge.set_demand_error(
+                        "O número da linha não pode conter caracteres de controle ou formatação invisível."
+                            .into(),
+                    );
+                    return;
+                }
+                let cleaned = {
+                    let trimmed = raw_val.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                };
+                let cmd = {
+                    let mut st = ui_state.borrow_mut();
+                    let Some(project_id) = st.active_project_id.clone() else {
+                        return;
+                    };
+                    if let Some(gid) = st
+                        .active_project
+                        .as_ref()
+                        .and_then(|p| p.record(&rid))
+                        .and_then(|r| r.garment_id.clone())
+                    {
+                        st.demand_ui.last_active_garment_id = Some(gid);
+                    }
+                    st.demand_ui.in_flight_demand_ops += 1;
+                    let pgen = st.demand_ui.project_gen;
+                    if st.demand_ui.invalid_qty_drafts.is_empty() {
+                        bridge.set_demand_error("".into());
+                    }
+                    WorkspaceCommand::DemandSetRecordNumber {
+                        project_id,
+                        record_id: rid,
+                        number: cleaned,
+                        project_gen: pgen,
+                    }
+                };
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+
+    // Inline Quantity edited (LIS-01 — blocks <= 0 or non-integer inline without silent 1)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_record_quantity_edited(move |rid_str, raw_val| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let rid = RecordId::new(rid_str.to_string());
+                let raw_str = raw_val.to_string();
+                if raw_str.chars().any(is_disallowed_control_or_bidi) {
+                    let mut st = ui_state.borrow_mut();
+                    st.demand_ui
+                        .invalid_qty_drafts
+                        .insert(rid, sanitize_metadata_field(&raw_str));
+                    bridge.set_demand_error(
+                        "A quantidade não pode conter caracteres de controle ou formatação invisível (LIS-01)."
+                            .into(),
+                    );
+                    reproject_active_demand(&bridge, &mut st);
+                    return;
+                }
+                let trimmed = raw_str.trim();
+                if parse_quantity(trimmed).is_err() {
+                    let mut st = ui_state.borrow_mut();
+                    if let Some(gid) = st
+                        .active_project
+                        .as_ref()
+                        .and_then(|p| p.record(&rid))
+                        .and_then(|r| r.garment_id.clone())
+                    {
+                        st.demand_ui.last_active_garment_id = Some(gid);
+                    }
+                    st.demand_ui
+                        .invalid_qty_drafts
+                        .insert(rid, sanitize_metadata_field(&raw_str));
+                    bridge.set_demand_error(
+                        "Quantidade inválida: informe um número inteiro positivo (maior que zero · LIS-01)."
+                            .into(),
+                    );
+                    reproject_active_demand(&bridge, &mut st);
+                    return;
+                }
+                let cmd = {
+                    let mut st = ui_state.borrow_mut();
+                    let Some(project_id) = st.active_project_id.clone() else {
+                        return;
+                    };
+                    if let Some(gid) = st
+                        .active_project
+                        .as_ref()
+                        .and_then(|p| p.record(&rid))
+                        .and_then(|r| r.garment_id.clone())
+                    {
+                        st.demand_ui.last_active_garment_id = Some(gid);
+                    }
+                    st.demand_ui.invalid_qty_drafts.remove(&rid);
+                    st.demand_ui.in_flight_demand_ops += 1;
+                    let pgen = st.demand_ui.project_gen;
+                    if st.demand_ui.invalid_qty_drafts.is_empty() {
+                        bridge.set_demand_error("".into());
+                    }
+                    WorkspaceCommand::DemandSetRecordQuantity {
+                        project_id,
+                        record_id: rid,
+                        raw_quantity: trimmed.to_string(),
+                        project_gen: pgen,
+                    }
+                };
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+
+    // Enter on Quantity cell: if last row in block & quantity valid, inserts a new line inheriting garment (LIS-01, U05)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_record_quantity_enter(move |rid_str, gid_str, is_last| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let rid = RecordId::new(rid_str.to_string());
+                let gid = GarmentId::new(gid_str.to_string());
+                if !is_last {
+                    return;
+                }
+                let cmd = {
+                    let mut st = ui_state.borrow_mut();
+                    let missing_saved_qty = st
+                        .active_project
+                        .as_ref()
+                        .and_then(|p| p.record(&rid))
+                        .is_some_and(|r| r.quantity.is_none());
+                    if st.demand_ui.invalid_qty_drafts.contains_key(&rid) || missing_saved_qty {
+                        bridge.set_demand_error(
+                            "Corrija a quantidade (inteiro positivo) antes de inserir uma nova linha (LIS-01)."
+                                .into(),
+                        );
+                        return;
+                    }
+                    let Some(project_id) = st.active_project_id.clone() else {
+                        return;
+                    };
+                    st.demand_ui.last_active_garment_id = Some(gid.clone());
+                    st.demand_ui.in_flight_demand_ops += 1;
+                    let pgen = st.demand_ui.project_gen;
+                    bridge.set_demand_busy(true);
+                    bridge.set_demand_error("".into());
+                    WorkspaceCommand::DemandAddRecord {
+                        project_id,
+                        garment_id: gid,
+                        project_gen: pgen,
+                    }
+                };
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+
+    // Open contextual Group picker (LIS-01)
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_open_group_picker(move |rid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let rid = RecordId::new(rid_str.to_string());
+                let mut st = ui_state.borrow_mut();
+                if let Some(gid) = st
+                    .active_project
+                    .as_ref()
+                    .and_then(|p| p.record(&rid))
+                    .and_then(|r| r.garment_id.clone())
+                {
+                    st.demand_ui.last_active_garment_id = Some(gid);
+                }
+                st.demand_ui.highlighted_record_id = Some(rid.clone());
+                st.demand_ui.cell_picker = DemandCellPickerState::Group { record_id: rid };
+                reproject_active_demand(&bridge, &mut st);
+            });
+    }
+
+    // Open contextual Size picker (LIS-01 — if group missing, explains and opens Group picker instead of silent disable)
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_open_size_picker(move |rid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let rid = RecordId::new(rid_str.to_string());
+                let mut st = ui_state.borrow_mut();
+                if let Some(gid) = st
+                    .active_project
+                    .as_ref()
+                    .and_then(|p| p.record(&rid))
+                    .and_then(|r| r.garment_id.clone())
+                {
+                    st.demand_ui.last_active_garment_id = Some(gid);
+                }
+                let has_group = st
+                    .active_project
+                    .as_ref()
+                    .and_then(|p| p.record(&rid))
+                    .is_some_and(|r| r.group_id.is_some());
+                st.demand_ui.highlighted_record_id = Some(rid.clone());
+                if !has_group {
+                    bridge.set_demand_error(
+                        "Escolha primeiro o grupo de tamanhos desta linha para ver os tamanhos válidos (LIS-01)."
+                            .into(),
+                    );
+                    st.demand_ui.cell_picker = DemandCellPickerState::Group { record_id: rid };
+                } else {
+                    if st.demand_ui.invalid_qty_drafts.is_empty() {
+                        bridge.set_demand_error("".into());
+                    }
+                    st.demand_ui.cell_picker = DemandCellPickerState::Size {
+                        record_id: rid,
+                        after_group_change: false,
+                    };
+                }
+                reproject_active_demand(&bridge, &mut st);
+            });
+    }
+
+    // Open contextual Variation picker (LIS-04 — scoped strictly to this garment in this project)
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_open_variation_picker(move |rid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let rid = RecordId::new(rid_str.to_string());
+                let mut st = ui_state.borrow_mut();
+                if let Some(gid) = st
+                    .active_project
+                    .as_ref()
+                    .and_then(|p| p.record(&rid))
+                    .and_then(|r| r.garment_id.clone())
+                {
+                    st.demand_ui.last_active_garment_id = Some(gid);
+                }
+                st.demand_ui.highlighted_record_id = Some(rid.clone());
+                st.demand_ui.cell_picker = DemandCellPickerState::Variation { record_id: rid };
+                reproject_active_demand(&bridge, &mut st);
+            });
+    }
+
+    // Close contextual cell picker
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_close_cell_picker(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui.cell_picker = DemandCellPickerState::None;
+                clear_cell_picker_props(&bridge);
+            });
+    }
+
+    // Choose option from contextual cell picker (Group / Size / Variation / Bucket Garment)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_choose_cell_picker_option(move |opt_id, action_kind| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let cmd_opt = {
+                    let mut st = ui_state.borrow_mut();
+                    let Some(project_id) = st.active_project_id.clone() else {
+                        return;
+                    };
+                    let pgen = st.demand_ui.project_gen;
+                    match st.demand_ui.cell_picker.clone() {
+                        DemandCellPickerState::None => None,
+                        DemandCellPickerState::Group { record_id } => {
+                            st.demand_ui.cell_picker = DemandCellPickerState::None;
+                            clear_cell_picker_props(&bridge);
+                            st.demand_ui.in_flight_demand_ops += 1;
+                            bridge.set_demand_busy(true);
+                            if st.demand_ui.invalid_qty_drafts.is_empty() {
+                                bridge.set_demand_error("".into());
+                            }
+                            Some(WorkspaceCommand::DemandSetRecordGroup {
+                                project_id,
+                                record_id,
+                                group_id: SizeGroupId::new(opt_id.to_string()),
+                                project_gen: pgen,
+                            })
+                        }
+                        DemandCellPickerState::Size { record_id, .. } => {
+                            st.demand_ui.cell_picker = DemandCellPickerState::None;
+                            clear_cell_picker_props(&bridge);
+                            st.demand_ui.in_flight_demand_ops += 1;
+                            bridge.set_demand_busy(true);
+                            if st.demand_ui.invalid_qty_drafts.is_empty() {
+                                bridge.set_demand_error("".into());
+                            }
+                            Some(WorkspaceCommand::DemandSetRecordSize {
+                                project_id,
+                                record_id,
+                                size_id: SizeId::new(opt_id.to_string()),
+                                project_gen: pgen,
+                            })
+                        }
+                        DemandCellPickerState::Variation { record_id } => {
+                            let garment_id = st
+                                .active_project
+                                .as_ref()
+                                .and_then(|p| p.record(&record_id))
+                                .and_then(|r| r.garment_id.clone());
+                            // Validate garment_id BEFORE bumping in_flight_demand_ops / demand_busy (#5).
+                            if action_kind == 2 && garment_id.is_none() {
+                                st.demand_ui.cell_picker = DemandCellPickerState::None;
+                                clear_cell_picker_props(&bridge);
+                                None
+                            } else {
+                                st.demand_ui.cell_picker = DemandCellPickerState::None;
+                                clear_cell_picker_props(&bridge);
+                                st.demand_ui.in_flight_demand_ops += 1;
+                                bridge.set_demand_busy(true);
+                                if st.demand_ui.invalid_qty_drafts.is_empty() {
+                                    bridge.set_demand_error("".into());
+                                }
+                                if action_kind == 1 {
+                                    Some(WorkspaceCommand::DemandSetRecordVariation {
+                                        project_id,
+                                        record_id,
+                                        variation_id: None,
+                                        project_gen: pgen,
+                                    })
+                                } else if action_kind == 2 {
+                                    Some(WorkspaceCommand::DemandAddAndAssignVariation {
+                                        project_id,
+                                        garment_id: garment_id.expect("checked Some above"),
+                                        record_id,
+                                        name: opt_id.to_string(),
+                                        project_gen: pgen,
+                                    })
+                                } else {
+                                    Some(WorkspaceCommand::DemandSetRecordVariation {
+                                        project_id,
+                                        record_id,
+                                        variation_id: Some(VariationId::new(opt_id.to_string())),
+                                        project_gen: pgen,
+                                    })
+                                }
+                            }
+                        }
+                        DemandCellPickerState::BucketGarment { source_label, .. } => {
+                            let key = normalize_search_key(&source_label);
+                            st.demand_ui
+                                .bucket_selected_garments
+                                .insert(key, GarmentId::new(opt_id.to_string()));
+                            st.demand_ui.cell_picker = DemandCellPickerState::None;
+                            clear_cell_picker_props(&bridge);
+                            reproject_active_demand(&bridge, &mut st);
+                            None
+                        }
+                    }
+                };
+                // Always recover focus after unmounting the clicked cell-picker button (#10).
+                window.invoke_restore_window_focus();
+                if let Some(cmd) = cmd_opt {
+                    enqueue_workspace_command(&shared, cmd);
+                }
+            });
+    }
+
+    // Request record deletion confirmation (LIS-01)
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_request_delete_record(move |rid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                if any_modal_open(&bridge) {
+                    return;
+                }
+                let rid = RecordId::new(rid_str.to_string());
+                let mut st = ui_state.borrow_mut();
+                let Some(rec) = st
+                    .active_project
+                    .as_ref()
+                    .and_then(|p| p.record(&rid))
+                    .cloned()
+                else {
+                    return;
+                };
+                let label = record_display_name(&rec);
+                let qty_txt = rec
+                    .quantity
+                    .map(|q| plural(q.get(), "unidade", "unidades"))
+                    .unwrap_or_else(|| "quantidade em revisão".to_string());
+                st.demand_ui.confirm_target =
+                    Some(DemandConfirmTarget::DeleteRecord { record_id: rid });
+                st.demand_ui.confirm_gen = st.demand_ui.confirm_gen.wrapping_add(1);
+                st.demand_ui.confirm_in_flight = false;
+                bridge.set_status_popover(StatusPopoverKind::None);
+                bridge.set_demand_confirm_kind(DemandConfirmKind::DeleteRecord);
+                bridge.set_demand_confirm_title(format!("Remover linha \"{label}\"?").into());
+                bridge.set_demand_confirm_body(
+                    format!(
+                        "Esta linha ({qty_txt}) será removida da lista do projeto e todas as contagens de registros, unidades e demanda (TAM-04) serão recalculadas."
+                    )
+                    .into(),
+                );
+                bridge.set_demand_confirm_detail(
+                    "As vestimentas e os grupos do catálogo compartilhado não são alterados."
+                        .into(),
+                );
+                bridge.set_demand_confirm_action_label("Remover linha".into());
+                bridge.set_demand_confirm_is_neutral(false);
+                bridge.set_demand_confirm_error("".into());
+            });
+    }
+
+    // Open Add Variation modal (LIS-04)
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_open_add_variation(move |gid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                if any_modal_open(&bridge) {
+                    return;
+                }
+                let gid = GarmentId::new(gid_str.to_string());
+                let mut st = ui_state.borrow_mut();
+                let garment_name = st
+                    .catalog
+                    .garment(&gid)
+                    .map(|g| sanitize_metadata_field(&g.name))
+                    .unwrap_or_else(|| format!("Vestimenta ({})", gid.as_str()));
+                st.demand_ui.add_variation_garment_id = Some(gid);
+                st.demand_ui.add_variation_gen = st.demand_ui.add_variation_gen.wrapping_add(1);
+                st.demand_ui.add_variation_in_flight = false;
+                bridge.set_status_popover(StatusPopoverKind::None);
+                bridge.set_demand_add_variation_garment_name(garment_name.into());
+                bridge.set_demand_add_variation_input("".into());
+                bridge.set_demand_add_variation_error("".into());
+                bridge.set_demand_add_variation_open(true);
+            });
+    }
+
+    // Close Add Variation modal
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_close_add_variation(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui.add_variation_garment_id = None;
+                st.demand_ui.add_variation_gen = st.demand_ui.add_variation_gen.wrapping_add(1);
+                st.demand_ui.add_variation_in_flight = false;
+                clear_add_variation_props(&bridge);
+            });
+    }
+
+    // Explain blocked button inside Add Variation modal (#14)
+    {
+        let weak = window.as_weak();
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_variation_explain_blocked(move |reason| {
+                if let Some(window) = weak.upgrade() {
+                    window
+                        .global::<AppBridge>()
+                        .set_demand_add_variation_error(sanitize_metadata_field(&reason).into());
+                }
+            });
+    }
+
+    // Clear Add Variation error on input edit
+    {
+        let weak = window.as_weak();
+        window
+            .global::<AppBridge>()
+            .on_request_demand_clear_add_variation_error(move || {
+                if let Some(window) = weak.upgrade() {
+                    window
+                        .global::<AppBridge>()
+                        .set_demand_add_variation_error("".into());
+                }
+            });
+    }
+
+    // Confirm Add Variation (LIS-04 — guarded by variation_gen & in_flight #6)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_confirm_add_variation(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let raw = bridge.get_demand_add_variation_input().to_string();
+                let valid_name = match validate_user_name(
+                    &raw,
+                    "Informe o nome da variação para cadastrar nesta vestimenta (LIS-04).",
+                ) {
+                    Ok(name) => name,
+                    Err(msg) => {
+                        bridge.set_demand_add_variation_error(msg.into());
+                        return;
+                    }
+                };
+                let cmd = {
+                    let mut st = ui_state.borrow_mut();
+                    if st.demand_ui.add_variation_in_flight {
+                        return;
+                    }
+                    let (Some(project_id), Some(garment_id)) = (
+                        st.active_project_id.clone(),
+                        st.demand_ui.add_variation_garment_id.clone(),
+                    ) else {
+                        return;
+                    };
+                    st.demand_ui.add_variation_in_flight = true;
+                    st.demand_ui.in_flight_demand_ops += 1;
+                    let pgen = st.demand_ui.project_gen;
+                    let vgen = st.demand_ui.add_variation_gen;
+                    bridge.set_demand_busy(true);
+                    bridge.set_demand_add_variation_error("".into());
+                    WorkspaceCommand::DemandAddVariation {
+                        project_id,
+                        garment_id,
+                        name: valid_name,
+                        project_gen: pgen,
+                        variation_gen: vgen,
+                    }
+                };
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+
+    // Request Delete Variation confirmation (LIS-04)
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_request_delete_variation(move |gid_str, vid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                if any_modal_open(&bridge) {
+                    return;
+                }
+                let gid = GarmentId::new(gid_str.to_string());
+                let vid = VariationId::new(vid_str.to_string());
+                let mut st = ui_state.borrow_mut();
+                let confirmation = st
+                    .active_project
+                    .as_ref()
+                    .and_then(|p| p.request_delete_variation(&gid, &vid).ok());
+                let Some(conf) = confirmation else {
+                    return;
+                };
+                let var_name = sanitize_metadata_field(conf.variation_name());
+                let affected = conf.affected_record_count();
+                conf.cancel();
+                st.demand_ui.confirm_target = Some(DemandConfirmTarget::DeleteVariation {
+                    garment_id: gid,
+                    variation_id: vid,
+                });
+                st.demand_ui.confirm_gen = st.demand_ui.confirm_gen.wrapping_add(1);
+                st.demand_ui.confirm_in_flight = false;
+                bridge.set_status_popover(StatusPopoverKind::None);
+                bridge.set_demand_confirm_kind(DemandConfirmKind::DeleteVariation);
+                bridge.set_demand_confirm_title(format!("Remover variação \"{var_name}\"?").into());
+                bridge.set_demand_confirm_body(
+                    format!(
+                        "A variação \"{var_name}\" será removida desta vestimenta do projeto ({}).",
+                        plural(affected as u64, "linha afetada", "linhas afetadas"),
+                    )
+                    .into(),
+                );
+                bridge.set_demand_confirm_detail(
+                    "As linhas que usam esta variação permanecem no projeto marcadas para revisão com o texto preservado (LIS-04)."
+                        .into(),
+                );
+                bridge.set_demand_confirm_action_label("Remover variação".into());
+                bridge.set_demand_confirm_is_neutral(false);
+                bridge.set_demand_confirm_error("".into());
+            });
+    }
+
+    // Request Neutral Garment Removal confirmation (LIS-03, U04 — NEVER destructive red!)
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_request_remove_garment(move |gid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                if any_modal_open(&bridge) {
+                    return;
+                }
+                let gid = GarmentId::new(gid_str.to_string());
+                let mut st = ui_state.borrow_mut();
+                let confirmation = st
+                    .active_project
+                    .as_ref()
+                    .and_then(|p| p.request_remove_garment(&st.catalog, &gid).ok());
+                let Some(conf) = confirmation else {
+                    return;
+                };
+                let g_name = sanitize_metadata_field(conf.garment_name());
+                let affected = conf.affected_record_count();
+                let vars = conf.variation_count();
+                conf.cancel();
+                st.demand_ui.confirm_target =
+                    Some(DemandConfirmTarget::RemoveGarment { garment_id: gid });
+                st.demand_ui.confirm_gen = st.demand_ui.confirm_gen.wrapping_add(1);
+                st.demand_ui.confirm_in_flight = false;
+                bridge.set_status_popover(StatusPopoverKind::None);
+                bridge.set_demand_confirm_kind(DemandConfirmKind::RemoveGarment);
+                bridge.set_demand_confirm_title(
+                    format!("Retirar \"{g_name}\" deste projeto?").into(),
+                );
+                bridge.set_demand_confirm_body(
+                    format!(
+                        "Ação neutra e reversível (LIS-03): {} permanecem preservados para reorganização em lote (LIS-02) e a vestimenta continua intacta no catálogo global (sem exclusão definitiva CAT-07).",
+                        plural(affected as u64, "registro existente", "registros existentes"),
+                    )
+                    .into(),
+                );
+                bridge.set_demand_confirm_detail(
+                    if vars > 0 {
+                        format!(
+                            "As {} cadastradas nesta vestimenta do projeto deixam de ficar ativas neste bloco e podem ser reassociadas depois.",
+                            plural(vars as u64, "variação", "variações")
+                        )
+                    } else {
+                        "Você pode incluir esta vestimenta novamente no projeto a qualquer momento via \"+ Adicionar vestimenta\"."
+                            .to_string()
+                    }
+                    .into(),
+                );
+                bridge.set_demand_confirm_action_label("Retirar do projeto".into());
+                bridge.set_demand_confirm_is_neutral(true);
+                bridge.set_demand_confirm_error("".into());
+            });
+    }
+
+    // Cancel confirmation modal
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_cancel_confirm(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui.confirm_target = None;
+                st.demand_ui.confirm_gen = st.demand_ui.confirm_gen.wrapping_add(1);
+                st.demand_ui.confirm_in_flight = false;
+                clear_confirm_props(&bridge);
+            });
+    }
+
+    // Explain blocked button inside DemandConfirmDialog (#14)
+    {
+        let weak = window.as_weak();
+        window
+            .global::<AppBridge>()
+            .on_request_demand_confirm_explain_blocked(move |reason| {
+                if let Some(window) = weak.upgrade() {
+                    window
+                        .global::<AppBridge>()
+                        .set_demand_confirm_error(sanitize_metadata_field(&reason).into());
+                }
+            });
+    }
+
+    // Accept confirmation modal (RemoveGarment / DeleteVariation / DeleteRecord — guarded by confirm_gen & in_flight #6)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_accept_confirm(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let cmd = {
+                    let mut st = ui_state.borrow_mut();
+                    if st.demand_ui.confirm_in_flight {
+                        return;
+                    }
+                    let (Some(project_id), Some(target)) = (
+                        st.active_project_id.clone(),
+                        st.demand_ui.confirm_target.clone(),
+                    ) else {
+                        return;
+                    };
+                    st.demand_ui.confirm_in_flight = true;
+                    st.demand_ui.in_flight_demand_ops += 1;
+                    let pgen = st.demand_ui.project_gen;
+                    let cgen = st.demand_ui.confirm_gen;
+                    let query = st.active_query.clone();
+                    bridge.set_demand_busy(true);
+                    bridge.set_demand_confirm_error("".into());
+                    match target {
+                        DemandConfirmTarget::RemoveGarment { garment_id } => {
+                            WorkspaceCommand::DemandRemoveGarment {
+                                project_id,
+                                garment_id,
+                                project_gen: pgen,
+                                confirm_gen: cgen,
+                                query,
+                            }
+                        }
+                        DemandConfirmTarget::DeleteVariation {
+                            garment_id,
+                            variation_id,
+                        } => WorkspaceCommand::DemandDeleteVariation {
+                            project_id,
+                            garment_id,
+                            variation_id,
+                            project_gen: pgen,
+                            confirm_gen: cgen,
+                        },
+                        DemandConfirmTarget::DeleteRecord { record_id } => {
+                            WorkspaceCommand::DemandDeleteRecord {
+                                project_id,
+                                record_id,
+                                project_gen: pgen,
+                                confirm_gen: cgen,
+                            }
+                        }
+                    }
+                };
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+
+    // Open AddProjectGarmentDialog (normal LIS-03 mode)
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_open_add_garment(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                if any_modal_open(&bridge) {
+                    return;
+                }
+                open_add_garment_dialog(&bridge, &ui_state, None);
+            });
+    }
+
+    // Close AddProjectGarmentDialog
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_close_add_garment(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui.add_garment_modal.open = false;
+                st.demand_ui.add_garment_modal.in_flight = false;
+                st.demand_ui.add_garment_modal.modal_gen =
+                    st.demand_ui.add_garment_modal.modal_gen.wrapping_add(1);
+                clear_add_garment_modal_props(&bridge);
+            });
+    }
+
+    // Layered Esc inside AddProjectGarmentDialog (#9): close create panel -> restore tree -> close modal.
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_escape(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                if st.demand_ui.add_garment_modal.create_open {
+                    st.demand_ui.add_garment_modal.create_open = false;
+                    st.demand_ui.add_garment_modal.tree_search.open = true;
+                    bridge.set_demand_add_garment_create_error("".into());
+                    reproject_add_garment_modal(&bridge, &mut st);
+                    bridge.set_demand_modal_focus_tick(
+                        bridge.get_demand_modal_focus_tick().wrapping_add(1),
+                    );
+                    return;
+                }
+                if st.demand_ui.add_garment_modal.tree_search.open
+                    && !st.demand_ui.add_garment_modal.tree_search.query.is_empty()
+                {
+                    st.demand_ui.add_garment_modal.tree_search.query.clear();
+                    st.demand_ui
+                        .add_garment_modal
+                        .tree_search
+                        .selected_garment_id = st
+                        .demand_ui
+                        .add_garment_modal
+                        .tree_search
+                        .previous_selected_garment_id
+                        .clone();
+                    reproject_add_garment_modal(&bridge, &mut st);
+                    return;
+                }
+                st.demand_ui.add_garment_modal.open = false;
+                st.demand_ui.add_garment_modal.in_flight = false;
+                st.demand_ui.add_garment_modal.modal_gen =
+                    st.demand_ui.add_garment_modal.modal_gen.wrapping_add(1);
+                clear_add_garment_modal_props(&bridge);
+            });
+    }
+
+    // Blocked button explanations rendered INSIDE AddProjectGarmentDialog (#8)
+    {
+        let weak = window.as_weak();
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_explain_blocked(move |reason| {
+                if let Some(window) = weak.upgrade() {
+                    window
+                        .global::<AppBridge>()
+                        .set_demand_add_garment_error(sanitize_metadata_field(&reason).into());
+                }
+            });
+    }
+    {
+        let weak = window.as_weak();
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_create_explain_blocked(move |reason| {
+                if let Some(window) = weak.upgrade() {
+                    window
+                        .global::<AppBridge>()
+                        .set_demand_add_garment_create_error(
+                            sanitize_metadata_field(&reason).into(),
+                        );
+                }
+            });
+    }
+
+    // AddProjectGarmentDialog GTreeSearchSelect callbacks
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_tree_open(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui.add_garment_modal.create_open = false;
+                st.demand_ui
+                    .add_garment_modal
+                    .tree_search
+                    .previous_selected_garment_id = st
+                    .demand_ui
+                    .add_garment_modal
+                    .tree_search
+                    .selected_garment_id
+                    .clone();
+                st.demand_ui.add_garment_modal.tree_search.open = true;
+                reproject_add_garment_modal(&bridge, &mut st);
+            });
+    }
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_tree_close(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui.add_garment_modal.tree_search.open = false;
+                st.demand_ui.add_garment_modal.tree_search.query.clear();
+                st.demand_ui
+                    .add_garment_modal
+                    .tree_search
+                    .selected_garment_id = st
+                    .demand_ui
+                    .add_garment_modal
+                    .tree_search
+                    .previous_selected_garment_id
+                    .clone();
+                reproject_add_garment_modal(&bridge, &mut st);
+            });
+    }
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_tree_query(move |q| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui.add_garment_modal.create_open = false;
+                st.demand_ui.add_garment_modal.tree_search.open = true;
+                st.demand_ui.add_garment_modal.tree_search.query = q.to_string();
+                reproject_add_garment_modal(&bridge, &mut st);
+            });
+    }
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_tree_clear(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui.add_garment_modal.tree_search.query.clear();
+                reproject_add_garment_modal(&bridge, &mut st);
+            });
+    }
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_tree_move(move |delta| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                move_add_garment_tree_highlight(
+                    &bridge,
+                    &mut st.demand_ui.add_garment_modal,
+                    delta,
+                );
+            });
+    }
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_tree_confirm_highlighted(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                if let Some(hid) = st
+                    .demand_ui
+                    .add_garment_modal
+                    .tree_search
+                    .highlighted_garment_id
+                    .clone()
+                {
+                    st.demand_ui
+                        .add_garment_modal
+                        .tree_search
+                        .selected_garment_id = Some(hid.clone());
+                    st.demand_ui
+                        .add_garment_modal
+                        .tree_search
+                        .previous_selected_garment_id = Some(hid);
+                    bridge.set_demand_add_garment_error("".into());
+                    reproject_add_garment_modal(&bridge, &mut st);
+                }
+            });
+    }
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_tree_select(move |gid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let gid = GarmentId::new(gid_str.to_string());
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui
+                    .add_garment_modal
+                    .tree_search
+                    .selected_garment_id = Some(gid.clone());
+                st.demand_ui
+                    .add_garment_modal
+                    .tree_search
+                    .previous_selected_garment_id = Some(gid.clone());
+                st.demand_ui
+                    .add_garment_modal
+                    .tree_search
+                    .highlighted_garment_id = Some(gid);
+                bridge.set_demand_add_garment_error("".into());
+                reproject_add_garment_modal(&bridge, &mut st);
+            });
+    }
+
+    // Contextual garment creation inside AddProjectGarmentDialog (CAT-04)
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_toggle_create(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui.add_garment_modal.create_open =
+                    !st.demand_ui.add_garment_modal.create_open;
+                bridge.set_demand_add_garment_create_error("".into());
+                reproject_add_garment_modal(&bridge, &mut st);
+            });
+    }
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_select_create_parent(move |sid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = ui_state.borrow_mut();
+                st.demand_ui.add_garment_modal.create_parent_id =
+                    Some(SectionId::new(sid_str.to_string()));
+                bridge.set_demand_add_garment_create_error("".into());
+                reproject_add_garment_modal(&bridge, &mut st);
+            });
+    }
+    {
+        let weak = window.as_weak();
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_clear_create_error(move || {
+                if let Some(window) = weak.upgrade() {
+                    window
+                        .global::<AppBridge>()
+                        .set_demand_add_garment_create_error("".into());
+                }
+            });
+    }
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_add_garment_confirm_create(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let raw_name = bridge.get_demand_add_garment_create_name().to_string();
+                let valid_name = match validate_user_name(
+                    &raw_name,
+                    "Informe o nome da nova vestimenta para cadastrar no catálogo (CAT-04).",
+                ) {
+                    Ok(name) => name,
+                    Err(msg) => {
+                        bridge.set_demand_add_garment_create_error(msg.into());
+                        return;
+                    }
+                };
+                let cmd = {
+                    let mut st = ui_state.borrow_mut();
+                    if st.demand_ui.add_garment_modal.in_flight {
+                        return;
+                    }
+                    let Some(parent) = st.demand_ui.add_garment_modal.create_parent_id.clone()
+                    else {
+                        bridge.set_demand_add_garment_create_error(
+                            "Selecione uma seção pai no catálogo antes de criar a vestimenta (CAT-04)."
+                                .into(),
+                        );
+                        return;
+                    };
+                    st.demand_ui.add_garment_modal.in_flight = true;
+                    st.demand_ui.in_flight_demand_ops += 1;
+                    let pgen = st.demand_ui.project_gen;
+                    let modal_gen = st.demand_ui.add_garment_modal.modal_gen;
+                    let query = st.active_query.clone();
+                    bridge.set_demand_busy(true);
+                    bridge.set_demand_add_garment_create_error("".into());
+                    WorkspaceCommand::DemandCreateCatalogGarment {
+                        parent,
+                        name: valid_name,
+                        project_gen: pgen,
+                        modal_gen,
+                        query,
+                    }
+                };
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+
+    // Confirm AddProjectGarmentDialog (either add garment LIS-03 OR associate LIS-02 bucket — guarded by modal_gen & in_flight #6)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_confirm_add_garment(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let cmd = {
+                    let mut st = ui_state.borrow_mut();
+                    if st.demand_ui.add_garment_modal.in_flight {
+                        return;
+                    }
+                    let Some(project_id) = st.active_project_id.clone() else {
+                        return;
+                    };
+                    let Some(selected_gid) = st
+                        .demand_ui
+                        .add_garment_modal
+                        .tree_search
+                        .selected_garment_id
+                        .clone()
+                    else {
+                        bridge.set_demand_add_garment_error(
+                            "Selecione uma vestimenta no catálogo antes de confirmar.".into(),
+                        );
+                        return;
+                    };
+                    let pgen = st.demand_ui.project_gen;
+                    let mgen = st.demand_ui.add_garment_modal.modal_gen;
+                    let query = st.active_query.clone();
+                    if st.demand_ui.add_garment_modal.bucket_source_label.is_some() {
+                        let record_ids = st.demand_ui.add_garment_modal.bucket_record_ids.clone();
+                        st.demand_ui.add_garment_modal.in_flight = true;
+                        st.demand_ui.in_flight_demand_ops += 1;
+                        bridge.set_demand_busy(true);
+                        bridge.set_demand_add_garment_error("".into());
+                        WorkspaceCommand::DemandAssociateBucket {
+                            project_id,
+                            record_ids,
+                            target_garment: selected_gid,
+                            add_garment_if_missing: true,
+                            close_add_garment: true,
+                            project_gen: pgen,
+                            modal_gen: mgen,
+                            query,
+                        }
+                    } else {
+                        if st.active_project_garment_ids.contains(&selected_gid) {
+                            bridge.set_demand_add_garment_error(
+                                "Esta vestimenta já está incluída no projeto; inclusão duplicada não é permitida (LIS-03)."
+                                    .into(),
+                            );
+                            return;
+                        }
+                        st.demand_ui.add_garment_modal.in_flight = true;
+                        st.demand_ui.in_flight_demand_ops += 1;
+                        bridge.set_demand_busy(true);
+                        bridge.set_demand_add_garment_error("".into());
+                        WorkspaceCommand::DemandAddGarment {
+                            project_id,
+                            garment_id: selected_gid,
+                            project_gen: pgen,
+                            modal_gen: mgen,
+                            query,
+                        }
+                    }
+                };
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+
+    // Jump to pending record from GDrawer [Ir para linha] (PRJ-04 — navigates without auto-resolving)
+    {
+        let weak = window.as_weak();
+        let ui_state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_demand_jump_to_record(move |rid_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let rid = RecordId::new(rid_str.to_string());
+
+                // Navigate to Stage 1 Demand if currently elsewhere.
+                bridge.set_status_popover(StatusPopoverKind::None);
+                bridge.set_active_utility(UtilityView::None);
+                bridge.set_active_stage(ActiveStage::Demand);
+                apply_stage_copy(&bridge, ActiveStage::Demand);
+                clear_notice(&bridge);
+
+                let mut st = ui_state.borrow_mut();
+                let target_garment = st
+                    .active_project
+                    .as_ref()
+                    .and_then(|p| p.record(&rid))
+                    .and_then(|r| r.garment_id.clone());
+
+                if let Some(gid) = target_garment {
+                    st.demand_ui.collapsed_garments.remove(&gid);
+                    st.demand_ui.last_active_garment_id = Some(gid);
+                } else {
+                    // Unresolved garment bucket -> expand LIS-02 panel.
+                    st.demand_ui.buckets_expanded = true;
+                }
+                st.demand_ui.highlighted_record_id = Some(rid.clone());
+                reproject_active_demand(&bridge, &mut st);
+
+                if let Some(&y_px) = st.demand_ui.record_y_offsets.get(&rid) {
+                    bridge.set_demand_scroll_target_y_px(y_px);
+                    bridge.set_demand_scroll_tick(bridge.get_demand_scroll_tick().wrapping_add(1));
+                    bridge.set_demand_focus_record_id(rid.as_str().into());
+                    bridge.set_demand_focus_cell(0);
+                    bridge.set_demand_focus_tick(bridge.get_demand_focus_tick().wrapping_add(1));
+                }
+            });
+    }
+}
+
+fn open_add_garment_dialog(
+    bridge: &AppBridge<'_>,
+    ui_state: &Rc<RefCell<UiWorkspaceState>>,
+    bucket: Option<(String, Vec<RecordId>)>,
+) {
+    let mut st = ui_state.borrow_mut();
+    if st.active_project.is_none() {
+        return;
+    }
+    st.demand_ui.add_garment_modal.open = true;
+    st.demand_ui.add_garment_modal.in_flight = false;
+    st.demand_ui.add_garment_modal.modal_gen =
+        st.demand_ui.add_garment_modal.modal_gen.wrapping_add(1);
+    st.demand_ui.add_garment_modal.tree_search.open = true;
+    st.demand_ui.add_garment_modal.tree_search.query.clear();
+    st.demand_ui
+        .add_garment_modal
+        .tree_search
+        .selected_garment_id = None;
+    st.demand_ui
+        .add_garment_modal
+        .tree_search
+        .previous_selected_garment_id = None;
+    st.demand_ui
+        .add_garment_modal
+        .tree_search
+        .highlighted_garment_id = None;
+    st.demand_ui.add_garment_modal.create_open = false;
+    match bucket {
+        Some((label, ids)) => {
+            st.demand_ui.add_garment_modal.bucket_source_label = Some(label);
+            st.demand_ui.add_garment_modal.bucket_record_ids = ids;
+        }
+        None => {
+            st.demand_ui.add_garment_modal.bucket_source_label = None;
+            st.demand_ui.add_garment_modal.bucket_record_ids.clear();
+        }
+    }
+    bridge.set_status_popover(StatusPopoverKind::None);
+    bridge.set_demand_add_garment_error("".into());
+    bridge.set_demand_add_garment_create_name("".into());
+    bridge.set_demand_add_garment_create_error("".into());
+    reproject_add_garment_modal(bridge, &mut st);
+}
+
+fn reproject_add_garment_modal(bridge: &AppBridge<'_>, st: &mut UiWorkspaceState) {
+    let UiWorkspaceState {
+        catalog,
+        catalog_ui,
+        active_project,
+        demand_ui,
+        ..
+    } = st;
+    if let Some(project) = active_project.as_ref() {
+        project_add_garment_modal(bridge, project, catalog, catalog_ui, demand_ui);
+    }
+}
+
+fn reproject_active_demand(bridge: &AppBridge<'_>, st: &mut UiWorkspaceState) {
+    let UiWorkspaceState {
+        catalog,
+        catalog_ui,
+        active_project,
+        active_project_summary,
+        demand_ui,
+        ..
+    } = st;
+    if let (Some(project), Some(summary)) =
+        (active_project.as_ref(), active_project_summary.as_ref())
+    {
+        project_demand_view(bridge, project, summary, catalog, catalog_ui, demand_ui);
     }
 }
 
@@ -3120,6 +4994,354 @@ fn execute_workspace_command(
             *worker_import = None;
             WorkspaceEvent::ImportSessionDiscarded
         }
+        WorkspaceCommand::DemandAddGarment {
+            project_id,
+            garment_id,
+            project_gen,
+            modal_gen,
+            query,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.add_project_garment(&project_id, &garment_id, &query)
+            })) {
+                Ok(res) => res,
+                Err(_) => {
+                    Err("Erro interno inesperado ao adicionar vestimenta ao projeto.".to_string())
+                }
+            };
+            WorkspaceEvent::DemandProjectAndSnapshotUpdated {
+                project_gen,
+                query,
+                add_garment_gen: Some(modal_gen),
+                confirm_gen: None,
+                from_bucket_apply: false,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandRemoveGarment {
+            project_id,
+            garment_id,
+            project_gen,
+            confirm_gen,
+            query,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.remove_project_garment(&project_id, &garment_id, &query)
+                    .map(|(_, opened, snapshot)| (opened, snapshot))
+            })) {
+                Ok(res) => res,
+                Err(_) => {
+                    Err("Erro interno inesperado ao retirar vestimenta do projeto.".to_string())
+                }
+            };
+            WorkspaceEvent::DemandProjectAndSnapshotUpdated {
+                project_gen,
+                query,
+                add_garment_gen: None,
+                confirm_gen: Some(confirm_gen),
+                from_bucket_apply: false,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandAssociateBucket {
+            project_id,
+            record_ids,
+            target_garment,
+            add_garment_if_missing,
+            close_add_garment,
+            project_gen,
+            modal_gen,
+            query,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.associate_project_records_to_garment(
+                    &project_id,
+                    &record_ids,
+                    &target_garment,
+                    add_garment_if_missing,
+                    &query,
+                )
+                .map(|(_, opened, snapshot)| (opened, snapshot))
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao associar conjunto em lote.".to_string()),
+            };
+            WorkspaceEvent::DemandProjectAndSnapshotUpdated {
+                project_gen,
+                query,
+                add_garment_gen: close_add_garment.then_some(modal_gen),
+                confirm_gen: None,
+                from_bucket_apply: !close_add_garment,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandCreateCatalogGarment {
+            parent,
+            name,
+            project_gen,
+            modal_gen,
+            query,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.create_catalog_garment(&parent, &name, &query)
+            })) {
+                Ok(res) => res,
+                Err(_) => {
+                    Err("Erro interno inesperado ao cadastrar vestimenta no catálogo.".to_string())
+                }
+            };
+            WorkspaceEvent::DemandCatalogGarmentCreated {
+                project_gen,
+                modal_gen,
+                query,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandAddVariation {
+            project_id,
+            garment_id,
+            name,
+            project_gen,
+            variation_gen,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.add_project_variation(&project_id, &garment_id, &name)
+                    .map(|(_, opened)| opened)
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao cadastrar variação.".to_string()),
+            };
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record: None,
+                open_size_picker_for: None,
+                variation_gen: Some(variation_gen),
+                confirm_gen: None,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandAddAndAssignVariation {
+            project_id,
+            garment_id,
+            record_id,
+            name,
+            project_gen,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.add_and_assign_project_variation(&project_id, &garment_id, &record_id, &name)
+                    .map(|(_, opened)| opened)
+            })) {
+                Ok(res) => res,
+                Err(_) => {
+                    Err("Erro interno inesperado ao cadastrar e associar variação.".to_string())
+                }
+            };
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record: None,
+                open_size_picker_for: None,
+                variation_gen: None,
+                confirm_gen: None,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandDeleteVariation {
+            project_id,
+            garment_id,
+            variation_id,
+            project_gen,
+            confirm_gen,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.delete_project_variation(&project_id, &garment_id, &variation_id)
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao remover variação.".to_string()),
+            };
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record: None,
+                open_size_picker_for: None,
+                variation_gen: None,
+                confirm_gen: Some(confirm_gen),
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandAddRecord {
+            project_id,
+            garment_id,
+            project_gen,
+        } => {
+            let (focus_new_record, outcome) = match catch_unwind(AssertUnwindSafe(|| {
+                port.add_project_record(&project_id, &garment_id)
+            })) {
+                Ok(Ok((rid, opened))) => (Some(rid), Ok(opened)),
+                Ok(Err(err)) => (None, Err(err)),
+                Err(_) => (
+                    None,
+                    Err("Erro interno inesperado ao adicionar linha.".to_string()),
+                ),
+            };
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record,
+                open_size_picker_for: None,
+                variation_gen: None,
+                confirm_gen: None,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandSetRecordName {
+            project_id,
+            record_id,
+            name,
+            project_gen,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.set_project_record_name(&project_id, &record_id, name)
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao salvar nome da linha.".to_string()),
+            };
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record: None,
+                open_size_picker_for: None,
+                variation_gen: None,
+                confirm_gen: None,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandSetRecordNumber {
+            project_id,
+            record_id,
+            number,
+            project_gen,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.set_project_record_number(&project_id, &record_id, number)
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao salvar número da linha.".to_string()),
+            };
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record: None,
+                open_size_picker_for: None,
+                variation_gen: None,
+                confirm_gen: None,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandSetRecordQuantity {
+            project_id,
+            record_id,
+            raw_quantity,
+            project_gen,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.set_project_record_quantity(&project_id, &record_id, &raw_quantity)
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao salvar quantidade.".to_string()),
+            };
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record: None,
+                open_size_picker_for: None,
+                variation_gen: None,
+                confirm_gen: None,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandSetRecordGroup {
+            project_id,
+            record_id,
+            group_id,
+            project_gen,
+        } => {
+            let (open_size_picker_for, outcome) = match catch_unwind(AssertUnwindSafe(|| {
+                port.set_project_record_group(&project_id, &record_id, &group_id)
+            })) {
+                Ok(Ok((size_cleared, opened))) => (size_cleared.then_some(record_id), Ok(opened)),
+                Ok(Err(err)) => (None, Err(err)),
+                Err(_) => (
+                    None,
+                    Err("Erro interno inesperado ao alterar grupo da linha.".to_string()),
+                ),
+            };
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record: None,
+                open_size_picker_for,
+                variation_gen: None,
+                confirm_gen: None,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandSetRecordSize {
+            project_id,
+            record_id,
+            size_id,
+            project_gen,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.set_project_record_size(&project_id, &record_id, &size_id)
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao salvar tamanho.".to_string()),
+            };
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record: None,
+                open_size_picker_for: None,
+                variation_gen: None,
+                confirm_gen: None,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandSetRecordVariation {
+            project_id,
+            record_id,
+            variation_id,
+            project_gen,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.set_project_record_variation(&project_id, &record_id, variation_id.as_ref())
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao salvar variação.".to_string()),
+            };
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record: None,
+                open_size_picker_for: None,
+                variation_gen: None,
+                confirm_gen: None,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DemandDeleteRecord {
+            project_id,
+            record_id,
+            project_gen,
+            confirm_gen,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.delete_project_record(&project_id, &record_id)
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao remover linha.".to_string()),
+            };
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record: None,
+                open_size_picker_for: None,
+                variation_gen: None,
+                confirm_gen: Some(confirm_gen),
+                outcome,
+            }
+        }
     }
 }
 
@@ -3182,7 +5404,7 @@ fn drain_events_onto_window(
                     Ok((opened, snapshot)) => {
                         let query_matches = ui_state.borrow().active_query == query;
                         if still_current {
-                            apply_opened_project(&bridge, ui_state, &opened);
+                            apply_opened_project(&bridge, ui_state, opened);
                             apply_snapshot(&bridge, ui_state, snapshot, query_matches);
                             bridge.set_new_project_dialog_open(false);
                             bridge.set_new_project_error("".into());
@@ -3222,7 +5444,7 @@ fn drain_events_onto_window(
                             && !any_modal_open(&bridge)
                             && bridge.get_active_utility() == UtilityView::Projects
                         {
-                            apply_opened_project(&bridge, ui_state, &opened);
+                            apply_opened_project(&bridge, ui_state, opened);
                             apply_snapshot(&bridge, ui_state, snapshot, query_matches);
                             bridge.set_projects_error("".into());
                             clear_notice(&bridge);
@@ -3306,6 +5528,9 @@ fn drain_events_onto_window(
                                 st.active_project_name.clear();
                                 st.active_project_garment_ids.clear();
                                 st.active_project_record_count = 0;
+                                st.active_project = None;
+                                st.active_project_summary = None;
+                                st.demand_ui.reset_for_project_switch(&bridge);
                                 if st.import_ui.open {
                                     st.import_ui.close_and_invalidate();
                                     sync_shared_import_gen(shared, st.import_ui.dialog_gen);
@@ -3560,7 +5785,8 @@ fn drain_events_onto_window(
                         let same_active_project = ui_state.borrow().active_project_id.as_ref()
                             == Some(opened.project.id());
                         if same_active_project {
-                            apply_opened_project(&bridge, ui_state, &opened);
+                            let total_units = opened.summary.total_units;
+                            apply_opened_project(&bridge, ui_state, opened);
                             if !import_outcome.cancelled {
                                 let imported_count = import_outcome.imported_records.len() as u64;
                                 let added_garments =
@@ -3572,7 +5798,7 @@ fn drain_events_onto_window(
                                         "registro importado",
                                         "registros importados",
                                     ),
-                                    plural(opened.summary.total_units, "unidade", "unidades"),
+                                    plural(total_units, "unidade", "unidades"),
                                 );
                                 if added_garments > 0 {
                                     let integrated_phrase = if added_garments == 1 {
@@ -3657,6 +5883,236 @@ fn drain_events_onto_window(
                 }
             }
             WorkspaceEvent::ImportSessionDiscarded => {}
+            WorkspaceEvent::DemandProjectUpdated {
+                project_gen,
+                focus_new_record,
+                open_size_picker_for,
+                variation_gen,
+                confirm_gen,
+                outcome,
+            } => {
+                // Only decrement in_flight_demand_ops & modal flags when project_gen matches (#4, #6).
+                let (is_current, var_matches, conf_matches) = {
+                    let mut st = ui_state.borrow_mut();
+                    let cur = st.demand_ui.project_gen == project_gen;
+                    if !cur {
+                        (false, false, false)
+                    } else {
+                        st.demand_ui.in_flight_demand_ops =
+                            st.demand_ui.in_flight_demand_ops.saturating_sub(1);
+                        bridge.set_demand_busy(st.demand_ui.in_flight_demand_ops > 0);
+                        let vm = variation_gen.is_some_and(|g| st.demand_ui.add_variation_gen == g);
+                        if vm {
+                            st.demand_ui.add_variation_in_flight = false;
+                        }
+                        let cm = confirm_gen.is_some_and(|g| st.demand_ui.confirm_gen == g);
+                        if cm {
+                            st.demand_ui.confirm_in_flight = false;
+                        }
+                        (true, vm, cm)
+                    }
+                };
+                if !is_current {
+                    continue;
+                }
+                match outcome {
+                    Ok(opened) => {
+                        if var_matches {
+                            ui_state.borrow_mut().demand_ui.add_variation_garment_id = None;
+                            clear_add_variation_props(&bridge);
+                            should_restore_focus = true;
+                        }
+                        if conf_matches {
+                            ui_state.borrow_mut().demand_ui.confirm_target = None;
+                            clear_confirm_props(&bridge);
+                            should_restore_focus = true;
+                        }
+                        if let Some(ref rid) = open_size_picker_for {
+                            let mut st = ui_state.borrow_mut();
+                            st.demand_ui.highlighted_record_id = Some(rid.clone());
+                            st.demand_ui.cell_picker = DemandCellPickerState::Size {
+                                record_id: rid.clone(),
+                                after_group_change: true,
+                            };
+                        }
+                        if let Some(ref new_rid) = focus_new_record {
+                            ui_state.borrow_mut().demand_ui.highlighted_record_id =
+                                Some(new_rid.clone());
+                        }
+                        if ui_state.borrow().demand_ui.invalid_qty_drafts.is_empty() {
+                            bridge.set_demand_error("".into());
+                        }
+                        apply_opened_project(&bridge, ui_state, opened);
+                        if let Some(new_rid) = focus_new_record {
+                            let y_opt = ui_state
+                                .borrow()
+                                .demand_ui
+                                .record_y_offsets
+                                .get(&new_rid)
+                                .copied();
+                            if let Some(y_px) = y_opt {
+                                bridge.set_demand_scroll_target_y_px(y_px);
+                                bridge.set_demand_scroll_tick(
+                                    bridge.get_demand_scroll_tick().wrapping_add(1),
+                                );
+                            }
+                            bridge.set_demand_focus_record_id(new_rid.as_str().into());
+                            bridge.set_demand_focus_cell(0);
+                            bridge.set_demand_focus_tick(
+                                bridge.get_demand_focus_tick().wrapping_add(1),
+                            );
+                        }
+                    }
+                    Err(err) => {
+                        let clean = sanitize_metadata_field(&err);
+                        if var_matches && bridge.get_demand_add_variation_open() {
+                            bridge.set_demand_add_variation_error(clean.into());
+                        } else if conf_matches
+                            && bridge.get_demand_confirm_kind() != DemandConfirmKind::None
+                        {
+                            bridge.set_demand_confirm_error(clean.into());
+                        } else {
+                            bridge.set_demand_error(clean.into());
+                        }
+                    }
+                }
+            }
+            WorkspaceEvent::DemandProjectAndSnapshotUpdated {
+                project_gen,
+                query,
+                add_garment_gen,
+                confirm_gen,
+                from_bucket_apply,
+                outcome,
+            } => {
+                // Only decrement counters & update modals when project_gen & modal_gen match (#4, #6).
+                let (is_current, ag_matches, conf_matches) = {
+                    let mut st = ui_state.borrow_mut();
+                    let cur = st.demand_ui.project_gen == project_gen;
+                    if !cur {
+                        (false, false, false)
+                    } else {
+                        st.demand_ui.in_flight_demand_ops =
+                            st.demand_ui.in_flight_demand_ops.saturating_sub(1);
+                        bridge.set_demand_busy(st.demand_ui.in_flight_demand_ops > 0);
+                        let agm = add_garment_gen
+                            .is_some_and(|g| st.demand_ui.add_garment_modal.modal_gen == g);
+                        if agm {
+                            st.demand_ui.add_garment_modal.in_flight = false;
+                        }
+                        let cm = confirm_gen.is_some_and(|g| st.demand_ui.confirm_gen == g);
+                        if cm {
+                            st.demand_ui.confirm_in_flight = false;
+                        }
+                        (true, agm, cm)
+                    }
+                };
+                match outcome {
+                    Ok((opened, snapshot)) => {
+                        let query_matches = ui_state.borrow().active_query == query;
+                        if is_current {
+                            if ag_matches {
+                                ui_state.borrow_mut().demand_ui.add_garment_modal.open = false;
+                                clear_add_garment_modal_props(&bridge);
+                                should_restore_focus = true;
+                            }
+                            if conf_matches {
+                                ui_state.borrow_mut().demand_ui.confirm_target = None;
+                                clear_confirm_props(&bridge);
+                                should_restore_focus = true;
+                            }
+                            if from_bucket_apply {
+                                // Recover focus when the LIS-02 bucket row/panel unmounts (#10).
+                                should_restore_focus = true;
+                            }
+                            if ui_state.borrow().demand_ui.invalid_qty_drafts.is_empty() {
+                                bridge.set_demand_error("".into());
+                            }
+                            apply_opened_project(&bridge, ui_state, opened);
+                        }
+                        apply_snapshot(&bridge, ui_state, snapshot, query_matches);
+                        if !query_matches {
+                            refresh_query_needed = Some(ui_state.borrow().active_query.clone());
+                        }
+                    }
+                    Err(err) => {
+                        let clean = sanitize_metadata_field(&err);
+                        if is_current {
+                            if ag_matches && bridge.get_demand_add_garment_open() {
+                                bridge.set_demand_add_garment_error(clean.into());
+                            } else if conf_matches
+                                && bridge.get_demand_confirm_kind() != DemandConfirmKind::None
+                            {
+                                bridge.set_demand_confirm_error(clean.into());
+                            } else {
+                                bridge.set_demand_error(clean.into());
+                            }
+                        }
+                    }
+                }
+            }
+            WorkspaceEvent::DemandCatalogGarmentCreated {
+                project_gen,
+                modal_gen,
+                query,
+                outcome,
+            } => {
+                let is_current = {
+                    let mut st = ui_state.borrow_mut();
+                    let same_project = st.demand_ui.project_gen == project_gen;
+                    if same_project {
+                        st.demand_ui.in_flight_demand_ops =
+                            st.demand_ui.in_flight_demand_ops.saturating_sub(1);
+                        bridge.set_demand_busy(st.demand_ui.in_flight_demand_ops > 0);
+                        if st.demand_ui.add_garment_modal.modal_gen == modal_gen {
+                            st.demand_ui.add_garment_modal.in_flight = false;
+                        }
+                    }
+                    same_project
+                        && st.demand_ui.add_garment_modal.open
+                        && st.demand_ui.add_garment_modal.modal_gen == modal_gen
+                };
+                match outcome {
+                    Ok((garment_id, snapshot)) => {
+                        let query_matches = ui_state.borrow().active_query == query;
+                        if is_current {
+                            let mut st = ui_state.borrow_mut();
+                            st.demand_ui.add_garment_modal.create_open = false;
+                            st.demand_ui.add_garment_modal.tree_search.open = true;
+                            st.demand_ui.add_garment_modal.tree_search.query.clear();
+                            st.demand_ui
+                                .add_garment_modal
+                                .tree_search
+                                .selected_garment_id = Some(garment_id.clone());
+                            st.demand_ui
+                                .add_garment_modal
+                                .tree_search
+                                .previous_selected_garment_id = Some(garment_id.clone());
+                            st.demand_ui
+                                .add_garment_modal
+                                .tree_search
+                                .highlighted_garment_id = Some(garment_id);
+                            bridge.set_demand_add_garment_create_name("".into());
+                            bridge.set_demand_add_garment_create_error("".into());
+                            // Restore focus inside modal after unmounting contextual create input (#9).
+                            bridge.set_demand_modal_focus_tick(
+                                bridge.get_demand_modal_focus_tick().wrapping_add(1),
+                            );
+                        }
+                        apply_snapshot(&bridge, ui_state, snapshot, query_matches);
+                        if !query_matches {
+                            refresh_query_needed = Some(ui_state.borrow().active_query.clone());
+                        }
+                    }
+                    Err(err) => {
+                        if is_current {
+                            bridge.set_demand_add_garment_create_error(
+                                sanitize_metadata_field(&err).into(),
+                            );
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -3727,7 +6183,8 @@ fn apply_snapshot(
             bridge.set_active_project_garments_label(garments_text.into());
         }
         project_catalog_view(bridge, catalog, catalog_ui);
-        active_project_id.clone()
+        reproject_active_demand(bridge, &mut st);
+        st.active_project_id.clone()
     };
 
     if update_project_rows {
@@ -3750,51 +6207,31 @@ fn apply_snapshot(
 fn apply_opened_project(
     bridge: &AppBridge<'_>,
     ui_state: &Rc<RefCell<UiWorkspaceState>>,
-    opened: &OpenedProjectBundle,
+    opened: OpenedProjectBundle,
 ) {
     let clean_name = sanitize_metadata_field(opened.project.name());
-    let switched_project = {
-        let mut st = ui_state.borrow_mut();
-        let switched = st.active_project_id.as_ref() != Some(opened.project.id());
-        st.active_project_id = Some(opened.project.id().clone());
-        st.active_project_name.clone_from(&clean_name);
-        st.active_project_garment_ids = opened.project.garments().to_vec();
-        st.active_project_record_count = opened.summary.record_count;
-        switched
-    };
-    if switched_project {
-        bridge.set_active_project_import_banner("".into());
-    }
-
-    let summary = &opened.summary;
-    bridge.set_has_active_project(true);
-    bridge.set_active_project_name(clean_name.clone().into());
-    bridge.set_active_project_client(
-        opened
-            .project
-            .client_reference()
-            .map(sanitize_metadata_field)
-            .unwrap_or_else(|| "Sem cliente informado".to_string())
-            .into(),
-    );
-    bridge.set_active_project_description(
-        opened
-            .project
-            .description()
-            .map(sanitize_metadata_field)
-            .unwrap_or_else(|| "Sem descrição adicional.".to_string())
-            .into(),
-    );
-    bridge.set_active_project_editor_label(
-        editor_preference_label(opened.project.editor_preference()).into(),
-    );
+    let project_id = opened.project.id().clone();
+    let client_text = opened
+        .project
+        .client_reference()
+        .map(sanitize_metadata_field)
+        .unwrap_or_else(|| "Sem cliente informado".to_string());
+    let description_text = opened
+        .project
+        .description()
+        .map(sanitize_metadata_field)
+        .unwrap_or_else(|| "Sem descrição adicional.".to_string());
+    let editor_label = editor_preference_label(opened.project.editor_preference());
     let stats_text = format!(
         "{} · {} · {}",
-        plural(summary.record_count as u64, "registro", "registros"),
-        plural(summary.total_units, "unidade", "unidades"),
-        plural(summary.garment_count as u64, "vestimenta", "vestimentas"),
+        plural(opened.summary.record_count as u64, "registro", "registros"),
+        plural(opened.summary.total_units, "unidade", "unidades"),
+        plural(
+            opened.summary.garment_count as u64,
+            "vestimenta",
+            "vestimentas",
+        ),
     );
-    bridge.set_active_project_stats_label(stats_text.clone().into());
     let garments_text = if opened.garment_names.is_empty() {
         "Nenhuma vestimenta inicial selecionada (pode adicionar na etapa Demanda).".to_string()
     } else {
@@ -3805,34 +6242,70 @@ fn apply_opened_project(
             .collect::<Vec<_>>()
             .join(" · ")
     };
+
+    let unlocked = opened.summary.technical_context_unlocked;
+    let pending_records = opened.summary.pending_record_count;
+    let pending_issues = opened.summary.pending_issue_count();
+    let unresolved_buckets = opened.unresolved_garment_buckets_count;
+    let demand_rows = opened.demand_rows;
+
+    let switched_project = {
+        let mut st = ui_state.borrow_mut();
+        let switched = st.active_project_id.as_ref() != Some(&project_id);
+        st.active_project_id = Some(project_id.clone());
+        st.active_project_name.clone_from(&clean_name);
+        st.active_project_garment_ids = opened.project.garments().to_vec();
+        st.active_project_record_count = opened.summary.record_count;
+        st.active_project = Some(opened.project);
+        st.active_project_summary = Some(opened.summary);
+        if switched {
+            st.demand_ui.reset_for_project_switch(bridge);
+        }
+        switched
+    };
+    if switched_project {
+        bridge.set_active_project_import_banner("".into());
+    }
+
+    bridge.set_has_active_project(true);
+    bridge.set_active_project_name(clean_name.clone().into());
+    bridge.set_active_project_client(client_text.into());
+    bridge.set_active_project_description(description_text.into());
+    bridge.set_active_project_editor_label(editor_label.into());
+    bridge.set_active_project_stats_label(stats_text.clone().into());
     bridge.set_active_project_garments_label(garments_text.into());
 
     // Real PRJ-03 gate computed directly by `grade-core` (`Project::has_sized_records()`).
-    bridge.set_technical_stages_unlocked(summary.technical_context_unlocked);
+    bridge.set_technical_stages_unlocked(unlocked);
     bridge.set_technical_stage_lock_reason(TECHNICAL_STAGE_LOCK_REASON.into());
-    bridge.set_active_project_review_count(
-        i32::try_from(summary.pending_record_count).unwrap_or(i32::MAX),
-    );
+    bridge.set_active_project_review_count(i32::try_from(pending_records).unwrap_or(i32::MAX));
     bridge.set_active_project_unresolved_buckets_count(
-        i32::try_from(opened.unresolved_garment_buckets_count).unwrap_or(i32::MAX),
+        i32::try_from(unresolved_buckets).unwrap_or(i32::MAX),
     );
-    project_demand_rows(bridge, &opened.demand_rows);
+    project_demand_rows(bridge, &demand_rows);
+
+    // Keep active project's card in `ProjectsView` synchronized in-place with zero extra I/O (#16).
+    sync_active_project_card_in_place(bridge, &project_id, &stats_text, pending_issues, unlocked);
+
+    {
+        let mut st = ui_state.borrow_mut();
+        reproject_active_demand(bridge, &mut st);
+    }
 
     // Update GDrawer contextual summary honestly from `ProjectSummary` and `TAM-04` demand.
     bridge.set_drawer_title(format!("Resumo · {clean_name}").into());
-    let mut drawer_body = if summary.technical_context_unlocked {
+    let mut drawer_body = if unlocked {
         format!(
-            "{stats_text}. Etapas técnicas (Peças, Conferência e Produção) liberadas conforme PRJ-03. Registros em revisão: {}.",
-            summary.pending_record_count,
+            "{stats_text}. Etapas técnicas (Peças, Conferência e Produção) liberadas conforme PRJ-03. Registros em revisão: {pending_records}.",
         )
     } else {
         format!(
             "{stats_text}. Etapas técnicas bloqueadas até existir ao menos 1 registro com tamanho informado (PRJ-03).",
         )
     };
-    if !opened.demand_rows.is_empty() {
+    if !demand_rows.is_empty() {
         drawer_body.push_str("\n\nDemanda contextualizada (TAM-04):");
-        for row in opened.demand_rows.iter().take(12) {
+        for row in demand_rows.iter().take(12) {
             drawer_body.push_str(&format!(
                 "\n• {} · {} · {} — {}",
                 sanitize_metadata_field(&row.garment_name),
@@ -3843,6 +6316,43 @@ fn apply_opened_project(
         }
     }
     bridge.set_drawer_body(drawer_body.into());
+}
+
+fn sync_active_project_card_in_place(
+    bridge: &AppBridge<'_>,
+    project_id: &ProjectId,
+    stats_text: &str,
+    pending_issue_count: usize,
+    unlocked: bool,
+) {
+    let model = bridge.get_projects_list();
+    let target = project_id.as_str();
+    for idx in 0..model.row_count() {
+        if let Some(mut item) = model.row_data(idx)
+            && item.id.as_str() == target
+            && !item.has_error
+        {
+            item.stats_label = stats_text.into();
+            let (badge, kind) = if pending_issue_count > 0 {
+                (
+                    format!(
+                        "[{}]",
+                        plural(pending_issue_count as u64, "pendência", "pendências")
+                    ),
+                    2,
+                )
+            } else if unlocked {
+                ("[ETAPAS LIBERADAS]".to_string(), 1)
+            } else {
+                ("[AGUARDANDO DEMANDA]".to_string(), 0)
+            };
+            item.status_badge = badge.into();
+            item.status_kind = kind;
+            item.is_active = true;
+            model.set_row_data(idx, item);
+            break;
+        }
+    }
 }
 
 fn clear_active_project_projection(bridge: &AppBridge<'_>) -> bool {
@@ -3856,8 +6366,20 @@ fn clear_active_project_projection(bridge: &AppBridge<'_>) -> bool {
     bridge.set_active_project_import_banner("".into());
     bridge.set_active_project_review_count(0);
     bridge.set_active_project_unresolved_buckets_count(0);
+    bridge.set_active_project_record_count(0);
+    bridge.set_active_project_total_units(0);
+    bridge.set_active_project_garment_count(0);
     bridge.set_active_project_demand_rows(ModelRc::from(Rc::new(
         VecModel::<DemandSummaryRow>::default(),
+    )));
+    bridge.set_demand_pending_issues(ModelRc::from(Rc::new(
+        VecModel::<DemandPendingIssueRow>::default(),
+    )));
+    bridge.set_demand_unresolved_buckets(ModelRc::from(Rc::new(VecModel::<
+        DemandUnresolvedBucketRow,
+    >::default())));
+    bridge.set_demand_virtual_rows(ModelRc::from(Rc::new(
+        VecModel::<DemandVirtualRow>::default(),
     )));
     bridge.set_technical_stages_unlocked(false);
     bridge.set_technical_stage_lock_reason(TECHNICAL_STAGE_LOCK_NO_PROJECT_REASON.into());

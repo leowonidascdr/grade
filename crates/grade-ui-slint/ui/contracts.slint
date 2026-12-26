@@ -199,6 +199,76 @@ export struct DemandSummaryRow {
     needs-review: bool,
 }
 
+export enum DemandConfirmKind {
+    none,
+    remove_garment,
+    delete_variation,
+    delete_record,
+}
+
+export struct DemandVariationChip {
+    id: string,
+    name: string,
+    garment-id: string,
+}
+
+export struct DemandVirtualRow {
+    // 0 = garment block header, 1 = project variations bar, 2 = column header, 3 = record row, 4 = block footer
+    row-kind: int,
+    garment-id: string,
+    garment-name: string,
+    record-id: string,
+    row-number: int,
+    collapsed: bool,
+    rep-kind: int,
+    icon-name: string,
+    image: image,
+    stats-label: string,
+    variations: [DemandVariationChip],
+    name-text: string,
+    number-text: string,
+    group-label: string,
+    group-pending: bool,
+    size-label: string,
+    size-pending: bool,
+    variation-label: string,
+    variation-pending: bool,
+    quantity-text: string,
+    quantity-invalid: bool,
+    status-badge: string,
+    is-ready: bool,
+    is-highlighted: bool,
+    is-last-in-block: bool,
+}
+
+export struct DemandUnresolvedBucketRow {
+    bucket-index: int,
+    source-label: string,
+    record-count: int,
+    total-units: int,
+    stats-label: string,
+    selected-garment-id: string,
+    selected-garment-label: string,
+    can-apply: bool,
+    apply-blocked-reason: string,
+}
+
+export struct DemandPickerOption {
+    id: string,
+    label: string,
+    detail: string,
+    selected: bool,
+    // 0 = normal selection, 1 = clear/none ("Sem variação"), 2 = create+assign unmatched variation
+    action-kind: int,
+}
+
+export struct DemandPendingIssueRow {
+    record-id: string,
+    line-label: string,
+    issue-summary: string,
+    is-unresolved-bucket: bool,
+}
+
 export struct ImportSheetTab {
     index: int,
     name: string,
@@ -254,7 +324,72 @@ export global AppBridge {
     in-out property <string> active-project-import-banner: "";
     in-out property <int> active-project-review-count: 0;
     in-out property <int> active-project-unresolved-buckets-count: 0;
+    in-out property <int> active-project-record-count: 0;
+    in-out property <int> active-project-total-units: 0;
+    in-out property <int> active-project-garment-count: 0;
     in-out property <[DemandSummaryRow]> active-project-demand-rows: [];
+    in-out property <[DemandPendingIssueRow]> demand-pending-issues: [];
+
+    // Stage 1 Demand virtualized list, batch association (LIS-02), variations (LIS-04),
+    // and neutral garment removal (LIS-03) state (UI-06)
+    in-out property <string> demand-error: "";
+    in-out property <bool> demand-busy: false;
+    in-out property <bool> demand-buckets-expanded: true;
+    in-out property <[DemandUnresolvedBucketRow]> demand-unresolved-buckets: [];
+    in-out property <[DemandVirtualRow]> demand-virtual-rows: [];
+    in-out property <int> demand-scroll-target-y-px: 0;
+    in-out property <int> demand-scroll-tick: 0;
+    in-out property <string> demand-focus-record-id: "";
+    // 0=name, 1=number, 2=group, 3=size, 4=variation, 5=quantity
+    in-out property <int> demand-focus-cell: 0;
+    in-out property <int> demand-focus-tick: 0;
+    in-out property <int> demand-modal-focus-tick: 0;
+
+    // Inline contextual cell picker (0=none, 1=group, 2=size, 3=variation, 4=bucket_garment)
+    in-out property <int> demand-cell-picker-kind: 0;
+    in-out property <string> demand-cell-picker-title: "";
+    in-out property <string> demand-cell-picker-subtitle: "";
+    in-out property <string> demand-cell-picker-record-id: "";
+    in-out property <[DemandPickerOption]> demand-cell-picker-options: [];
+
+    // Add variation modal (LIS-04)
+    in-out property <bool> demand-add-variation-open: false;
+    in-out property <string> demand-add-variation-garment-name: "";
+    in-out property <string> demand-add-variation-input: "";
+    in-out property <string> demand-add-variation-error: "";
+
+    // Explicit confirmation modal (LIS-01 delete record, LIS-03 neutral remove garment, LIS-04 delete variation)
+    in-out property <DemandConfirmKind> demand-confirm-kind: DemandConfirmKind.none;
+    in-out property <string> demand-confirm-title: "";
+    in-out property <string> demand-confirm-body: "";
+    in-out property <string> demand-confirm-detail: "";
+    in-out property <string> demand-confirm-action-label: "";
+    in-out property <bool> demand-confirm-is-neutral: false;
+    in-out property <string> demand-confirm-error: "";
+
+    // Add garment to project / associate LIS-02 bucket modal reusing GTreeSearchSelect (LIS-03, CAT-01, CAT-04)
+    in-out property <bool> demand-add-garment-open: false;
+    in-out property <string> demand-add-garment-title: "";
+    in-out property <string> demand-add-garment-subtitle: "";
+    in-out property <bool> demand-add-garment-tree-open: true;
+    in-out property <string> demand-add-garment-tree-query: "";
+    in-out property <[TreeSearchRow]> demand-add-garment-tree-rows: [];
+    in-out property <string> demand-add-garment-selected-id: "";
+    in-out property <string> demand-add-garment-selected-label: "";
+    in-out property <string> demand-add-garment-highlighted-path: "";
+    in-out property <int> demand-add-garment-highlighted-index: -1;
+    in-out property <int> demand-add-garment-highlighted-y-px: 0;
+    in-out property <bool> demand-add-garment-selected-already-in-project: false;
+    in-out property <bool> demand-add-garment-can-confirm: false;
+    in-out property <string> demand-add-garment-confirm-label: "Adicionar ao projeto";
+    in-out property <string> demand-add-garment-blocked-reason: "";
+    in-out property <string> demand-add-garment-error: "";
+    in-out property <bool> demand-add-garment-create-open: false;
+    in-out property <string> demand-add-garment-create-parent-id: "";
+    in-out property <string> demand-add-garment-create-parent-label: "";
+    in-out property <[CatalogMoveDestination]> demand-add-garment-create-sections: [];
+    in-out property <string> demand-add-garment-create-name: "";
+    in-out property <string> demand-add-garment-create-error: "";
     in-out property <bool> technical-stages-unlocked: false;
     in-out property <ActiveStage> active-stage: ActiveStage.demand;
     in-out property <UtilityView> active-utility: UtilityView.projects;
@@ -524,4 +659,53 @@ export global AppBridge {
     callback request-import-escape();
     callback request-import-explain-blocked(string);
     callback request-dismiss-import-banner();
+
+    // Intent callbacks handled in Rust (`workspace_vm.rs` + `demand_vm.rs` — UI-06)
+    callback request-demand-start-manual();
+    callback request-demand-toggle-buckets();
+    callback request-demand-open-bucket-picker(int);
+    callback request-demand-apply-bucket(int);
+    callback request-demand-open-bucket-add-garment(int);
+    callback request-demand-toggle-garment-block(string);
+    callback request-demand-add-record(string);
+    callback request-demand-add-record-shortcut();
+    callback request-demand-record-name-edited(string, string);
+    callback request-demand-record-number-edited(string, string);
+    callback request-demand-record-quantity-edited(string, string);
+    callback request-demand-record-quantity-enter(string, string, bool);
+    callback request-demand-open-group-picker(string);
+    callback request-demand-open-size-picker(string);
+    callback request-demand-open-variation-picker(string);
+    callback request-demand-close-cell-picker();
+    callback request-demand-choose-cell-picker-option(string, int);
+    callback request-demand-request-delete-record(string);
+    callback request-demand-open-add-variation(string);
+    callback request-demand-close-add-variation();
+    callback request-demand-clear-add-variation-error();
+    callback request-demand-confirm-add-variation();
+    callback request-demand-request-delete-variation(string, string);
+    callback request-demand-request-remove-garment(string);
+    callback request-demand-cancel-confirm();
+    callback request-demand-accept-confirm();
+    callback request-demand-open-add-garment();
+    callback request-demand-close-add-garment();
+    callback request-demand-add-garment-escape();
+    callback request-demand-add-garment-explain-blocked(string);
+    callback request-demand-add-garment-create-explain-blocked(string);
+    callback request-demand-add-variation-explain-blocked(string);
+    callback request-demand-confirm-explain-blocked(string);
+    callback request-demand-add-garment-tree-open();
+    callback request-demand-add-garment-tree-close();
+    callback request-demand-add-garment-tree-query(string);
+    callback request-demand-add-garment-tree-clear();
+    callback request-demand-add-garment-tree-move(int);
+    callback request-demand-add-garment-tree-confirm-highlighted();
+    callback request-demand-add-garment-tree-select(string);
+    callback request-demand-add-garment-toggle-create();
+    callback request-demand-add-garment-select-create-parent(string);
+    callback request-demand-add-garment-clear-create-error();
+    callback request-demand-add-garment-confirm-create();
+    callback request-demand-confirm-add-garment();
+    callback request-demand-jump-to-record(string);
+    callback request-demand-dismiss-error();
 }

@@ -7,8 +7,8 @@
 use slint::ComponentHandle;
 
 use crate::{
-    ActiveStage, AppBridge, MainWindow, MotionProfile, StatusPopoverKind, ThemeMode, Tokens,
-    UtilityView,
+    ActiveStage, AppBridge, DemandConfirmKind, MainWindow, MotionProfile, StatusPopoverKind,
+    ThemeMode, Tokens, UtilityView,
 };
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -156,6 +156,9 @@ pub(crate) fn any_modal_open(bridge: &AppBridge<'_>) -> bool {
         || bridge.get_delete_project_dialog_open()
         || bridge.get_catalog_delete_dialog_open()
         || bridge.get_import_dialog_open()
+        || bridge.get_demand_add_garment_open()
+        || bridge.get_demand_add_variation_open()
+        || bridge.get_demand_confirm_kind() != DemandConfirmKind::None
 }
 
 pub(crate) fn clear_notice(bridge: &AppBridge<'_>) {
@@ -176,7 +179,7 @@ pub(crate) fn apply_stage_copy(bridge: &AppBridge<'_>, stage: ActiveStage) {
     let (title, subtitle) = match stage {
         ActiveStage::Demand => (
             "Etapa 1 · Demanda",
-            "Importe planilhas CSV/XLSX com mapeamento sobre amostra ao vivo (IMP-01–03) e acompanhe a demanda contextualizada (TAM-04). Edição inline entra no cartão UI-06.",
+            "Edite registros por vestimenta em lista virtualizada, associe conjuntos importados em lote (LIS-02), gerencie variações do projeto (LIS-04) e acompanhe a demanda (TAM-04).",
         ),
         ActiveStage::Pieces => (
             "Etapa 2 · Peças e Regras",

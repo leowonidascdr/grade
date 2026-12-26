@@ -20,13 +20,15 @@ use grade_core::import::{
     ImportConflictPolicy, ImportError, ImportOutcome, ImportSession, SpreadsheetWorkbook,
 };
 use grade_core::project::{EditorPreference, Project, ProjectDraft, ProjectId, ProjectSummary};
-use grade_core::sizing::DemandStatus;
+use grade_core::records::{RecordId, VariationId};
+use grade_core::sizing::{DemandStatus, SizeGroupId, SizeId};
 use grade_store::{ProjectIndexEntry, StoreError, WorkspaceStore};
 
 use crate::catalog_icons::{
     DecodedThumbnail, build_catalog_thumbnail_map, representation_error_message,
     validate_and_decode_uploaded_image,
 };
+use crate::demand_vm::{format_garment_selection_error, format_record_error};
 use crate::import_vm::{
     MAX_CSV_COLUMNS, MAX_CSV_FILE_BYTES, MAX_CSV_ROWS, ProjectedDemandRow, format_import_error,
     format_xlsx_error,
@@ -282,6 +284,206 @@ pub trait WorkspacePersistencePort: Send + 'static {
             message: "Importação de planilha não suportada neste adaptador.".to_string(),
             refreshed_record_count: None,
         })
+    }
+
+    /// Adds a catalog garment to a project (`LIS-03`, `CAT-01`) and refreshes workspace usage counts.
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if the garment is unknown, already included, or persistence fails.
+    fn add_project_garment(
+        &mut self,
+        _project_id: &ProjectId,
+        _garment_id: &GarmentId,
+        _query: &str,
+    ) -> Result<(OpenedProjectBundle, WorkspaceSnapshot), String> {
+        Err("Inclusão de vestimenta no projeto não suportada neste adaptador.".to_string())
+    }
+
+    /// Neutrally removes a garment from a project (`LIS-03`, `U04`), keeping existing records for
+    /// batch re-association (`LIS-02`) and leaving the shared catalog intact.
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if removal or persistence fails.
+    fn remove_project_garment(
+        &mut self,
+        _project_id: &ProjectId,
+        _garment_id: &GarmentId,
+        _query: &str,
+    ) -> Result<(usize, OpenedProjectBundle, WorkspaceSnapshot), String> {
+        Err("Retirada de vestimenta do projeto não suportada neste adaptador.".to_string())
+    }
+
+    /// Registers a new project-scoped variation on one garment of the project (`LIS-04`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if the name is empty/duplicate or persistence fails.
+    fn add_project_variation(
+        &mut self,
+        _project_id: &ProjectId,
+        _garment_id: &GarmentId,
+        _name: &str,
+    ) -> Result<(VariationId, OpenedProjectBundle), String> {
+        Err("Cadastro de variação no projeto não suportado neste adaptador.".to_string())
+    }
+
+    /// Atomically registers a variation on `garment_id` and assigns it to `record_id` (`LIS-04`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if registration, assignment, or persistence fails.
+    fn add_and_assign_project_variation(
+        &mut self,
+        _project_id: &ProjectId,
+        _garment_id: &GarmentId,
+        _record_id: &RecordId,
+        _name: &str,
+    ) -> Result<(VariationId, OpenedProjectBundle), String> {
+        Err("Cadastro e associação de variação não suportados neste adaptador.".to_string())
+    }
+
+    /// Deletes a variation from a project garment, marking affected records for review (`LIS-04`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if deletion or persistence fails.
+    fn delete_project_variation(
+        &mut self,
+        _project_id: &ProjectId,
+        _garment_id: &GarmentId,
+        _variation_id: &VariationId,
+    ) -> Result<OpenedProjectBundle, String> {
+        Err("Remoção de variação não suportada neste adaptador.".to_string())
+    }
+
+    /// Appends a new record inheriting `garment_id` (`LIS-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if the garment is not in the project or persistence fails.
+    fn add_project_record(
+        &mut self,
+        _project_id: &ProjectId,
+        _garment_id: &GarmentId,
+    ) -> Result<(RecordId, OpenedProjectBundle), String> {
+        Err("Inclusão de linha na demanda não suportada neste adaptador.".to_string())
+    }
+
+    /// Updates a record's optional name (`LIS-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if the record does not exist or persistence fails.
+    fn set_project_record_name(
+        &mut self,
+        _project_id: &ProjectId,
+        _record_id: &RecordId,
+        _name: Option<String>,
+    ) -> Result<OpenedProjectBundle, String> {
+        Err("Edição de nome de linha não suportada neste adaptador.".to_string())
+    }
+
+    /// Updates a record's optional verbatim textual number preserving leading zeros (`LIS-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if the record does not exist or persistence fails.
+    fn set_project_record_number(
+        &mut self,
+        _project_id: &ProjectId,
+        _record_id: &RecordId,
+        _number: Option<String>,
+    ) -> Result<OpenedProjectBundle, String> {
+        Err("Edição de número de linha não suportada neste adaptador.".to_string())
+    }
+
+    /// Updates a record's positive integer quantity (`LIS-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if quantity is `<= 0`/non-integer or persistence fails.
+    fn set_project_record_quantity(
+        &mut self,
+        _project_id: &ProjectId,
+        _record_id: &RecordId,
+        _raw_quantity: &str,
+    ) -> Result<OpenedProjectBundle, String> {
+        Err("Edição de quantidade não suportada neste adaptador.".to_string())
+    }
+
+    /// Updates a record's size group, returning `size_cleared == true` when an existing size was
+    /// cleared for review in the new group (`LIS-01`, `U05`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if group validation or persistence fails.
+    fn set_project_record_group(
+        &mut self,
+        _project_id: &ProjectId,
+        _record_id: &RecordId,
+        _group_id: &SizeGroupId,
+    ) -> Result<(bool, OpenedProjectBundle), String> {
+        Err("Seleção de grupo não suportada neste adaptador.".to_string())
+    }
+
+    /// Updates a record's size within its active size group (`LIS-01`, `PRJ-03`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if size validation or persistence fails.
+    fn set_project_record_size(
+        &mut self,
+        _project_id: &ProjectId,
+        _record_id: &RecordId,
+        _size_id: &SizeId,
+    ) -> Result<OpenedProjectBundle, String> {
+        Err("Seleção de tamanho não suportada neste adaptador.".to_string())
+    }
+
+    /// Updates or clears a record's project-scoped variation (`LIS-04`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if variation validation or persistence fails.
+    fn set_project_record_variation(
+        &mut self,
+        _project_id: &ProjectId,
+        _record_id: &RecordId,
+        _variation_id: Option<&VariationId>,
+    ) -> Result<OpenedProjectBundle, String> {
+        Err("Seleção de variação não suportada neste adaptador.".to_string())
+    }
+
+    /// Deletes a confirmed production record and recalculates counts (`LIS-01`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if deletion or persistence fails.
+    fn delete_project_record(
+        &mut self,
+        _project_id: &ProjectId,
+        _record_id: &RecordId,
+    ) -> Result<OpenedProjectBundle, String> {
+        Err("Remoção de linha não suportada neste adaptador.".to_string())
+    }
+
+    /// Associates a batch of unresolved records (`LIS-02`, `U04`) to `target_garment`, optionally
+    /// adding `target_garment` to the project first when selected/created via catalog search.
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if garment addition, association, or persistence fails.
+    fn associate_project_records_to_garment(
+        &mut self,
+        _project_id: &ProjectId,
+        _record_ids: &[RecordId],
+        _target_garment: &GarmentId,
+        _add_garment_if_missing: bool,
+        _query: &str,
+    ) -> Result<(usize, OpenedProjectBundle, WorkspaceSnapshot), String> {
+        Err("Associação em lote de vestimenta não suportada neste adaptador.".to_string())
     }
 }
 
@@ -1031,6 +1233,250 @@ impl WorkspacePersistencePort for SqliteWorkspacePort {
                 refreshed_record_count: None,
             })?;
         Ok((opened, outcome, snapshot))
+    }
+
+    fn add_project_garment(
+        &mut self,
+        project_id: &ProjectId,
+        garment_id: &GarmentId,
+        query: &str,
+    ) -> Result<(OpenedProjectBundle, WorkspaceSnapshot), String> {
+        let opened = self.mutate_project(project_id, |project, catalog| {
+            project
+                .add_garment(catalog, garment_id)
+                .map_err(|err| format_garment_selection_error(&err))
+        })?;
+        let snapshot = self.load_snapshot(query)?;
+        Ok((opened.1, snapshot))
+    }
+
+    fn remove_project_garment(
+        &mut self,
+        project_id: &ProjectId,
+        garment_id: &GarmentId,
+        query: &str,
+    ) -> Result<(usize, OpenedProjectBundle, WorkspaceSnapshot), String> {
+        let (preserved, opened) = self.mutate_project(project_id, |project, catalog| {
+            let confirmation = project
+                .request_remove_garment(catalog, garment_id)
+                .map_err(|err| format_record_error(&err))?;
+            project
+                .confirm_remove_garment(catalog, confirmation)
+                .map_err(|err| format_record_error(&err))
+        })?;
+        let snapshot = self.load_snapshot(query)?;
+        Ok((preserved, opened, snapshot))
+    }
+
+    fn add_project_variation(
+        &mut self,
+        project_id: &ProjectId,
+        garment_id: &GarmentId,
+        name: &str,
+    ) -> Result<(VariationId, OpenedProjectBundle), String> {
+        self.mutate_project(project_id, |project, _catalog| {
+            project
+                .add_variation(garment_id, name)
+                .map_err(|err| format_record_error(&err))
+        })
+    }
+
+    fn add_and_assign_project_variation(
+        &mut self,
+        project_id: &ProjectId,
+        garment_id: &GarmentId,
+        record_id: &RecordId,
+        name: &str,
+    ) -> Result<(VariationId, OpenedProjectBundle), String> {
+        self.mutate_project(project_id, |project, _catalog| {
+            let variation_id = project
+                .add_variation(garment_id, name)
+                .map_err(|err| format_record_error(&err))?;
+            project
+                .set_record_variation(record_id, Some(&variation_id))
+                .map_err(|err| format_record_error(&err))?;
+            Ok(variation_id)
+        })
+    }
+
+    fn delete_project_variation(
+        &mut self,
+        project_id: &ProjectId,
+        garment_id: &GarmentId,
+        variation_id: &VariationId,
+    ) -> Result<OpenedProjectBundle, String> {
+        let (_, opened) = self.mutate_project(project_id, |project, _catalog| {
+            let confirmation = project
+                .request_delete_variation(garment_id, variation_id)
+                .map_err(|err| format_record_error(&err))?;
+            project
+                .confirm_delete_variation(confirmation)
+                .map_err(|err| format_record_error(&err))?;
+            Ok(())
+        })?;
+        Ok(opened)
+    }
+
+    fn add_project_record(
+        &mut self,
+        project_id: &ProjectId,
+        garment_id: &GarmentId,
+    ) -> Result<(RecordId, OpenedProjectBundle), String> {
+        self.mutate_project(project_id, |project, catalog| {
+            project
+                .add_record(catalog, garment_id)
+                .map_err(|err| format_record_error(&err))
+        })
+    }
+
+    fn set_project_record_name(
+        &mut self,
+        project_id: &ProjectId,
+        record_id: &RecordId,
+        name: Option<String>,
+    ) -> Result<OpenedProjectBundle, String> {
+        let (_, opened) = self.mutate_project(project_id, |project, _catalog| {
+            project
+                .set_record_name(record_id, name)
+                .map_err(|err| format_record_error(&err))
+        })?;
+        Ok(opened)
+    }
+
+    fn set_project_record_number(
+        &mut self,
+        project_id: &ProjectId,
+        record_id: &RecordId,
+        number: Option<String>,
+    ) -> Result<OpenedProjectBundle, String> {
+        let (_, opened) = self.mutate_project(project_id, |project, _catalog| {
+            project
+                .set_record_number(record_id, number)
+                .map_err(|err| format_record_error(&err))
+        })?;
+        Ok(opened)
+    }
+
+    fn set_project_record_quantity(
+        &mut self,
+        project_id: &ProjectId,
+        record_id: &RecordId,
+        raw_quantity: &str,
+    ) -> Result<OpenedProjectBundle, String> {
+        let (_, opened) = self.mutate_project(project_id, |project, _catalog| {
+            project
+                .set_record_quantity(record_id, raw_quantity)
+                .map(|_| ())
+                .map_err(|err| format_record_error(&err))
+        })?;
+        Ok(opened)
+    }
+
+    fn set_project_record_group(
+        &mut self,
+        project_id: &ProjectId,
+        record_id: &RecordId,
+        group_id: &SizeGroupId,
+    ) -> Result<(bool, OpenedProjectBundle), String> {
+        self.mutate_project(project_id, |project, catalog| {
+            project
+                .set_record_group(catalog, record_id, group_id)
+                .map_err(|err| format_record_error(&err))
+        })
+    }
+
+    fn set_project_record_size(
+        &mut self,
+        project_id: &ProjectId,
+        record_id: &RecordId,
+        size_id: &SizeId,
+    ) -> Result<OpenedProjectBundle, String> {
+        let (_, opened) = self.mutate_project(project_id, |project, catalog| {
+            project
+                .set_record_size(catalog, record_id, size_id)
+                .map_err(|err| format_record_error(&err))
+        })?;
+        Ok(opened)
+    }
+
+    fn set_project_record_variation(
+        &mut self,
+        project_id: &ProjectId,
+        record_id: &RecordId,
+        variation_id: Option<&VariationId>,
+    ) -> Result<OpenedProjectBundle, String> {
+        let (_, opened) = self.mutate_project(project_id, |project, _catalog| {
+            project
+                .set_record_variation(record_id, variation_id)
+                .map_err(|err| format_record_error(&err))
+        })?;
+        Ok(opened)
+    }
+
+    fn delete_project_record(
+        &mut self,
+        project_id: &ProjectId,
+        record_id: &RecordId,
+    ) -> Result<OpenedProjectBundle, String> {
+        let (_, opened) = self.mutate_project(project_id, |project, _catalog| {
+            let confirmation = project
+                .request_delete_record(record_id)
+                .map_err(|err| format_record_error(&err))?;
+            project
+                .confirm_delete_record(confirmation)
+                .map_err(|err| format_record_error(&err))?;
+            Ok(())
+        })?;
+        Ok(opened)
+    }
+
+    fn associate_project_records_to_garment(
+        &mut self,
+        project_id: &ProjectId,
+        record_ids: &[RecordId],
+        target_garment: &GarmentId,
+        add_garment_if_missing: bool,
+        query: &str,
+    ) -> Result<(usize, OpenedProjectBundle, WorkspaceSnapshot), String> {
+        let (count, opened) = self.mutate_project(project_id, |project, catalog| {
+            if add_garment_if_missing && !project.garments().contains(target_garment) {
+                project
+                    .add_garment(catalog, target_garment)
+                    .map_err(|err| format_garment_selection_error(&err))?;
+            }
+            project
+                .associate_records_to_garment(catalog, record_ids, target_garment)
+                .map_err(|err| format_record_error(&err))
+        })?;
+        let snapshot = self.load_snapshot(query)?;
+        Ok((count, opened, snapshot))
+    }
+}
+
+impl SqliteWorkspacePort {
+    fn mutate_project<T, F>(
+        &mut self,
+        project_id: &ProjectId,
+        f: F,
+    ) -> Result<(T, OpenedProjectBundle), String>
+    where
+        F: FnOnce(&mut Project, &Catalog) -> Result<T, String>,
+    {
+        let catalog = self
+            .store
+            .global()
+            .load_catalog()
+            .map_err(|err| format!("Falha ao carregar catálogo compartilhado: {err}"))?;
+        let (mut project, approvals) = self
+            .store
+            .open_project(project_id)
+            .map_err(|err| format!("Falha ao abrir projeto para salvar alteração: {err}"))?;
+        let value = f(&mut project, &catalog)?;
+        self.store
+            .save_project(&project, &approvals)
+            .map_err(|err| format!("Falha ao persistir alteração no projeto: {err}"))?;
+        let opened = self.build_opened_bundle(project, &catalog);
+        Ok((value, opened))
     }
 }
 
