@@ -4,6 +4,7 @@
 // & Stage 1 Demand entry), retractable GDrawer (320px), StatusIsland (32px) with popovers,
 // GAboutDialog, and UI-03 project modals (New, Rename, Delete).
 
+import { ListView } from "std-widgets.slint";
 import { Tokens, OsColorScheme, ThemeMode, MotionProfile } from "tokens.slint";
 import {
     ActiveStage,
@@ -17,8 +18,14 @@ import {
     CatalogLevelRow,
     CatalogMoveDestination,
     CatalogSectionListItem,
+    DemandSummaryRow,
     DraftGarmentItem,
     DraftSectionItem,
+    ImportColumnHeader,
+    ImportSampleCell,
+    ImportSampleRow,
+    ImportSheetTab,
+    ImportTargetOption,
     LucideIconOption,
     ProjectListItem,
     SelectedGarmentPill,
@@ -41,6 +48,7 @@ import { EditorView } from "views/editor_view.slint";
 import { ProjectsView } from "views/projects_view.slint";
 import { CatalogView } from "views/catalog_view.slint";
 import { CatalogDeleteDialog } from "views/catalog_delete_dialog.slint";
+import { ImportWizardDialog } from "views/import_wizard_dialog.slint";
 import {
     DeleteProjectDialog,
     NewProjectDialog,
@@ -70,6 +78,12 @@ export {
     CatalogGarmentListItem,
     CatalogLevelRow,
     CatalogMoveDestination,
+    DemandSummaryRow,
+    ImportSheetTab,
+    ImportColumnHeader,
+    ImportSampleCell,
+    ImportSampleRow,
+    ImportTargetOption,
     LucideIconOption,
     AppBridge,
 }
@@ -88,7 +102,8 @@ export component MainWindow inherits Window {
         || AppBridge.new-project-dialog-open
         || AppBridge.rename-project-dialog-open
         || AppBridge.delete-project-dialog-open
-        || AppBridge.catalog-delete-dialog-open;
+        || AppBridge.catalog-delete-dialog-open
+        || AppBridge.import-dialog-open;
     property <int> modal-focus-tick: 0;
 
     public function restore-window-focus() {
@@ -108,6 +123,13 @@ export component MainWindow inherits Window {
 
         key-pressed(event) => {
             if (event.text == Key.Escape) {
+                if (AppBridge.import-dialog-open) {
+                    AppBridge.request-import-escape();
+                    if (!AppBridge.import-dialog-open) {
+                        window-keys.focus();
+                    }
+                    return accept;
+                }
                 if (AppBridge.catalog-delete-dialog-open) {
                     AppBridge.request-catalog-cancel-delete();
                     window-keys.focus();
@@ -345,6 +367,19 @@ export component MainWindow inherits Window {
 
                             if AppBridge.active-utility == UtilityView.none
                                 && AppBridge.active-stage == ActiveStage.demand
+                                && AppBridge.has-active-project: VerticalLayout {
+                                alignment: center;
+                                GButton {
+                                    label: "Importar planilha";
+                                    accessible-name: "Importar planilha CSV ou XLSX";
+                                    variant: ButtonVariant.primary;
+                                    size: ButtonSize.md;
+                                    clicked => { AppBridge.request-open-import-dialog(); }
+                                }
+                            }
+
+                            if AppBridge.active-utility == UtilityView.none
+                                && AppBridge.active-stage == ActiveStage.demand
                                 && !AppBridge.has-active-project: VerticalLayout {
                                 alignment: center;
                                 GButton {
@@ -420,14 +455,29 @@ export component MainWindow inherits Window {
 
                                     VerticalLayout {
                                         alignment: center;
-                                        GButton {
-                                            label: "Entendi";
-                                            accessible-name: "Dispensar aviso de bloqueio";
-                                            variant: ButtonVariant.secondary;
-                                            size: ButtonSize.sm;
-                                            clicked => {
-                                                AppBridge.request-dismiss-notice();
-                                                window-keys.focus();
+                                        HorizontalLayout {
+                                            spacing: Tokens.space-2;
+
+                                            if AppBridge.has-active-project && !AppBridge.technical-stages-unlocked: GButton {
+                                                label: "Importar planilha";
+                                                accessible-name: "Atalho para importar planilha e desbloquear etapas";
+                                                variant: ButtonVariant.primary;
+                                                size: ButtonSize.sm;
+                                                clicked => {
+                                                    AppBridge.request-dismiss-notice();
+                                                    AppBridge.request-open-import-dialog();
+                                                }
+                                            }
+
+                                            GButton {
+                                                label: "Entendi";
+                                                accessible-name: "Dispensar aviso de bloqueio";
+                                                variant: ButtonVariant.secondary;
+                                                size: ButtonSize.sm;
+                                                clicked => {
+                                                    AppBridge.request-dismiss-notice();
+                                                    window-keys.focus();
+                                                }
                                             }
                                         }
                                     }
@@ -908,7 +958,162 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            Rectangle {
+                            if AppBridge.has-active-project && AppBridge.active-project-import-banner != "": Rectangle {
+                                border-radius: Tokens.radius-md;
+                                border-width: 1px;
+                                border-color: Tokens.success-border;
+                                background: Tokens.success-bg;
+
+                                HorizontalLayout {
+                                    padding: Tokens.space-3;
+                                    spacing: Tokens.space-3;
+                                    alignment: space-between;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: "● [IMPORTADO] " + AppBridge.active-project-import-banner;
+                                        font-size: Tokens.font-sm;
+                                        font-weight: 600;
+                                        color: Tokens.success-fg;
+                                        wrap: word-wrap;
+                                        vertical-alignment: center;
+                                    }
+
+                                    GButton {
+                                        label: "Fechar";
+                                        accessible-name: "Fechar aviso de importação concluída";
+                                        variant: ButtonVariant.secondary;
+                                        size: ButtonSize.sm;
+                                        clicked => {
+                                            AppBridge.request-dismiss-import-banner();
+                                            window-keys.focus();
+                                        }
+                                    }
+                                }
+                            }
+
+                            if AppBridge.has-active-project && AppBridge.active-project-demand-rows.length > 0: Rectangle {
+                                vertical-stretch: 1;
+                                min-height: 120px;
+                                border-radius: Tokens.radius-lg;
+                                border-width: 1px;
+                                border-color: Tokens.border-default;
+                                background: Tokens.bg-surface;
+                                clip: true;
+
+                                VerticalLayout {
+                                    padding: Tokens.space-4;
+                                    spacing: Tokens.space-2;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: Tokens.space-2;
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            text: "Demanda contextualizada por vestimenta e grupo (TAM-04)";
+                                            font-size: Tokens.font-md;
+                                            font-weight: 600;
+                                            color: Tokens.text-primary;
+                                            overflow: elide;
+                                        }
+
+                                        if AppBridge.active-project-review-count > 0: Text {
+                                            text: "▲ [REVISÃO] \{AppBridge.active-project-review-count} registro(s) pendente(s)";
+                                            font-size: Tokens.font-xs;
+                                            font-weight: 700;
+                                            color: Tokens.warning-fg;
+                                        }
+                                    }
+
+                                    ListView {
+                                        vertical-stretch: 1;
+
+                                        for row in AppBridge.active-project-demand-rows: Rectangle {
+                                            height: 34px;
+
+                                            VerticalLayout {
+                                                padding-bottom: 4px;
+                                                padding-right: 12px;
+
+                                                Rectangle {
+                                                    vertical-stretch: 1;
+                                                    border-radius: Tokens.radius-sm;
+                                                    border-width: row.needs-review ? 1px : 0px;
+                                                    border-color: row.needs-review ? Tokens.warning-border : transparent;
+                                                    background: row.needs-review ? Tokens.warning-bg : Tokens.bg-subtle;
+
+                                                    HorizontalLayout {
+                                                        padding-left: Tokens.space-3;
+                                                        padding-right: Tokens.space-3;
+                                                        alignment: space-between;
+                                                        spacing: Tokens.space-3;
+
+                                                        Text {
+                                                            horizontal-stretch: 1;
+                                                            min-width: 0px;
+                                                            text: "\{row.garment-name}  ·  \{row.group-label}  ·  Tamanho \{row.size-label}";
+                                                            font-size: Tokens.font-sm;
+                                                            color: Tokens.text-primary;
+                                                            vertical-alignment: center;
+                                                            overflow: elide;
+                                                        }
+
+                                                        HorizontalLayout {
+                                                            spacing: Tokens.space-2;
+                                                            alignment: end;
+
+                                                            if row.needs-review: Text {
+                                                                text: "▲ [Revisão]";
+                                                                font-size: Tokens.font-xs;
+                                                                font-weight: 700;
+                                                                color: Tokens.warning-fg;
+                                                                vertical-alignment: center;
+                                                            }
+
+                                                            Text {
+                                                                text: row.stats-label;
+                                                                font-size: Tokens.font-xs;
+                                                                font-family: "monospace";
+                                                                font-weight: 600;
+                                                                color: Tokens.text-secondary;
+                                                                vertical-alignment: center;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if AppBridge.has-active-project
+                                && AppBridge.active-project-demand-rows.length == 0
+                                && AppBridge.active-project-review-count > 0: Rectangle {
+                                border-radius: Tokens.radius-md;
+                                border-width: 1px;
+                                border-color: Tokens.warning-border;
+                                background: Tokens.warning-bg;
+
+                                HorizontalLayout {
+                                    padding: Tokens.space-3;
+                                    spacing: Tokens.space-2;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: "▲ [REVISÃO] \{AppBridge.active-project-review-count} registro(s) importado(s) aguardam associação de vestimenta/grupo ou correção de quantidade (\{AppBridge.active-project-unresolved-buckets-count} conjunto(s) sem vestimenta). A lista editável e associação em lote entram no cartão UI-06.";
+                                        font-size: Tokens.font-sm;
+                                        color: Tokens.warning-fg;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            if !AppBridge.has-active-project || AppBridge.active-project-demand-rows.length == 0: Rectangle {
                                 vertical-stretch: 1;
                             }
                         }
@@ -1105,6 +1310,68 @@ export component MainWindow inherits Window {
             cancel => {
                 AppBridge.request-catalog-cancel-delete();
                 window-keys.focus();
+            }
+        }
+
+        if AppBridge.import-dialog-open: ImportWizardDialog {
+            width: 100%;
+            height: 100%;
+            step: AppBridge.import-step;
+            busy: AppBridge.import-busy;
+            committing: AppBridge.import-committing;
+            file-path <=> AppBridge.import-file-path;
+            error-message: AppBridge.import-error;
+            has-session: AppBridge.import-has-session;
+            source-name: AppBridge.import-source-name;
+            source-format: AppBridge.import-source-format;
+            total-rows: AppBridge.import-total-rows;
+            sample-caption: AppBridge.import-sample-caption;
+            sheets: AppBridge.import-sheets;
+            columns: AppBridge.import-columns;
+            sample-rows: AppBridge.import-sample-rows;
+            editing-column: AppBridge.import-editing-column;
+            editing-column-label: AppBridge.import-editing-column-label;
+            target-options: AppBridge.import-target-options;
+            target-conflict-open: AppBridge.import-target-conflict-open;
+            target-conflict-message: AppBridge.import-target-conflict-message;
+            can-confirm: AppBridge.import-can-confirm;
+            confirm-blocked-reason: AppBridge.import-confirm-blocked-reason;
+            size-status-label: AppBridge.import-size-status-label;
+            size-mapped: AppBridge.import-size-mapped;
+            totals-summary: AppBridge.import-totals-summary;
+            quantity-notice: AppBridge.import-quantity-notice;
+            quantity-has-warning: AppBridge.import-quantity-has-warning;
+            leading-zero-notice: AppBridge.import-leading-zero-notice;
+            context-warning: AppBridge.import-context-warning;
+            has-existing-records: AppBridge.import-has-existing-records;
+            existing-record-count: AppBridge.import-existing-record-count;
+            conflict-policy: AppBridge.import-conflict-policy;
+            focus-tick: AppBridge.import-focus-tick;
+            set-step(s) => { AppBridge.request-import-set-step(s); }
+            file-path-edited(p) => { AppBridge.request-import-file-path-edited(p); }
+            load-file => { AppBridge.request-import-load-file(); }
+            select-sheet(idx) => { AppBridge.request-import-select-sheet(idx); }
+            open-column-picker(idx) => { AppBridge.request-import-open-column-picker(idx); }
+            close-column-picker => { AppBridge.request-import-close-column-picker(); }
+            choose-target(code) => { AppBridge.request-import-choose-target(code); }
+            confirm-move-target => { AppBridge.request-import-confirm-move-target(); }
+            cancel-move-target => { AppBridge.request-import-cancel-move-target(); }
+            set-conflict-policy(pol) => { AppBridge.request-import-set-conflict-policy(pol); }
+            confirm => { AppBridge.request-import-confirm(); }
+            cancel => {
+                AppBridge.request-close-import-dialog();
+                if (!AppBridge.import-dialog-open) {
+                    window-keys.focus();
+                }
+            }
+            escape-requested => {
+                AppBridge.request-import-escape();
+                if (!AppBridge.import-dialog-open) {
+                    window-keys.focus();
+                }
+            }
+            explain-blocked(reason) => {
+                AppBridge.request-import-explain-blocked(reason);
             }
         }
     }

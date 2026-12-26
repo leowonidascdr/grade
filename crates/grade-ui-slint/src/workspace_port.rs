@@ -16,12 +16,20 @@ use grade_core::catalog::{
     MAX_REPRESENTATION_IMAGE_BYTES, SectionCreationDraft, SectionEditDraft, SectionId,
     normalize_search_key,
 };
+use grade_core::import::{
+    ImportConflictPolicy, ImportError, ImportOutcome, ImportSession, SpreadsheetWorkbook,
+};
 use grade_core::project::{EditorPreference, Project, ProjectDraft, ProjectId, ProjectSummary};
+use grade_core::sizing::DemandStatus;
 use grade_store::{ProjectIndexEntry, StoreError, WorkspaceStore};
 
 use crate::catalog_icons::{
     DecodedThumbnail, build_catalog_thumbnail_map, representation_error_message,
     validate_and_decode_uploaded_image,
+};
+use crate::import_vm::{
+    MAX_CSV_COLUMNS, MAX_CSV_FILE_BYTES, MAX_CSV_ROWS, ProjectedDemandRow, format_import_error,
+    format_xlsx_error,
 };
 
 /// Environment variable allowing an explicit absolute directory for Grade local SQLite persistence.
@@ -66,6 +74,17 @@ pub struct OpenedProjectBundle {
     pub project: Project,
     pub summary: ProjectSummary,
     pub garment_names: Vec<String>,
+    pub demand_rows: Vec<ProjectedDemandRow>,
+    pub unresolved_garment_buckets_count: usize,
+}
+
+/// Failure details returned when committing an import fails on the worker thread.
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ImportCommitFailure {
+    pub message: String,
+    /// Populated when SQLite reports existing records so the UI can immediately reveal
+    /// the Append vs. Replace selector (`IMP-03` / C1 recovery).
+    pub refreshed_record_count: Option<usize>,
 }
 
 /// Hexagonal persistence port executed exclusively on the background workspace worker thread (§7.3).
@@ -227,6 +246,43 @@ pub trait WorkspacePersistencePort: Send + 'static {
     ) -> Result<(CatalogImage, DecodedThumbnail), String> {
         Err("Carregamento de imagem não suportado neste adaptador.".to_string())
     }
+
+    /// Reads the authoritative shared catalog on the worker thread so the UI never clones
+    /// `Catalog` (and its embedded `CatalogImage` bytes) across threads (`§7.3` / M3).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if reading the catalog fails.
+    fn load_catalog(&mut self) -> Result<Catalog, String> {
+        Ok(Catalog::empty())
+    }
+
+    /// Reads and parses a CSV or XLSX spreadsheet from disk strictly off the UI thread (`IMP-01`, `§7.3`).
+    ///
+    /// # Errors
+    ///
+    /// Returns a clear Portuguese message if the path is invalid, unreadable, unsafe, or has no usable data.
+    fn load_spreadsheet_file(&mut self, _path: &Path) -> Result<ImportSession, String> {
+        Err("Leitura de planilha não suportada neste adaptador.".to_string())
+    }
+
+    /// Applies a validated [`ImportSession`] to the target project and persists atomically in SQLite (`IMP-03`, `U07`, `G`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ImportCommitFailure`] if mapping, conflict policy, or SQLite persistence fails.
+    fn commit_project_import(
+        &mut self,
+        _project_id: &ProjectId,
+        _session: &ImportSession,
+        _policy: Option<ImportConflictPolicy>,
+        _query: &str,
+    ) -> Result<(OpenedProjectBundle, ImportOutcome, WorkspaceSnapshot), ImportCommitFailure> {
+        Err(ImportCommitFailure {
+            message: "Importação de planilha não suportada neste adaptador.".to_string(),
+            refreshed_record_count: None,
+        })
+    }
 }
 
 struct TempWorkspaceDir {
@@ -387,10 +443,37 @@ impl SqliteWorkspacePort {
                     .unwrap_or_else(|| format!("Vestimenta ({})", gid.as_str()))
             })
             .collect();
+        let demand_rows = project
+            .infer_demand(catalog)
+            .into_iter()
+            .map(|entry| {
+                let garment_name = catalog
+                    .garment(&entry.garment_id)
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| format!("Vestimenta ({})", entry.garment_id.as_str()));
+                let group_label = entry
+                    .group_id
+                    .as_ref()
+                    .and_then(|gid| catalog.size_group(&entry.garment_id, gid))
+                    .map(|g| g.name.clone())
+                    .unwrap_or_else(|| "Grupo pendente".to_string());
+                ProjectedDemandRow {
+                    garment_name,
+                    group_label,
+                    size_label: entry.size_label,
+                    record_count: entry.line_count,
+                    total_quantity: entry.total_quantity,
+                    needs_review: matches!(entry.status, DemandStatus::NeedsReview(_)),
+                }
+            })
+            .collect();
+        let unresolved_garment_buckets_count = project.unresolved_garment_buckets().len();
         OpenedProjectBundle {
             project,
             summary,
             garment_names,
+            demand_rows,
+            unresolved_garment_buckets_count,
         }
     }
 
@@ -863,6 +946,209 @@ impl WorkspacePersistencePort for SqliteWorkspacePort {
             .map_err(|err| format!("Falha durante a leitura do arquivo de imagem: {err}"))?;
         validate_and_decode_uploaded_image(bytes)
     }
+
+    fn load_catalog(&mut self) -> Result<Catalog, String> {
+        self.store
+            .global()
+            .load_catalog()
+            .map_err(|err| format!("Falha ao carregar catálogo compartilhado: {err}"))
+    }
+
+    fn load_spreadsheet_file(&mut self, path: &Path) -> Result<ImportSession, String> {
+        let meta = fs::symlink_metadata(path).map_err(|err| match err.kind() {
+            ErrorKind::NotFound => {
+                "Arquivo não encontrado no caminho informado (IMP-01).".to_string()
+            }
+            ErrorKind::PermissionDenied => {
+                "Sem permissão para ler o arquivo informado (IMP-01).".to_string()
+            }
+            _ => format!("Não foi possível acessar a planilha informada: {err}"),
+        })?;
+        if is_symlink_or_reparse(&meta) || !meta.file_type().is_file() {
+            return Err(
+                "Selecione um arquivo regular CSV ou XLSX (pastas e atalhos/symlinks não são permitidos · IMP-01)."
+                    .to_string(),
+            );
+        }
+
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase());
+        match ext.as_deref() {
+            Some("xlsx") => grade_xlsx::open_xlsx(path).map_err(|err| format_xlsx_error(&err)),
+            Some("csv") => read_validated_csv(path, &meta),
+            _ => Err(
+                "Formato não suportado. Escolha uma planilha CSV (.csv) ou Excel (.xlsx) (IMP-01)."
+                    .to_string(),
+            ),
+        }
+    }
+
+    fn commit_project_import(
+        &mut self,
+        project_id: &ProjectId,
+        session: &ImportSession,
+        policy: Option<ImportConflictPolicy>,
+        query: &str,
+    ) -> Result<(OpenedProjectBundle, ImportOutcome, WorkspaceSnapshot), ImportCommitFailure> {
+        let catalog = self
+            .store
+            .global()
+            .load_catalog()
+            .map_err(|err| ImportCommitFailure {
+                message: format!("Falha ao carregar catálogo compartilhado: {err}"),
+                refreshed_record_count: None,
+            })?;
+        let (mut project, approvals) =
+            self.store
+                .open_project(project_id)
+                .map_err(|err| ImportCommitFailure {
+                    message: format!("Falha ao abrir projeto para aplicar importação: {err}"),
+                    refreshed_record_count: None,
+                })?;
+        let existing_count = project.record_count();
+        let outcome = project
+            .apply_import(&catalog, session, policy)
+            .map_err(|err| ImportCommitFailure {
+                message: format_import_error(&err),
+                refreshed_record_count: matches!(err, ImportError::ExistingRecordsRequireDecision)
+                    .then_some(existing_count),
+            })?;
+        if !outcome.cancelled {
+            self.store
+                .save_project(&project, &approvals)
+                .map_err(|err| ImportCommitFailure {
+                    message: format!("Falha ao salvar registros importados no projeto: {err}"),
+                    refreshed_record_count: None,
+                })?;
+        }
+        let opened = self.build_opened_bundle(project, &catalog);
+        let snapshot = self
+            .load_snapshot(query)
+            .map_err(|msg| ImportCommitFailure {
+                message: msg,
+                refreshed_record_count: None,
+            })?;
+        Ok((opened, outcome, snapshot))
+    }
+}
+
+fn read_validated_csv(path: &Path, meta: &fs::Metadata) -> Result<ImportSession, String> {
+    if meta.len() == 0 {
+        return Err(
+            "O arquivo CSV está vazio e não possui linhas utilizáveis (IMP-01).".to_string(),
+        );
+    }
+    if meta.len() > MAX_CSV_FILE_BYTES {
+        return Err(format!(
+            "O arquivo CSV excede o limite de segurança de {} MiB (IMP-01).",
+            MAX_CSV_FILE_BYTES / (1024 * 1024),
+        ));
+    }
+
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Prevent TOCTOU symlink swaps and non-blocking protection against FIFOs (A3).
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+        const OPEN_FLAGS: i32 = 0x20000 | 0x800; // O_NOFOLLOW | O_NONBLOCK
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        const OPEN_FLAGS: i32 = 0x10000 | 0x800; // O_NOFOLLOW | O_NONBLOCK
+        #[cfg(target_os = "macos")]
+        const OPEN_FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
+        #[cfg(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+            ),
+            target_os = "macos"
+        ))]
+        opts.custom_flags(OPEN_FLAGS);
+    }
+    let file = opts.open(path).map_err(|err| {
+        #[cfg(unix)]
+        if matches!(err.raw_os_error(), Some(40 | 62)) {
+            return "Selecione um arquivo regular CSV ou XLSX (pastas e atalhos/symlinks não são permitidos · IMP-01)."
+                .to_string();
+        }
+        format!("Não foi possível abrir o arquivo CSV: {err}")
+    })?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|err| format!("Falha ao verificar metadados do arquivo CSV: {err}"))?;
+    if is_symlink_or_reparse(&opened_meta) || !opened_meta.file_type().is_file() {
+        return Err(
+            "Selecione um arquivo regular CSV ou XLSX (pastas e atalhos/symlinks não são permitidos · IMP-01)."
+                .to_string(),
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.dev(), meta.ino()) != (opened_meta.dev(), opened_meta.ino()) {
+            return Err(
+                "O arquivo CSV foi substituído durante a leitura; tente carregar novamente (IMP-01)."
+                    .to_string(),
+            );
+        }
+    }
+    if opened_meta.len() == 0 {
+        return Err(
+            "O arquivo CSV está vazio e não possui linhas utilizáveis (IMP-01).".to_string(),
+        );
+    }
+    if opened_meta.len() > MAX_CSV_FILE_BYTES {
+        return Err(format!(
+            "O arquivo CSV excede o limite de segurança de {} MiB (IMP-01).",
+            MAX_CSV_FILE_BYTES / (1024 * 1024),
+        ));
+    }
+
+    let mut bytes = Vec::with_capacity(
+        usize::try_from(opened_meta.len())
+            .unwrap_or(65_536)
+            .min(1024 * 1024),
+    );
+    file.take(MAX_CSV_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| format!("Falha durante a leitura do arquivo CSV: {err}"))?;
+    if (bytes.len() as u64) > MAX_CSV_FILE_BYTES {
+        return Err(format!(
+            "O arquivo CSV excede o limite de segurança de {} MiB (IMP-01).",
+            MAX_CSV_FILE_BYTES / (1024 * 1024),
+        ));
+    }
+    let content = String::from_utf8(bytes).map_err(|_| {
+        "O arquivo CSV precisa estar codificado em UTF-8 válido. Converta ou escolha outro arquivo (IMP-01)."
+            .to_string()
+    })?;
+    let source_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("planilha.csv")
+        .to_string();
+    let session = SpreadsheetWorkbook::from_csv(source_name, &content)
+        .map_err(|err| format_import_error(&err))?;
+    if session.headers().len() > MAX_CSV_COLUMNS {
+        return Err(format!(
+            "O arquivo CSV excede o limite de segurança de {MAX_CSV_COLUMNS} colunas (IMP-01)."
+        ));
+    }
+    if session.row_count() > MAX_CSV_ROWS {
+        return Err(format!(
+            "O arquivo CSV excede o limite de segurança de {MAX_CSV_ROWS} linhas (IMP-01)."
+        ));
+    }
+    Ok(session)
 }
 
 pub(crate) fn catalog_error_message(err: &CatalogError) -> String {

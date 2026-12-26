@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -24,6 +25,7 @@ use grade_core::catalog::{
     Catalog, CatalogImage, GarmentCreationDraft, GarmentEditDraft, GarmentId, SectionCreationDraft,
     SectionEditDraft, SectionId,
 };
+use grade_core::import::{ColumnTarget, ImportConflictPolicy, ImportOutcome};
 use grade_core::project::{EditorPreference, ProjectDraft, ProjectId};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
@@ -34,16 +36,21 @@ use crate::catalog_vm::{
     project_tree_search, propose_draft_parent,
 };
 use crate::editor_port::sanitize_metadata_field;
+use crate::import_vm::{
+    ImportPreviewSnapshot, ImportWizardUiState, PendingTargetMove, WorkerImportSession,
+    code_to_target, column_display_label, project_demand_rows, project_import_wizard,
+};
 use crate::shell_vm::{
     TECHNICAL_STAGE_LOCK_NO_PROJECT_REASON, TECHNICAL_STAGE_LOCK_REASON, any_modal_open,
     apply_stage_copy, apply_utility_copy, clear_notice,
 };
 use crate::workspace_port::{
-    OpenedProjectBundle, ProjectCardSummary, WorkspacePersistencePort, WorkspaceSnapshot,
+    ImportCommitFailure, OpenedProjectBundle, ProjectCardSummary, WorkspacePersistencePort,
+    WorkspaceSnapshot,
 };
 use crate::{
-    ActiveStage, AppBridge, DraftGarmentItem, DraftSectionItem, MainWindow, ProjectListItem,
-    SelectedGarmentPill, StatusPopoverKind, UtilityView,
+    ActiveStage, AppBridge, DemandSummaryRow, DraftGarmentItem, DraftSectionItem, MainWindow,
+    ProjectListItem, SelectedGarmentPill, StatusPopoverKind, UtilityView,
 };
 
 enum WorkspaceCommand {
@@ -117,6 +124,32 @@ enum WorkspaceCommand {
         path: PathBuf,
         draft_gen: u64,
     },
+    LoadSpreadsheetFile {
+        path: PathBuf,
+        dialog_gen: u64,
+    },
+    SelectImportSheet {
+        sheet_index: usize,
+        dialog_gen: u64,
+    },
+    SetImportColumnTarget {
+        column_index: usize,
+        target: ColumnTarget,
+        dialog_gen: u64,
+    },
+    MoveImportColumnTarget {
+        from_column: usize,
+        to_column: usize,
+        target: ColumnTarget,
+        dialog_gen: u64,
+    },
+    CommitProjectImport {
+        project_id: ProjectId,
+        policy: Option<ImportConflictPolicy>,
+        dialog_gen: u64,
+        query: String,
+    },
+    DiscardImportSession,
 }
 
 enum WorkspaceEvent {
@@ -170,6 +203,18 @@ enum WorkspaceEvent {
         draft_gen: u64,
         outcome: Result<(CatalogImage, DecodedThumbnail), String>,
     },
+    ImportPreviewUpdated {
+        dialog_gen: u64,
+        advance_to_step2: bool,
+        outcome: Result<ImportPreviewSnapshot, String>,
+    },
+    ProjectImportCommitted {
+        dialog_gen: u64,
+        query: String,
+        outcome:
+            Result<(OpenedProjectBundle, ImportOutcome, WorkspaceSnapshot), ImportCommitFailure>,
+    },
+    ImportSessionDiscarded,
 }
 
 struct SharedWorkspaceRuntime {
@@ -177,6 +222,8 @@ struct SharedWorkspaceRuntime {
     running: bool,
     shutdown: bool,
     inbox: VecDeque<WorkspaceEvent>,
+    /// Shared monotonic generation for `ImportWizardDialog` so superseded commits never run (C1).
+    import_dialog_gen: Arc<AtomicU64>,
 }
 
 struct WorkspaceWorkerGuard {
@@ -217,6 +264,8 @@ struct UiWorkspaceState {
     active_project_id: Option<ProjectId>,
     active_project_name: String,
     active_project_garment_ids: Vec<GarmentId>,
+    active_project_record_count: usize,
+    import_ui: ImportWizardUiState,
     active_query: String,
     rename_target_id: Option<ProjectId>,
     delete_target_id: Option<ProjectId>,
@@ -237,6 +286,8 @@ impl Default for UiWorkspaceState {
             active_project_id: None,
             active_project_name: String::new(),
             active_project_garment_ids: Vec::new(),
+            active_project_record_count: 0,
+            import_ui: ImportWizardUiState::default(),
             active_query: String::new(),
             rename_target_id: None,
             delete_target_id: None,
@@ -315,12 +366,14 @@ pub fn bind_workspace_callbacks(
     window: &MainWindow,
     mut port: Box<dyn WorkspacePersistencePort>,
 ) -> WorkspaceControllerHandle {
+    let import_dialog_gen = Arc::new(AtomicU64::new(0));
     let shared = Arc::new((
         Mutex::new(SharedWorkspaceRuntime {
             queue: VecDeque::new(),
             running: false,
             shutdown: false,
             inbox: VecDeque::new(),
+            import_dialog_gen: Arc::clone(&import_dialog_gen),
         }),
         Condvar::new(),
     ));
@@ -350,6 +403,8 @@ pub fn bind_workspace_callbacks(
     let join_handle = thread::Builder::new()
         .name("grade-workspace-io".to_string())
         .spawn(move || {
+            let mut worker_import: Option<WorkerImportSession> = None;
+            let mut worker_catalog = Catalog::empty();
             loop {
                 let cmd = {
                     let (lock, cvar) = &*worker_shared;
@@ -365,7 +420,13 @@ pub fn bind_workspace_callbacks(
                     cmd
                 };
 
-                let event = execute_workspace_command(port.as_mut(), cmd);
+                let event = execute_workspace_command(
+                    port.as_mut(),
+                    &mut worker_import,
+                    &mut worker_catalog,
+                    &import_dialog_gen,
+                    cmd,
+                );
                 publish_workspace_event(event, &worker_shared, &trigger_for_worker);
             }
         })
@@ -1086,6 +1147,9 @@ pub fn bind_workspace_callbacks(
 
     // Bind UI-04 Shared Hierarchical Catalog & GTreeSearchSelect callbacks.
     bind_catalog_callbacks(window, &shared, &ui_state);
+
+    // Bind UI-05 2-Step CSV/XLSX Spreadsheet Import Wizard callbacks.
+    bind_import_callbacks(window, &shared, &ui_state);
 
     WorkspaceControllerHandle {
         guard: worker_guard,
@@ -1935,6 +1999,691 @@ fn bind_catalog_callbacks(
     }
 }
 
+fn bind_import_callbacks(
+    window: &MainWindow,
+    shared: &Arc<(Mutex<SharedWorkspaceRuntime>, Condvar)>,
+    ui_state: &Rc<RefCell<UiWorkspaceState>>,
+) {
+    // Open 2-step Import Wizard (IMP-01..03)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_open_import_dialog(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                if any_modal_open(&bridge) {
+                    return;
+                }
+                let (existing, in_flight) = {
+                    let mut st = state.borrow_mut();
+                    if st.in_flight_mutation {
+                        bridge.set_stage_notice_title("Operação em andamento".into());
+                        bridge.set_stage_notice_message(
+                            "Aguarde a conclusão da operação anterior no workspace antes de abrir o assistente de importação (IMP-03)."
+                                .into(),
+                        );
+                        return;
+                    }
+                    if st.active_project_id.is_none() {
+                        bridge.set_stage_notice_title("Nenhum projeto ativo".into());
+                        bridge.set_stage_notice_message(
+                            "Crie ou abra um projeto em Projetos antes de importar uma planilha (PRJ-01 / IMP-01)."
+                                .into(),
+                        );
+                        return;
+                    }
+                    st.import_ui.reset_for_open();
+                    sync_shared_import_gen(&shared, st.import_ui.dialog_gen);
+                    (st.active_project_record_count, st.in_flight_mutation)
+                };
+                bridge.set_status_popover(StatusPopoverKind::None);
+                enqueue_workspace_command(&shared, WorkspaceCommand::DiscardImportSession);
+                {
+                    let mut st = state.borrow_mut();
+                    project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                }
+                bump_import_focus_tick(&bridge);
+            });
+    }
+
+    // Cancel / close Import Wizard without side effects (IMP-01 / IMP-03; blocked while committing — C1)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_close_import_dialog(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let closed = {
+                    let mut st = state.borrow_mut();
+                    if st.import_ui.committing {
+                        st.import_ui.error_message =
+                            "Salvando importação no banco de dados. Aguarde a conclusão para evitar inconsistência (IMP-03)."
+                                .to_string();
+                        let existing = st.active_project_record_count;
+                        let in_flight = st.in_flight_mutation;
+                        project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        false
+                    } else {
+                        st.import_ui.close_and_invalidate();
+                        sync_shared_import_gen(&shared, st.import_ui.dialog_gen);
+                        let existing = st.active_project_record_count;
+                        let in_flight = st.in_flight_mutation;
+                        project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        true
+                    }
+                };
+                if closed {
+                    enqueue_workspace_command(&shared, WorkspaceCommand::DiscardImportSession);
+                    window.invoke_restore_window_focus();
+                }
+            });
+    }
+
+    // Layered Escape: cancel target move -> close column picker -> close wizard cleanly (blocked while committing)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_escape(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let (closed, restore_modal_focus) = {
+                    let mut st = state.borrow_mut();
+                    if !st.import_ui.open {
+                        return;
+                    }
+                    if st.import_ui.committing {
+                        st.import_ui.error_message =
+                            "Salvando importação no banco de dados. Aguarde a conclusão para evitar inconsistência (IMP-03)."
+                                .to_string();
+                        let existing = st.active_project_record_count;
+                        let in_flight = st.in_flight_mutation;
+                        project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        (false, false)
+                    } else if st.import_ui.pending_move.is_some() {
+                        st.import_ui.pending_move = None;
+                        let existing = st.active_project_record_count;
+                        let in_flight = st.in_flight_mutation;
+                        project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        (false, true)
+                    } else if st.import_ui.editing_column.is_some() {
+                        st.import_ui.editing_column = None;
+                        let existing = st.active_project_record_count;
+                        let in_flight = st.in_flight_mutation;
+                        project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        (false, true)
+                    } else {
+                        st.import_ui.close_and_invalidate();
+                        sync_shared_import_gen(&shared, st.import_ui.dialog_gen);
+                        let existing = st.active_project_record_count;
+                        let in_flight = st.in_flight_mutation;
+                        project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        (true, false)
+                    }
+                };
+                if closed {
+                    enqueue_workspace_command(&shared, WorkspaceCommand::DiscardImportSession);
+                    window.invoke_restore_window_focus();
+                } else if restore_modal_focus {
+                    bump_import_focus_tick(&bridge);
+                }
+            });
+    }
+
+    // Surface clear inline explanation whenever a blocked wizard button is clicked (zero silent buttons — M2)
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_explain_blocked(move |reason| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let msg = sanitize_metadata_field(reason.as_str());
+                if msg.is_empty() {
+                    return;
+                }
+                let mut st = state.borrow_mut();
+                if !st.import_ui.open {
+                    return;
+                }
+                st.import_ui.error_message = msg;
+                let existing = st.active_project_record_count;
+                let in_flight = st.in_flight_mutation;
+                project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+            });
+    }
+
+    // Switch between Step 1 (Arquivo e aba) and Step 2 (Mapear colunas sobre a amostra)
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_set_step(move |step| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let step_changed = {
+                    let mut st = state.borrow_mut();
+                    if !st.import_ui.open || st.import_ui.busy {
+                        return;
+                    }
+                    let prev_step = st.import_ui.step;
+                    if step == 1 {
+                        st.import_ui.step = 1;
+                        st.import_ui.editing_column = None;
+                        st.import_ui.pending_move = None;
+                        st.import_ui.error_message.clear();
+                    } else if step == 2 {
+                        if st.import_ui.preview.is_some() {
+                            st.import_ui.step = 2;
+                            st.import_ui.error_message.clear();
+                        } else {
+                            st.import_ui.error_message =
+                                "Carregue uma planilha CSV ou XLSX válida antes de avançar (IMP-01)."
+                                    .to_string();
+                        }
+                    }
+                    let existing = st.active_project_record_count;
+                    let in_flight = st.in_flight_mutation;
+                    let changed = st.import_ui.step != prev_step;
+                    project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                    changed
+                };
+                if step_changed {
+                    bump_import_focus_tick(&bridge);
+                }
+            });
+    }
+
+    // Track file path edits and clear stale error banners without overwriting two-way binding (B1)
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_file_path_edited(move |raw| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                {
+                    let mut st = state.borrow_mut();
+                    st.import_ui.file_path_input = raw.to_string();
+                    st.import_ui.path_edited_via_callback = true;
+                    st.import_ui.error_message.clear();
+                }
+                bridge.set_import_error("".into());
+            });
+    }
+
+    // Load CSV/XLSX strictly on the background worker thread (§7.3; zero UI-thread Catalog clone — M3)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_load_file(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let cmd_opt = {
+                    let mut st = state.borrow_mut();
+                    if !st.import_ui.open || st.import_ui.busy {
+                        return;
+                    }
+                    // Honor callback edits first (cursor-safe without mutating the two-way binding
+                    // during typing) while still accepting direct `AppBridge.set_import_file_path` updates (B1).
+                    let path_raw = if st.import_ui.path_edited_via_callback {
+                        st.import_ui.path_edited_via_callback = false;
+                        st.import_ui.file_path_input.clone()
+                    } else {
+                        let bridge_path = bridge.get_import_file_path().to_string();
+                        if !bridge_path.is_empty() {
+                            bridge_path
+                        } else {
+                            st.import_ui.file_path_input.clone()
+                        }
+                    };
+                    let cmd = match validate_file_path(
+                        &path_raw,
+                        "Informe o caminho de uma planilha CSV ou XLSX para carregar (IMP-01).",
+                    ) {
+                        Ok(valid_path) => {
+                            st.import_ui.file_path_input.clone_from(&valid_path);
+                            st.import_ui.error_message.clear();
+                            st.import_ui.editing_column = None;
+                            st.import_ui.pending_move = None;
+                            st.import_ui.set_preview(None);
+                            st.import_ui.busy = true;
+                            let dialog_gen = st.import_ui.dialog_gen;
+                            Some(WorkspaceCommand::LoadSpreadsheetFile {
+                                path: PathBuf::from(valid_path),
+                                dialog_gen,
+                            })
+                        }
+                        Err(msg) => {
+                            st.import_ui.error_message = msg.to_string();
+                            None
+                        }
+                    };
+                    let existing = st.active_project_record_count;
+                    let in_flight = st.in_flight_mutation;
+                    project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                    cmd
+                };
+                if let Some(cmd) = cmd_opt {
+                    enqueue_workspace_command(&shared, cmd);
+                }
+            });
+    }
+
+    // Switch active sheet inside loaded multi-sheet XLSX (IMP-01)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_select_sheet(move |sheet_idx| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let Ok(sheet_index) = usize::try_from(sheet_idx) else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let dialog_gen = {
+                    let mut st = state.borrow_mut();
+                    if !st.import_ui.open || st.import_ui.busy || st.import_ui.preview.is_none() {
+                        return;
+                    }
+                    st.import_ui.busy = true;
+                    st.import_ui.error_message.clear();
+                    st.import_ui.editing_column = None;
+                    st.import_ui.pending_move = None;
+                    let existing = st.active_project_record_count;
+                    let in_flight = st.in_flight_mutation;
+                    let dialog_gen = st.import_ui.dialog_gen;
+                    project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                    dialog_gen
+                };
+                enqueue_workspace_command(
+                    &shared,
+                    WorkspaceCommand::SelectImportSheet {
+                        sheet_index,
+                        dialog_gen,
+                    },
+                );
+            });
+    }
+
+    // Open / toggle inline target selector for one spreadsheet column (IMP-02)
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_open_column_picker(move |col_idx| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let Ok(idx) = usize::try_from(col_idx) else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                if !st.import_ui.open || st.import_ui.busy {
+                    return;
+                }
+                let col_count = st
+                    .import_ui
+                    .preview
+                    .as_ref()
+                    .map(|p| p.headers.len())
+                    .unwrap_or(0);
+                if idx >= col_count {
+                    return;
+                }
+                st.import_ui.pending_move = None;
+                st.import_ui.error_message.clear();
+                if st.import_ui.editing_column == Some(idx) {
+                    st.import_ui.editing_column = None;
+                } else {
+                    st.import_ui.editing_column = Some(idx);
+                }
+                let existing = st.active_project_record_count;
+                let in_flight = st.in_flight_mutation;
+                project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+            });
+    }
+
+    // Close column target picker (restores safe modal focus when Fechar seletor unmounts — A1)
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_close_column_picker(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                {
+                    let mut st = state.borrow_mut();
+                    st.import_ui.editing_column = None;
+                    st.import_ui.pending_move = None;
+                    let existing = st.active_project_record_count;
+                    let in_flight = st.in_flight_mutation;
+                    project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                }
+                bump_import_focus_tick(&bridge);
+            });
+    }
+
+    // Choose destination target for editing column (prompts explicit move when occupied — IMP-02)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_choose_target(move |target_code| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let Some(target) = code_to_target(target_code) else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let (cmd_opt, restore_modal_focus) = {
+                    let mut st = state.borrow_mut();
+                    if !st.import_ui.open || st.import_ui.busy {
+                        return;
+                    }
+                    let Some(col_idx) = st.import_ui.editing_column else {
+                        return;
+                    };
+                    let Some(preview) = st.import_ui.preview.as_ref() else {
+                        return;
+                    };
+                    if col_idx >= preview.headers.len() {
+                        return;
+                    }
+                    let occupied_other = if target == ColumnTarget::Ignore {
+                        None
+                    } else {
+                        preview
+                            .mapping
+                            .iter()
+                            .enumerate()
+                            .find(|&(idx, &t)| idx != col_idx && t == target)
+                            .map(|(idx, _)| idx)
+                    };
+                    let cmd = if let Some(other_idx) = occupied_other {
+                        let from_label = column_display_label(&preview.headers, other_idx);
+                        let to_label = column_display_label(&preview.headers, col_idx);
+                        st.import_ui.pending_move = Some(PendingTargetMove {
+                            target,
+                            from_column: other_idx,
+                            from_label,
+                            to_column: col_idx,
+                            to_label,
+                        });
+                        None
+                    } else {
+                        st.import_ui.pending_move = None;
+                        st.import_ui.editing_column = None;
+                        st.import_ui.error_message.clear();
+                        st.import_ui.busy = true;
+                        let dialog_gen = st.import_ui.dialog_gen;
+                        Some(WorkspaceCommand::SetImportColumnTarget {
+                            column_index: col_idx,
+                            target,
+                            dialog_gen,
+                        })
+                    };
+                    let existing = st.active_project_record_count;
+                    let in_flight = st.in_flight_mutation;
+                    project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                    // Picker unmounts both when moving to conflict banner (A4) and when applying directly.
+                    (cmd, true)
+                };
+                if restore_modal_focus {
+                    bump_import_focus_tick(&bridge);
+                }
+                if let Some(cmd) = cmd_opt {
+                    enqueue_workspace_command(&shared, cmd);
+                }
+            });
+    }
+
+    // Confirm moving an exclusive target from another column to the active column (IMP-02)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_confirm_move_target(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let cmd_opt = {
+                    let mut st = state.borrow_mut();
+                    if !st.import_ui.open || st.import_ui.busy {
+                        return;
+                    }
+                    let Some(pending) = st.import_ui.pending_move.take() else {
+                        return;
+                    };
+                    st.import_ui.editing_column = None;
+                    st.import_ui.error_message.clear();
+                    st.import_ui.busy = true;
+                    let dialog_gen = st.import_ui.dialog_gen;
+                    let existing = st.active_project_record_count;
+                    let in_flight = st.in_flight_mutation;
+                    project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                    Some(WorkspaceCommand::MoveImportColumnTarget {
+                        from_column: pending.from_column,
+                        to_column: pending.to_column,
+                        target: pending.target,
+                        dialog_gen,
+                    })
+                };
+                bump_import_focus_tick(&bridge);
+                if let Some(cmd) = cmd_opt {
+                    enqueue_workspace_command(&shared, cmd);
+                }
+            });
+    }
+
+    // Cancel moving an occupied exclusive target (preserves existing mapping & modal focus — A1)
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_cancel_move_target(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                {
+                    let mut st = state.borrow_mut();
+                    st.import_ui.pending_move = None;
+                    let existing = st.active_project_record_count;
+                    let in_flight = st.in_flight_mutation;
+                    project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                }
+                bump_import_focus_tick(&bridge);
+            });
+    }
+
+    // Select conflict policy (0 = Append, 1 = Replace) when project already has records (IMP-03, U07)
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_set_conflict_policy(move |pol| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                if pol != 0 && pol != 1 {
+                    return;
+                }
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                if !st.import_ui.open || st.import_ui.busy {
+                    return;
+                }
+                st.import_ui.conflict_policy = pol;
+                st.import_ui.error_message.clear();
+                let existing = st.active_project_record_count;
+                let in_flight = st.in_flight_mutation;
+                project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+            });
+    }
+
+    // Confirm import: validate mapping, commit atomically to SQLite off-UI-thread (IMP-02, IMP-03, C1)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_import_confirm(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let cmd_opt = {
+                    let mut st = state.borrow_mut();
+                    if !st.import_ui.open {
+                        return;
+                    }
+                    if st.import_ui.committing {
+                        st.import_ui.error_message =
+                            "Salvando importação no banco de dados. Aguarde a conclusão."
+                                .to_string();
+                        let existing = st.active_project_record_count;
+                        let in_flight = st.in_flight_mutation;
+                        project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        return;
+                    }
+                    if st.import_ui.busy || st.in_flight_mutation {
+                        st.import_ui.error_message =
+                            "Aguarde a conclusão da operação em andamento antes de confirmar."
+                                .to_string();
+                        let existing = st.active_project_record_count;
+                        let in_flight = st.in_flight_mutation;
+                        project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        return;
+                    }
+                    let Some(project_id) = st.active_project_id.clone() else {
+                        st.import_ui.error_message =
+                            "Nenhum projeto ativo para receber a importação.".to_string();
+                        let existing = st.active_project_record_count;
+                        let in_flight = st.in_flight_mutation;
+                        project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        return;
+                    };
+                    let Some(preview) = st.import_ui.preview.as_ref() else {
+                        st.import_ui.error_message =
+                            "Carregue uma planilha CSV ou XLSX válida antes de confirmar (IMP-01)."
+                                .to_string();
+                        let existing = st.active_project_record_count;
+                        let in_flight = st.in_flight_mutation;
+                        project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        return;
+                    };
+                    if let Some(mapping_err) = preview.mapping_error.clone() {
+                        st.import_ui.error_message = mapping_err;
+                        let existing = st.active_project_record_count;
+                        let in_flight = st.in_flight_mutation;
+                        project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        return;
+                    }
+                    let policy = if st.active_project_record_count > 0 {
+                        Some(if st.import_ui.conflict_policy == 1 {
+                            ImportConflictPolicy::Replace
+                        } else {
+                            ImportConflictPolicy::Append
+                        })
+                    } else {
+                        None
+                    };
+                    st.in_flight_mutation = true;
+                    st.import_ui.busy = true;
+                    st.import_ui.committing = true;
+                    st.import_ui.error_message.clear();
+                    st.import_ui.editing_column = None;
+                    st.import_ui.pending_move = None;
+                    let dialog_gen = st.import_ui.dialog_gen;
+                    let query = st.active_query.clone();
+                    let existing = st.active_project_record_count;
+                    project_import_wizard(&bridge, &mut st.import_ui, existing, true);
+                    Some(WorkspaceCommand::CommitProjectImport {
+                        project_id,
+                        policy,
+                        dialog_gen,
+                        query,
+                    })
+                };
+                if let Some(cmd) = cmd_opt {
+                    bridge.set_projects_busy(true);
+                    enqueue_workspace_command(&shared, cmd);
+                }
+            });
+    }
+
+    // Dismiss post-import success banner on Stage 1 Demand
+    {
+        let weak = window.as_weak();
+        window
+            .global::<AppBridge>()
+            .on_request_dismiss_import_banner(move || {
+                if let Some(window) = weak.upgrade() {
+                    window
+                        .global::<AppBridge>()
+                        .set_active_project_import_banner("".into());
+                }
+            });
+    }
+}
+
+fn bump_import_focus_tick(bridge: &AppBridge<'_>) {
+    bridge.set_import_focus_tick(bridge.get_import_focus_tick().wrapping_add(1));
+}
+
+fn sync_shared_import_gen(shared: &Arc<(Mutex<SharedWorkspaceRuntime>, Condvar)>, dialog_gen: u64) {
+    let (lock, _) = &**shared;
+    let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    guard.import_dialog_gen.store(dialog_gen, Ordering::SeqCst);
+}
+
 fn select_garment_from_tree_search(
     bridge: &AppBridge<'_>,
     catalog: &Catalog,
@@ -1987,6 +2736,9 @@ fn lookup_ui_state_slot(id: u64) -> Option<Rc<RefCell<UiWorkspaceState>>> {
 
 fn execute_workspace_command(
     port: &mut dyn WorkspacePersistencePort,
+    worker_import: &mut Option<WorkerImportSession>,
+    worker_catalog: &mut Catalog,
+    import_dialog_gen: &AtomicU64,
     cmd: WorkspaceCommand,
 ) -> WorkspaceEvent {
     match cmd {
@@ -2231,6 +2983,143 @@ fn execute_workspace_command(
                 };
             WorkspaceEvent::CatalogImageLoaded { draft_gen, outcome }
         }
+        WorkspaceCommand::LoadSpreadsheetFile { path, dialog_gen } => {
+            *worker_import = None;
+            let source_format = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_uppercase())
+                .filter(|e| e == "CSV" || e == "XLSX")
+                .unwrap_or_else(|| "PLANILHA".to_string());
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                let catalog = port.load_catalog()?;
+                let session = port.load_spreadsheet_file(&path)?;
+                let loaded = WorkerImportSession::from_loaded(session, source_format);
+                let preview = loaded.build_preview(&catalog);
+                Ok((loaded, catalog, preview))
+            })) {
+                Ok(Ok((loaded, catalog, preview))) => {
+                    *worker_catalog = catalog;
+                    *worker_import = Some(loaded);
+                    Ok(preview)
+                }
+                Ok(Err(err)) => Err(err),
+                Err(_) => Err("Erro interno inesperado ao ler a planilha selecionada.".to_string()),
+            };
+            WorkspaceEvent::ImportPreviewUpdated {
+                dialog_gen,
+                advance_to_step2: true,
+                outcome,
+            }
+        }
+        WorkspaceCommand::SelectImportSheet {
+            sheet_index,
+            dialog_gen,
+        } => {
+            let outcome = match worker_import.as_mut() {
+                None => Err("Nenhuma planilha carregada para trocar de aba (IMP-01).".to_string()),
+                Some(session) => match catch_unwind(AssertUnwindSafe(|| {
+                    session.select_sheet(sheet_index)?;
+                    Ok(session.build_preview(worker_catalog))
+                })) {
+                    Ok(res) => res,
+                    Err(_) => Err("Erro interno inesperado ao trocar de aba.".to_string()),
+                },
+            };
+            WorkspaceEvent::ImportPreviewUpdated {
+                dialog_gen,
+                advance_to_step2: false,
+                outcome,
+            }
+        }
+        WorkspaceCommand::SetImportColumnTarget {
+            column_index,
+            target,
+            dialog_gen,
+        } => {
+            let outcome = match worker_import.as_mut() {
+                None => Err("Nenhuma planilha carregada para mapear colunas (IMP-02).".to_string()),
+                Some(session) => match catch_unwind(AssertUnwindSafe(|| {
+                    session.set_column_target(column_index, target)?;
+                    Ok(session.build_preview(worker_catalog))
+                })) {
+                    Ok(res) => res,
+                    Err(_) => Err("Erro interno inesperado ao mapear coluna.".to_string()),
+                },
+            };
+            WorkspaceEvent::ImportPreviewUpdated {
+                dialog_gen,
+                advance_to_step2: false,
+                outcome,
+            }
+        }
+        WorkspaceCommand::MoveImportColumnTarget {
+            from_column,
+            to_column,
+            target,
+            dialog_gen,
+        } => {
+            let outcome = match worker_import.as_mut() {
+                None => Err("Nenhuma planilha carregada para mover destino (IMP-02).".to_string()),
+                Some(session) => match catch_unwind(AssertUnwindSafe(|| {
+                    session.move_column_target(from_column, to_column, target)?;
+                    Ok(session.build_preview(worker_catalog))
+                })) {
+                    Ok(res) => res,
+                    Err(_) => {
+                        Err("Erro interno inesperado ao mover destino de coluna.".to_string())
+                    }
+                },
+            };
+            WorkspaceEvent::ImportPreviewUpdated {
+                dialog_gen,
+                advance_to_step2: false,
+                outcome,
+            }
+        }
+        WorkspaceCommand::CommitProjectImport {
+            project_id,
+            policy,
+            dialog_gen,
+            query,
+        } => {
+            let outcome = if import_dialog_gen.load(Ordering::SeqCst) != dialog_gen {
+                Err(ImportCommitFailure {
+                    message: "Importação cancelada antes da gravação (IMP-03).".to_string(),
+                    refreshed_record_count: None,
+                })
+            } else {
+                match worker_import.as_ref() {
+                    None => Err(ImportCommitFailure {
+                        message: "Nenhuma planilha carregada para confirmar importação (IMP-01)."
+                            .to_string(),
+                        refreshed_record_count: None,
+                    }),
+                    Some(loaded) => match catch_unwind(AssertUnwindSafe(|| {
+                        port.commit_project_import(&project_id, loaded.session(), policy, &query)
+                    })) {
+                        Ok(res) => res,
+                        Err(_) => Err(ImportCommitFailure {
+                            message: "Erro interno inesperado ao salvar registros importados."
+                                .to_string(),
+                            refreshed_record_count: None,
+                        }),
+                    },
+                }
+            };
+            if outcome.is_ok() {
+                *worker_import = None;
+            }
+            WorkspaceEvent::ProjectImportCommitted {
+                dialog_gen,
+                query,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DiscardImportSession => {
+            *worker_import = None;
+            WorkspaceEvent::ImportSessionDiscarded
+        }
     }
 }
 
@@ -2263,6 +3152,7 @@ fn drain_events_onto_window(
     let bridge = window.global::<AppBridge>();
     let mut should_restore_focus = false;
     let mut refresh_query_needed: Option<String> = None;
+    let mut discard_import_session = false;
 
     for event in events {
         match event {
@@ -2415,6 +3305,15 @@ fn drain_events_onto_window(
                                 st.active_project_id = None;
                                 st.active_project_name.clear();
                                 st.active_project_garment_ids.clear();
+                                st.active_project_record_count = 0;
+                                if st.import_ui.open {
+                                    st.import_ui.close_and_invalidate();
+                                    sync_shared_import_gen(shared, st.import_ui.dialog_gen);
+                                    let in_flight = st.in_flight_mutation;
+                                    project_import_wizard(&bridge, &mut st.import_ui, 0, in_flight);
+                                    discard_import_session = true;
+                                    should_restore_focus = true;
+                                }
                                 true
                             } else {
                                 false
@@ -2609,7 +3508,160 @@ fn drain_events_onto_window(
                     }
                 }
             }
+            WorkspaceEvent::ImportPreviewUpdated {
+                dialog_gen,
+                advance_to_step2,
+                outcome,
+            } => {
+                let focus_modal = {
+                    let mut st = ui_state.borrow_mut();
+                    if st.import_ui.dialog_gen != dialog_gen || !st.import_ui.open {
+                        continue;
+                    }
+                    let prev_step = st.import_ui.step;
+                    st.import_ui.busy = false;
+                    match outcome {
+                        Ok(preview) => {
+                            st.import_ui.error_message.clear();
+                            st.import_ui.editing_column = None;
+                            st.import_ui.pending_move = None;
+                            st.import_ui.set_preview(Some(preview));
+                            if advance_to_step2 {
+                                st.import_ui.step = 2;
+                            }
+                        }
+                        Err(err) => {
+                            st.import_ui.error_message = sanitize_metadata_field(&err);
+                        }
+                    }
+                    let existing = st.active_project_record_count;
+                    let in_flight = st.in_flight_mutation;
+                    let step_changed = st.import_ui.step != prev_step;
+                    project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                    step_changed
+                };
+                if focus_modal {
+                    bump_import_focus_tick(&bridge);
+                }
+            }
+            WorkspaceEvent::ProjectImportCommitted {
+                dialog_gen,
+                query,
+                outcome,
+            } => {
+                ui_state.borrow_mut().in_flight_mutation = false;
+                let still_current = {
+                    let st = ui_state.borrow();
+                    st.import_ui.dialog_gen == dialog_gen && st.import_ui.open
+                };
+                match outcome {
+                    Ok((opened, import_outcome, snapshot)) => {
+                        let query_matches = ui_state.borrow().active_query == query;
+                        let same_active_project = ui_state.borrow().active_project_id.as_ref()
+                            == Some(opened.project.id());
+                        if same_active_project {
+                            apply_opened_project(&bridge, ui_state, &opened);
+                            if !import_outcome.cancelled {
+                                let imported_count = import_outcome.imported_records.len() as u64;
+                                let added_garments =
+                                    import_outcome.added_project_garments.len() as u64;
+                                let mut banner = format!(
+                                    "Importação aplicada: {} ({} no projeto).",
+                                    plural(
+                                        imported_count,
+                                        "registro importado",
+                                        "registros importados",
+                                    ),
+                                    plural(opened.summary.total_units, "unidade", "unidades"),
+                                );
+                                if added_garments > 0 {
+                                    let integrated_phrase = if added_garments == 1 {
+                                        "1 vestimenta integrada ao projeto.".to_string()
+                                    } else {
+                                        format!(
+                                            "{added_garments} vestimentas integradas ao projeto."
+                                        )
+                                    };
+                                    banner.push(' ');
+                                    banner.push_str(&integrated_phrase);
+                                }
+                                if import_outcome.records_needing_review > 0 {
+                                    let review_phrase =
+                                        if import_outcome.records_needing_review == 1 {
+                                            "1 registro aguarda revisão.".to_string()
+                                        } else {
+                                            format!(
+                                                "{} registros aguardam revisão.",
+                                                import_outcome.records_needing_review
+                                            )
+                                        };
+                                    banner.push(' ');
+                                    banner.push_str(&review_phrase);
+                                }
+                                bridge.set_active_project_import_banner(banner.into());
+                            }
+                        }
+                        apply_snapshot(&bridge, ui_state, snapshot, query_matches);
+                        if still_current {
+                            let mut st = ui_state.borrow_mut();
+                            st.import_ui.close_and_invalidate();
+                            sync_shared_import_gen(shared, st.import_ui.dialog_gen);
+                            let existing = st.active_project_record_count;
+                            let in_flight = st.in_flight_mutation;
+                            project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                            clear_notice(&bridge);
+                            // Navigate to Stage 1 Demand so operator sees the import banner, TAM-04 demand, and review items (M4 / IMP-03).
+                            if same_active_project && !import_outcome.cancelled {
+                                bridge.set_active_utility(UtilityView::None);
+                                bridge.set_active_stage(ActiveStage::Demand);
+                                apply_stage_copy(&bridge, ActiveStage::Demand);
+                            }
+                            should_restore_focus = true;
+                        } else {
+                            let mut st = ui_state.borrow_mut();
+                            st.import_ui.committing = false;
+                            if st.import_ui.open {
+                                let existing = st.active_project_record_count;
+                                let in_flight = st.in_flight_mutation;
+                                project_import_wizard(
+                                    &bridge,
+                                    &mut st.import_ui,
+                                    existing,
+                                    in_flight,
+                                );
+                            }
+                        }
+                        if !query_matches {
+                            refresh_query_needed = Some(ui_state.borrow().active_query.clone());
+                        }
+                    }
+                    Err(failure) => {
+                        let mut st = ui_state.borrow_mut();
+                        if let Some(real_count) = failure.refreshed_record_count {
+                            st.active_project_record_count = real_count;
+                        }
+                        if still_current {
+                            st.import_ui.busy = false;
+                            st.import_ui.committing = false;
+                            st.import_ui.error_message = sanitize_metadata_field(&failure.message);
+                            let existing = st.active_project_record_count;
+                            let in_flight = st.in_flight_mutation;
+                            project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        } else if st.import_ui.open {
+                            st.import_ui.committing = false;
+                            let existing = st.active_project_record_count;
+                            let in_flight = st.in_flight_mutation;
+                            project_import_wizard(&bridge, &mut st.import_ui, existing, in_flight);
+                        }
+                    }
+                }
+            }
+            WorkspaceEvent::ImportSessionDiscarded => {}
         }
+    }
+
+    if discard_import_session {
+        enqueue_workspace_command(shared, WorkspaceCommand::DiscardImportSession);
     }
 
     if let Some(q) = refresh_query_needed {
@@ -2701,11 +3753,17 @@ fn apply_opened_project(
     opened: &OpenedProjectBundle,
 ) {
     let clean_name = sanitize_metadata_field(opened.project.name());
-    {
+    let switched_project = {
         let mut st = ui_state.borrow_mut();
+        let switched = st.active_project_id.as_ref() != Some(opened.project.id());
         st.active_project_id = Some(opened.project.id().clone());
         st.active_project_name.clone_from(&clean_name);
         st.active_project_garment_ids = opened.project.garments().to_vec();
+        st.active_project_record_count = opened.summary.record_count;
+        switched
+    };
+    if switched_project {
+        bridge.set_active_project_import_banner("".into());
     }
 
     let summary = &opened.summary;
@@ -2752,19 +3810,38 @@ fn apply_opened_project(
     // Real PRJ-03 gate computed directly by `grade-core` (`Project::has_sized_records()`).
     bridge.set_technical_stages_unlocked(summary.technical_context_unlocked);
     bridge.set_technical_stage_lock_reason(TECHNICAL_STAGE_LOCK_REASON.into());
+    bridge.set_active_project_review_count(
+        i32::try_from(summary.pending_record_count).unwrap_or(i32::MAX),
+    );
+    bridge.set_active_project_unresolved_buckets_count(
+        i32::try_from(opened.unresolved_garment_buckets_count).unwrap_or(i32::MAX),
+    );
+    project_demand_rows(bridge, &opened.demand_rows);
 
-    // Update GDrawer contextual summary honestly from `ProjectSummary`.
+    // Update GDrawer contextual summary honestly from `ProjectSummary` and `TAM-04` demand.
     bridge.set_drawer_title(format!("Resumo · {clean_name}").into());
-    let drawer_body = if summary.technical_context_unlocked {
+    let mut drawer_body = if summary.technical_context_unlocked {
         format!(
-            "{stats_text}. Etapas técnicas (Peças, Conferência e Produção) liberadas conforme PRJ-03. Pendências abertas: {}.",
-            summary.pending_issue_count(),
+            "{stats_text}. Etapas técnicas (Peças, Conferência e Produção) liberadas conforme PRJ-03. Registros em revisão: {}.",
+            summary.pending_record_count,
         )
     } else {
         format!(
             "{stats_text}. Etapas técnicas bloqueadas até existir ao menos 1 registro com tamanho informado (PRJ-03).",
         )
     };
+    if !opened.demand_rows.is_empty() {
+        drawer_body.push_str("\n\nDemanda contextualizada (TAM-04):");
+        for row in opened.demand_rows.iter().take(12) {
+            drawer_body.push_str(&format!(
+                "\n• {} · {} · {} — {}",
+                sanitize_metadata_field(&row.garment_name),
+                sanitize_metadata_field(&row.group_label),
+                sanitize_metadata_field(&row.size_label),
+                plural(row.total_quantity, "unidade", "unidades"),
+            ));
+        }
+    }
     bridge.set_drawer_body(drawer_body.into());
 }
 
@@ -2776,6 +3853,12 @@ fn clear_active_project_projection(bridge: &AppBridge<'_>) -> bool {
     bridge.set_active_project_editor_label("Sem editor definido".into());
     bridge.set_active_project_stats_label("".into());
     bridge.set_active_project_garments_label("".into());
+    bridge.set_active_project_import_banner("".into());
+    bridge.set_active_project_review_count(0);
+    bridge.set_active_project_unresolved_buckets_count(0);
+    bridge.set_active_project_demand_rows(ModelRc::from(Rc::new(
+        VecModel::<DemandSummaryRow>::default(),
+    )));
     bridge.set_technical_stages_unlocked(false);
     bridge.set_technical_stage_lock_reason(TECHNICAL_STAGE_LOCK_NO_PROJECT_REASON.into());
     bridge.set_active_stage(ActiveStage::Demand);

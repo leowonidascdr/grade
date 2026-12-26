@@ -334,9 +334,52 @@ fn open_xlsx_with_limits(path: &Path, limits: &Limits) -> Result<ImportSession, 
 fn open_validated_file(path: &Path, limits: &Limits) -> Result<File, XlsxError> {
     let meta = fs::symlink_metadata(path).map_err(XlsxError::Io)?;
     validate_regular_metadata(&meta, limits)?;
-    let file = File::open(path).map_err(XlsxError::Io)?;
+
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        opts.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Reject final-component symlinks atomically and prevent blocking on FIFOs.
+        #[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86")))]
+        const OPEN_FLAGS: i32 = 0x20000 | 0x800; // O_NOFOLLOW | O_NONBLOCK
+        #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+        const OPEN_FLAGS: i32 = 0x10000 | 0x800; // O_NOFOLLOW | O_NONBLOCK
+        #[cfg(target_os = "macos")]
+        const OPEN_FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
+        #[cfg(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")
+            ),
+            target_os = "macos"
+        ))]
+        opts.custom_flags(OPEN_FLAGS);
+    }
+
+    let file = opts.open(path).map_err(|err| {
+        #[cfg(unix)]
+        if matches!(err.raw_os_error(), Some(40 | 62)) {
+            // ELOOP on Linux (40) and macOS (62) when O_NOFOLLOW rejects a symlink.
+            return XlsxError::NotARegularFile;
+        }
+        XlsxError::Io(err)
+    })?;
     let opened_meta = file.metadata().map_err(XlsxError::Io)?;
     validate_regular_metadata(&opened_meta, limits)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (meta.dev(), meta.ino()) != (opened_meta.dev(), opened_meta.ino()) {
+            return Err(XlsxError::NotARegularFile);
+        }
+    }
     Ok(file)
 }
 
