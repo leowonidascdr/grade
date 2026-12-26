@@ -11,11 +11,19 @@ import {
     ButtonSize,
     ButtonVariant,
     CapabilityRow,
+    CatalogBreadcrumbItem,
+    CatalogEditorMode,
+    CatalogGarmentListItem,
+    CatalogLevelRow,
+    CatalogMoveDestination,
+    CatalogSectionListItem,
     DraftGarmentItem,
     DraftSectionItem,
+    LucideIconOption,
     ProjectListItem,
     SelectedGarmentPill,
     StatusPopoverKind,
+    TreeSearchRow,
     UiCapabilityStatus,
     UiEditorKind,
     UiSessionState,
@@ -31,6 +39,8 @@ import { SimulationBanner } from "shell/simulation_banner.slint";
 import { GAboutDialog } from "shell/about_dialog.slint";
 import { EditorView } from "views/editor_view.slint";
 import { ProjectsView } from "views/projects_view.slint";
+import { CatalogView } from "views/catalog_view.slint";
+import { CatalogDeleteDialog } from "views/catalog_delete_dialog.slint";
 import {
     DeleteProjectDialog,
     NewProjectDialog,
@@ -48,11 +58,19 @@ export {
     UiSessionState,
     UiCapabilityStatus,
     StatusPopoverKind,
+    CatalogEditorMode,
     CapabilityRow,
     ProjectListItem,
     DraftSectionItem,
     DraftGarmentItem,
     SelectedGarmentPill,
+    TreeSearchRow,
+    CatalogBreadcrumbItem,
+    CatalogSectionListItem,
+    CatalogGarmentListItem,
+    CatalogLevelRow,
+    CatalogMoveDestination,
+    LucideIconOption,
     AppBridge,
 }
 
@@ -69,7 +87,8 @@ export component MainWindow inherits Window {
         AppBridge.about-dialog-open
         || AppBridge.new-project-dialog-open
         || AppBridge.rename-project-dialog-open
-        || AppBridge.delete-project-dialog-open;
+        || AppBridge.delete-project-dialog-open
+        || AppBridge.catalog-delete-dialog-open;
     property <int> modal-focus-tick: 0;
 
     public function restore-window-focus() {
@@ -89,6 +108,11 @@ export component MainWindow inherits Window {
 
         key-pressed(event) => {
             if (event.text == Key.Escape) {
+                if (AppBridge.catalog-delete-dialog-open) {
+                    AppBridge.request-catalog-cancel-delete();
+                    window-keys.focus();
+                    return accept;
+                }
                 if (AppBridge.delete-project-dialog-open) {
                     AppBridge.request-close-delete-project-dialog();
                     window-keys.focus();
@@ -114,6 +138,11 @@ export component MainWindow inherits Window {
                     window-keys.focus();
                     return accept;
                 }
+                if (AppBridge.active-utility == UtilityView.catalog && AppBridge.catalog-tree-search-open) {
+                    AppBridge.request-catalog-tree-search-close();
+                    window-keys.focus();
+                    return accept;
+                }
                 if (AppBridge.drawer-open) {
                     AppBridge.request-close-drawer();
                     window-keys.focus();
@@ -121,6 +150,31 @@ export component MainWindow inherits Window {
                 }
                 if (AppBridge.stage-notice-message != "") {
                     AppBridge.request-dismiss-notice();
+                    return accept;
+                }
+                if (AppBridge.active-utility == UtilityView.catalog
+                    && AppBridge.catalog-editor-mode != CatalogEditorMode.none) {
+                    AppBridge.request-catalog-draft-escape();
+                    return accept;
+                }
+            }
+            if (!root.any-modal-open
+                && window-keys.has-focus
+                && AppBridge.active-utility == UtilityView.catalog
+                && AppBridge.catalog-tree-search-open) {
+                if (event.text == Key.DownArrow) {
+                    AppBridge.request-catalog-tree-search-move(1);
+                    return accept;
+                }
+                if (event.text == Key.UpArrow) {
+                    AppBridge.request-catalog-tree-search-move(-1);
+                    return accept;
+                }
+                if (event.text == Key.Return) {
+                    AppBridge.request-catalog-tree-search-confirm-highlighted();
+                    if (!AppBridge.catalog-tree-search-open) {
+                        window-keys.focus();
+                    }
                     return accept;
                 }
             }
@@ -397,6 +451,74 @@ export component MainWindow inherits Window {
                             open-project(id) => { AppBridge.request-open-project(id); }
                             open-rename-project(id, name) => { AppBridge.request-open-rename-project-dialog(id, name); }
                             open-delete-project(id, name) => { AppBridge.request-open-delete-project-dialog(id, name); }
+                            explain-blocked(title, reason) => { AppBridge.request-blocked-explanation(title, reason); }
+                        }
+
+                        // UI-04 Shared Hierarchical Catalog screen (CAT-01–07, U02–U04; zero CAT-08)
+                        if AppBridge.active-utility == UtilityView.catalog: CatalogView {
+                            vertical-stretch: 1;
+                            tree-search-open: AppBridge.catalog-tree-search-open;
+                            tree-search-query <=> AppBridge.catalog-tree-search-query;
+                            tree-search-rows: AppBridge.catalog-tree-search-rows;
+                            tree-search-selected-label: AppBridge.catalog-tree-search-selected-label;
+                            tree-search-highlighted-path: AppBridge.catalog-tree-search-highlighted-path;
+                            tree-search-highlighted-index: AppBridge.catalog-tree-search-highlighted-index;
+                            tree-search-highlighted-y-px: AppBridge.catalog-tree-search-highlighted-y-px;
+                            breadcrumbs: AppBridge.catalog-breadcrumbs;
+                            full-path-label: AppBridge.catalog-full-path-label;
+                            current-level-title: AppBridge.catalog-current-level-title;
+                            level-summary: AppBridge.catalog-level-summary;
+                            can-go-back: AppBridge.catalog-can-go-back;
+                            level-rows: AppBridge.catalog-level-rows;
+                            busy: AppBridge.projects-busy;
+                            error-message: AppBridge.projects-error;
+                            editor-mode: AppBridge.catalog-editor-mode;
+                            draft-title: AppBridge.catalog-draft-title;
+                            draft-name <=> AppBridge.catalog-draft-name;
+                            draft-dirty: AppBridge.catalog-draft-dirty;
+                            draft-unsaved-warning: AppBridge.catalog-draft-unsaved-warning;
+                            draft-error: AppBridge.catalog-draft-error;
+                            draft-rep-tab: AppBridge.catalog-draft-rep-tab;
+                            draft-rep-kind: AppBridge.catalog-draft-rep-kind;
+                            draft-rep-label: AppBridge.catalog-draft-rep-label;
+                            draft-icon-name: AppBridge.catalog-draft-icon-name;
+                            draft-image: AppBridge.catalog-draft-image;
+                            draft-image-path <=> AppBridge.catalog-draft-image-path;
+                            icon-search-query <=> AppBridge.catalog-icon-search-query;
+                            icon-options: AppBridge.catalog-icon-options;
+                            icon-has-more: AppBridge.catalog-icon-has-more;
+                            icon-total-matches: AppBridge.catalog-icon-total-matches;
+                            draft-parent-label: AppBridge.catalog-draft-parent-label;
+                            move-destinations: AppBridge.catalog-move-destinations;
+                            draft-delete-blocked: AppBridge.catalog-draft-delete-blocked;
+                            draft-delete-blocked-reason: AppBridge.catalog-draft-delete-blocked-reason;
+                            tree-search-open-requested => { AppBridge.request-catalog-tree-search-open(); }
+                            tree-search-close-requested => { AppBridge.request-catalog-tree-search-close(); }
+                            tree-search-query-changed(q) => { AppBridge.request-catalog-tree-search-query(q); }
+                            tree-search-clear => { AppBridge.request-catalog-tree-search-clear(); }
+                            tree-search-move(d) => { AppBridge.request-catalog-tree-search-move(d); }
+                            tree-search-confirm-highlighted => { AppBridge.request-catalog-tree-search-confirm-highlighted(); }
+                            tree-search-select(id) => { AppBridge.request-catalog-tree-search-select(id); }
+                            enter-section(id) => { AppBridge.request-catalog-enter-section(id); }
+                            go-back => { AppBridge.request-catalog-go-back(); }
+                            jump-breadcrumb(id) => { AppBridge.request-catalog-jump-breadcrumb(id); }
+                            retry-load => { AppBridge.request-retry-load-projects(); }
+                            start-create-section => { AppBridge.request-catalog-start-create-section(); }
+                            start-create-garment => { AppBridge.request-catalog-start-create-garment(); }
+                            start-edit-section(id) => { AppBridge.request-catalog-start-edit-section(id); }
+                            start-edit-garment(id) => { AppBridge.request-catalog-start-edit-garment(id); }
+                            draft-name-changed(val) => { AppBridge.request-catalog-draft-name-changed(val); }
+                            draft-set-rep-tab(tab) => { AppBridge.request-catalog-draft-set-rep-tab(tab); }
+                            icon-search-changed(q) => { AppBridge.request-catalog-icon-search(q); }
+                            icon-expand => { AppBridge.request-catalog-icon-expand(); }
+                            draft-select-icon(slug) => { AppBridge.request-catalog-draft-select-icon(slug); }
+                            draft-load-image => { AppBridge.request-catalog-draft-load-image(); }
+                            draft-remove-rep => { AppBridge.request-catalog-draft-remove-rep(); }
+                            draft-select-parent(id) => { AppBridge.request-catalog-draft-select-parent(id); }
+                            draft-save => { AppBridge.request-catalog-draft-save(); }
+                            draft-cancel => { AppBridge.request-catalog-draft-cancel(); }
+                            draft-dismiss-unsaved-warning => { AppBridge.request-catalog-draft-dismiss-unsaved-warning(); }
+                            request-delete => { AppBridge.request-catalog-request-delete(); }
                             explain-blocked(title, reason) => { AppBridge.request-blocked-explanation(title, reason); }
                         }
 
@@ -791,8 +913,9 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        // Remaining milestone placeholders (Catalog UI-04, Measures UI-07, Models/Pieces/Conference/Production UI-08..UI-15)
+                        // Remaining milestone placeholders (Measures UI-07, Models/Pieces/Conference/Production UI-08..UI-15)
                         if AppBridge.active-utility != UtilityView.projects
+                            && AppBridge.active-utility != UtilityView.catalog
                             && AppBridge.active-utility != UtilityView.editor
                             && AppBridge.active-utility != UtilityView.preferences
                             && !(AppBridge.active-utility == UtilityView.none && AppBridge.active-stage == ActiveStage.demand): VerticalLayout {
@@ -965,6 +1088,22 @@ export component MainWindow inherits Window {
             confirm => { AppBridge.request-confirm-delete-project(); }
             cancel => {
                 AppBridge.request-close-delete-project-dialog();
+                window-keys.focus();
+            }
+        }
+
+        if AppBridge.catalog-delete-dialog-open: CatalogDeleteDialog {
+            width: 100%;
+            height: 100%;
+            target-kind: AppBridge.catalog-delete-target-kind;
+            target-name: AppBridge.catalog-delete-target-name;
+            scope-summary: AppBridge.catalog-delete-scope-summary;
+            error-message: AppBridge.catalog-delete-error;
+            busy: AppBridge.projects-busy;
+            focus-tick: root.modal-focus-tick;
+            confirm => { AppBridge.request-catalog-confirm-delete(); }
+            cancel => {
+                AppBridge.request-catalog-cancel-delete();
                 window-keys.focus();
             }
         }

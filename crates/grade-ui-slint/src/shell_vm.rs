@@ -154,6 +154,7 @@ pub(crate) fn any_modal_open(bridge: &AppBridge<'_>) -> bool {
         || bridge.get_new_project_dialog_open()
         || bridge.get_rename_project_dialog_open()
         || bridge.get_delete_project_dialog_open()
+        || bridge.get_catalog_delete_dialog_open()
 }
 
 pub(crate) fn clear_notice(bridge: &AppBridge<'_>) {
@@ -205,7 +206,7 @@ pub(crate) fn apply_utility_copy(bridge: &AppBridge<'_>, view: UtilityView) {
         ),
         UtilityView::Catalog => (
             "Catálogo de Vestimentas",
-            "Árvore compartilhada, busca hierárquica e rascunho transacional entram no cartão UI-04.",
+            "Navegue por nível, busque com preservação de ancestrais, edite em rascunho reversível e proteja exclusões definitivas (CAT-01–07).",
         ),
         UtilityView::Measures => (
             "Tamanhos e Medidas",

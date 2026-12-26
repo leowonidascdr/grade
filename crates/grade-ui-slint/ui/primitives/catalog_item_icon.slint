@@ -1,0 +1,90 @@
+// ui/primitives/catalog_item_icon.slint
+// Renders a saved catalog item's visual representation (CAT-05):
+// - rep-kind == 2: custom uploaded PNG/JPEG/WebP thumbnail (clamped <= 48x48)
+// - rep-kind == 1: free Lucide vector icon tinted cleanly for Light & Dark themes
+// - rep-kind == 0: default section (folder) or garment (shirt) icon
+
+import { Tokens } from "../tokens.slint";
+
+export component CatalogItemIcon inherits Rectangle {
+    in property <int> rep-kind: 0;
+    in property <string> icon-name: "";
+    in property <image> custom-image;
+    in property <bool> is-section: false;
+    in property <color> tint: Tokens.text-secondary;
+    in property <length> icon-size: 16px;
+    in property <length> box-size: 22px;
+
+    width: root.box-size;
+    height: root.box-size;
+    border-radius: 4px;
+    border-width: root.rep-kind == 2 ? 1px : 0px;
+    border-color: Tokens.border-default;
+    background: root.rep-kind == 2 ? Tokens.bg-subtle : transparent;
+    clip: true;
+
+    function resolve-lucide(slug: string) -> image {
+        if (slug == "shirt") { return @image-url("../icons/shirt.svg"); }
+        if (slug == "tag") { return @image-url("../icons/tag.svg"); }
+        if (slug == "folder") { return @image-url("../icons/folder.svg"); }
+        if (slug == "layers") { return @image-url("../icons/layers.svg"); }
+        if (slug == "shield") { return @image-url("../icons/shield.svg"); }
+        if (slug == "trophy") { return @image-url("../icons/trophy.svg"); }
+        if (slug == "award") { return @image-url("../icons/award.svg"); }
+        if (slug == "star") { return @image-url("../icons/star.svg"); }
+        if (slug == "flame") { return @image-url("../icons/flame.svg"); }
+        if (slug == "zap") { return @image-url("../icons/zap.svg"); }
+        if (slug == "crown") { return @image-url("../icons/crown.svg"); }
+        if (slug == "heart") { return @image-url("../icons/heart.svg"); }
+        if (slug == "sun") { return @image-url("../icons/sun.svg"); }
+        if (slug == "snowflake") { return @image-url("../icons/snowflake.svg"); }
+        if (slug == "wind") { return @image-url("../icons/wind.svg"); }
+        if (slug == "users") { return @image-url("../icons/users.svg"); }
+        if (slug == "user") { return @image-url("../icons/user.svg"); }
+        if (slug == "package") { return @image-url("../icons/package.svg"); }
+        if (slug == "scissors") { return @image-url("../icons/scissors.svg"); }
+        if (slug == "palette") { return @image-url("../icons/palette.svg"); }
+        if (slug == "bookmark") { return @image-url("../icons/bookmark.svg"); }
+        if (slug == "grid") { return @image-url("../icons/grid.svg"); }
+        if (slug == "sparkles") { return @image-url("../icons/sparkles.svg"); }
+        if (slug == "ruler") { return @image-url("../icons/ruler.svg"); }
+        if (slug == "book") { return @image-url("../icons/book.svg"); }
+        return @image-url("../icons/tag.svg");
+    }
+
+    if root.rep-kind == 2 && root.custom-image.width > 0: Image {
+        width: parent.width - 2px;
+        height: parent.height - 2px;
+        x: 1px;
+        y: 1px;
+        source: root.custom-image;
+        image-fit: contain;
+    }
+
+    if root.rep-kind == 2 && root.custom-image.width == 0: Image {
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: @image-url("../icons/image.svg");
+        colorize: root.tint;
+    }
+
+    if root.rep-kind == 1: Image {
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.resolve-lucide(root.icon-name);
+        colorize: root.tint;
+    }
+
+    if root.rep-kind == 0: Image {
+        width: root.icon-size;
+        height: root.icon-size;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        source: root.is-section ? @image-url("../icons/folder.svg") : @image-url("../icons/shirt.svg");
+        colorize: root.tint;
+    }
+}

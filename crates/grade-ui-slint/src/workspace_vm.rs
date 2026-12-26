@@ -14,15 +14,25 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use grade_core::catalog::{Catalog, GarmentId, SectionId};
+use grade_core::catalog::{
+    Catalog, CatalogImage, GarmentCreationDraft, GarmentEditDraft, GarmentId, SectionCreationDraft,
+    SectionEditDraft, SectionId,
+};
 use grade_core::project::{EditorPreference, ProjectDraft, ProjectId};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
+use crate::catalog_icons::{DecodedThumbnail, project_representation_cached};
+use crate::catalog_vm::{
+    CatalogDeleteTarget, CatalogDraftState, CatalogUiState, evaluate_delete_guard,
+    move_tree_search_highlight_in_place, project_catalog_view, project_draft_panel,
+    project_tree_search, propose_draft_parent,
+};
 use crate::editor_port::sanitize_metadata_field;
 use crate::shell_vm::{
     TECHNICAL_STAGE_LOCK_NO_PROJECT_REASON, TECHNICAL_STAGE_LOCK_REASON, any_modal_open,
@@ -73,6 +83,40 @@ enum WorkspaceCommand {
         dialog_gen: u64,
         query: String,
     },
+    CreateCatalogSectionDraft {
+        draft: SectionCreationDraft,
+        draft_gen: u64,
+        query: String,
+    },
+    CreateCatalogGarmentDraft {
+        draft: GarmentCreationDraft,
+        draft_gen: u64,
+        query: String,
+    },
+    SaveCatalogSectionEdit {
+        draft: SectionEditDraft,
+        draft_gen: u64,
+        query: String,
+    },
+    SaveCatalogGarmentEdit {
+        draft: GarmentEditDraft,
+        draft_gen: u64,
+        query: String,
+    },
+    DeleteCatalogSection {
+        section_id: SectionId,
+        delete_gen: u64,
+        query: String,
+    },
+    DeleteCatalogGarment {
+        garment_id: GarmentId,
+        delete_gen: u64,
+        query: String,
+    },
+    LoadCatalogImage {
+        path: PathBuf,
+        draft_gen: u64,
+    },
 }
 
 enum WorkspaceEvent {
@@ -111,6 +155,20 @@ enum WorkspaceEvent {
         dialog_gen: u64,
         query: String,
         outcome: Result<(GarmentId, WorkspaceSnapshot), String>,
+    },
+    CatalogDraftSaved {
+        draft_gen: u64,
+        query: String,
+        outcome: Result<WorkspaceSnapshot, String>,
+    },
+    CatalogItemDeleted {
+        delete_gen: u64,
+        query: String,
+        outcome: Result<WorkspaceSnapshot, String>,
+    },
+    CatalogImageLoaded {
+        draft_gen: u64,
+        outcome: Result<(CatalogImage, DecodedThumbnail), String>,
     },
 }
 
@@ -153,10 +211,12 @@ impl Drop for WorkspaceWorkerGuard {
 /// without performing any disk I/O on the UI thread.
 struct UiWorkspaceState {
     catalog: Catalog,
+    catalog_ui: CatalogUiState,
     draft: ProjectDraft,
     draft_section_stack: Vec<SectionId>,
     active_project_id: Option<ProjectId>,
     active_project_name: String,
+    active_project_garment_ids: Vec<GarmentId>,
     active_query: String,
     rename_target_id: Option<ProjectId>,
     delete_target_id: Option<ProjectId>,
@@ -171,10 +231,12 @@ impl Default for UiWorkspaceState {
     fn default() -> Self {
         Self {
             catalog: Catalog::empty(),
+            catalog_ui: CatalogUiState::default(),
             draft: ProjectDraft::new(""),
             draft_section_stack: Vec::new(),
             active_project_id: None,
             active_project_name: String::new(),
+            active_project_garment_ids: Vec::new(),
             active_query: String::new(),
             rename_target_id: None,
             delete_target_id: None,
@@ -1022,10 +1084,874 @@ pub fn bind_workspace_callbacks(
             });
     }
 
+    // Bind UI-04 Shared Hierarchical Catalog & GTreeSearchSelect callbacks.
+    bind_catalog_callbacks(window, &shared, &ui_state);
+
     WorkspaceControllerHandle {
         guard: worker_guard,
         ui_state,
     }
+}
+
+fn bind_catalog_callbacks(
+    window: &MainWindow,
+    shared: &Arc<(Mutex<SharedWorkspaceRuntime>, Condvar)>,
+    ui_state: &Rc<RefCell<UiWorkspaceState>>,
+) {
+    // 1. GTreeSearchSelect open / close / query / clear / keyboard arrows / select (CAT-03 / U02)
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_tree_search_open(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                if !catalog_ui.tree_search.open {
+                    catalog_ui.tree_search.previous_selected_garment_id =
+                        catalog_ui.tree_search.selected_garment_id.clone();
+                    catalog_ui.tree_search.open = true;
+                    catalog_ui.tree_search.highlighted_garment_id =
+                        catalog_ui.tree_search.selected_garment_id.clone();
+                }
+                project_tree_search(
+                    &bridge,
+                    catalog,
+                    &catalog_ui.thumb_cache,
+                    &mut catalog_ui.tree_search,
+                );
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_tree_search_close(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                // Escape / Close restores the selection active before opening the search and clears
+                // the transient filter so the restored selection label is immediately visible (CAT-03 / H5).
+                catalog_ui.tree_search.open = false;
+                catalog_ui.tree_search.query.clear();
+                catalog_ui.tree_search.selected_garment_id =
+                    catalog_ui.tree_search.previous_selected_garment_id.clone();
+                project_tree_search(
+                    &bridge,
+                    catalog,
+                    &catalog_ui.thumb_cache,
+                    &mut catalog_ui.tree_search,
+                );
+                window.invoke_restore_window_focus();
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_tree_search_query(move |query| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                if !catalog_ui.tree_search.open {
+                    catalog_ui.tree_search.previous_selected_garment_id =
+                        catalog_ui.tree_search.selected_garment_id.clone();
+                    catalog_ui.tree_search.open = true;
+                }
+                catalog_ui.tree_search.query = query.to_string();
+                catalog_ui.tree_search.highlighted_garment_id = None;
+                project_tree_search(
+                    &bridge,
+                    catalog,
+                    &catalog_ui.thumb_cache,
+                    &mut catalog_ui.tree_search,
+                );
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_tree_search_clear(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                catalog_ui.tree_search.query.clear();
+                catalog_ui.tree_search.highlighted_garment_id = None;
+                project_tree_search(
+                    &bridge,
+                    catalog,
+                    &catalog_ui.thumb_cache,
+                    &mut catalog_ui.tree_search,
+                );
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_tree_search_move(move |delta| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                move_tree_search_highlight_in_place(&bridge, &mut st.catalog_ui.tree_search, delta);
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_tree_search_confirm_highlighted(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                if st.in_flight_mutation {
+                    return;
+                }
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                let Some(gid) = catalog_ui.tree_search.highlighted_garment_id.clone() else {
+                    return;
+                };
+                select_garment_from_tree_search(&bridge, catalog, catalog_ui, &gid);
+                window.invoke_restore_window_focus();
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_tree_search_select(move |garment_id_str| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let gid = GarmentId::new(garment_id_str.to_string());
+                let mut st = state.borrow_mut();
+                if st.in_flight_mutation {
+                    return;
+                }
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                select_garment_from_tree_search(&bridge, catalog, catalog_ui, &gid);
+                window.invoke_restore_window_focus();
+            });
+    }
+
+    // 2. Strict level-by-level navigation, breadcrumbs & < Voltar (CAT-02)
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_enter_section(move |section_id| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let sid = SectionId::new(section_id.to_string());
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                if let Some(path) = catalog.section_path(&sid) {
+                    catalog_ui.section_stack = path.into_iter().map(|s| s.id.clone()).collect();
+                    clear_notice(&bridge);
+                    project_catalog_view(&bridge, catalog, catalog_ui);
+                    window.invoke_restore_window_focus();
+                }
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_go_back(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                catalog_ui.section_stack.pop();
+                clear_notice(&bridge);
+                project_catalog_view(&bridge, catalog, catalog_ui);
+                window.invoke_restore_window_focus();
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_jump_breadcrumb(move |section_id| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                if section_id.is_empty() {
+                    catalog_ui.section_stack.clear();
+                } else {
+                    let target = SectionId::new(section_id.to_string());
+                    if let Some(path) = catalog.section_path(&target) {
+                        catalog_ui.section_stack = path.into_iter().map(|s| s.id.clone()).collect();
+                    }
+                }
+                clear_notice(&bridge);
+                project_catalog_view(&bridge, catalog, catalog_ui);
+                window.invoke_restore_window_focus();
+            });
+    }
+
+    // 3. Start reversible Creation / Edit drafts (CAT-02, CAT-04, CAT-05, CAT-06)
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_start_create_section(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                if st.in_flight_mutation {
+                    return;
+                }
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                clear_notice(&bridge);
+                catalog_ui.open_create_section(&bridge, catalog);
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_start_create_garment(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                if st.in_flight_mutation {
+                    return;
+                }
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                clear_notice(&bridge);
+                if let Err(reason) = catalog_ui.open_create_garment(&bridge, catalog) {
+                    bridge.set_stage_notice_title("Vestimenta exige seção pai".into());
+                    bridge.set_stage_notice_message(reason.into());
+                }
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_start_edit_section(move |section_id| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let sid = SectionId::new(section_id.to_string());
+                let mut st = state.borrow_mut();
+                if st.in_flight_mutation {
+                    return;
+                }
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                clear_notice(&bridge);
+                catalog_ui.open_edit_section(&bridge, catalog, &sid);
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_start_edit_garment(move |garment_id| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let gid = GarmentId::new(garment_id.to_string());
+                let mut st = state.borrow_mut();
+                if st.in_flight_mutation {
+                    return;
+                }
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                clear_notice(&bridge);
+                catalog_ui.open_edit_garment(&bridge, catalog, &gid);
+            });
+    }
+
+    // 4. Draft property edits: name, Lucide icon search/expand/select, custom image load/remove, parent move
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_draft_name_changed(move |name| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                st.catalog_ui.set_draft_name(name.to_string());
+                st.catalog_ui.unsaved_warning = false;
+                bridge.set_catalog_draft_error("".into());
+                bridge.set_catalog_draft_dirty(st.catalog_ui.is_draft_dirty());
+                bridge.set_catalog_draft_unsaved_warning(false);
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_draft_set_rep_tab(move |tab| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                let clamped = tab.clamp(0, 2);
+                catalog_ui.rep_tab = clamped;
+                if clamped == 0 {
+                    catalog_ui.remove_draft_representation();
+                }
+                catalog_ui.unsaved_warning = false;
+                bridge.set_catalog_draft_error("".into());
+                project_draft_panel(&bridge, catalog, catalog_ui);
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_icon_search(move |query| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                catalog_ui.icon_search_query = query.to_string();
+                project_draft_panel(&bridge, catalog, catalog_ui);
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_icon_expand(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                catalog_ui.icon_expanded = true;
+                project_draft_panel(&bridge, catalog, catalog_ui);
+                // Recover focus after unmounting the "Ampliar resultados" button (M3).
+                window.invoke_restore_window_focus();
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_draft_select_icon(move |slug| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                match catalog_ui.set_draft_lucide_icon(slug.as_str()) {
+                    Ok(()) => {
+                        catalog_ui.rep_tab = 1;
+                        catalog_ui.unsaved_warning = false;
+                        bridge.set_catalog_draft_error("".into());
+                    }
+                    Err(msg) => {
+                        bridge.set_catalog_draft_error(msg.into());
+                    }
+                }
+                project_draft_panel(&bridge, catalog, catalog_ui);
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_draft_load_image(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let raw_path = bridge.get_catalog_draft_image_path().to_string();
+                let clean_path = match validate_file_path(
+                    &raw_path,
+                    "Informe o caminho de um arquivo PNG, JPEG ou WebP (até 400 KB).",
+                ) {
+                    Ok(p) => p,
+                    Err(msg) => {
+                        bridge.set_catalog_draft_error(msg.into());
+                        return;
+                    }
+                };
+                let draft_gen = {
+                    let mut st = state.borrow_mut();
+                    if st.in_flight_mutation
+                        || matches!(st.catalog_ui.draft, CatalogDraftState::None)
+                    {
+                        return;
+                    }
+                    st.in_flight_mutation = true;
+                    st.catalog_ui.draft_gen
+                };
+                bridge.set_catalog_draft_error("".into());
+                bridge.set_projects_busy(true);
+                enqueue_workspace_command(
+                    &shared,
+                    WorkspaceCommand::LoadCatalogImage {
+                        path: PathBuf::from(clean_path),
+                        draft_gen,
+                    },
+                );
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_draft_remove_rep(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                catalog_ui.remove_draft_representation();
+                catalog_ui.rep_tab = 0;
+                catalog_ui.unsaved_warning = false;
+                bridge.set_catalog_draft_error("".into());
+                project_draft_panel(&bridge, catalog, catalog_ui);
+                // Recover focus after unmounting the "Remover" button (M3).
+                window.invoke_restore_window_focus();
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_draft_select_parent(move |target_id| {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                match propose_draft_parent(catalog, catalog_ui, target_id.as_str()) {
+                    Ok(()) => {
+                        catalog_ui.unsaved_warning = false;
+                        bridge.set_catalog_draft_error("".into());
+                    }
+                    Err(msg) => {
+                        bridge.set_catalog_draft_error(msg.into());
+                    }
+                }
+                project_draft_panel(&bridge, catalog, catalog_ui);
+            });
+    }
+
+    // 5. Save / Cancel / Dirty-Esc on catalog draft (CAT-04, CAT-05, CAT-06, U03)
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_draft_save(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let raw_name = bridge.get_catalog_draft_name().to_string();
+                let validated_name = match validate_user_name(
+                    &raw_name,
+                    "Informe um nome não vazio para continuar.",
+                ) {
+                    Ok(v) => v,
+                    Err(msg) => {
+                        bridge.set_catalog_draft_error(msg.into());
+                        return;
+                    }
+                };
+                let cmd = {
+                    let mut st = state.borrow_mut();
+                    if st.in_flight_mutation {
+                        return;
+                    }
+                    st.catalog_ui.set_draft_name(validated_name);
+                    let draft_gen = st.catalog_ui.draft_gen;
+                    let query = st.active_query.clone();
+                    let next_cmd = match &st.catalog_ui.draft {
+                        CatalogDraftState::None => return,
+                        CatalogDraftState::CreateSection(d) => {
+                            WorkspaceCommand::CreateCatalogSectionDraft {
+                                draft: d.clone(),
+                                draft_gen,
+                                query,
+                            }
+                        }
+                        CatalogDraftState::CreateGarment(d) => {
+                            WorkspaceCommand::CreateCatalogGarmentDraft {
+                                draft: d.clone(),
+                                draft_gen,
+                                query,
+                            }
+                        }
+                        CatalogDraftState::EditSection { draft, .. } => {
+                            WorkspaceCommand::SaveCatalogSectionEdit {
+                                draft: draft.clone(),
+                                draft_gen,
+                                query,
+                            }
+                        }
+                        CatalogDraftState::EditGarment { draft, .. } => {
+                            WorkspaceCommand::SaveCatalogGarmentEdit {
+                                draft: draft.clone(),
+                                draft_gen,
+                                query,
+                            }
+                        }
+                    };
+                    st.in_flight_mutation = true;
+                    next_cmd
+                };
+                bridge.set_catalog_draft_error("".into());
+                bridge.set_projects_busy(true);
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_draft_cancel(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                catalog_ui.close_draft(&bridge, catalog);
+                window.invoke_restore_window_focus();
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_draft_escape(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let mut st = state.borrow_mut();
+                let UiWorkspaceState {
+                    catalog,
+                    catalog_ui,
+                    ..
+                } = &mut *st;
+                if matches!(catalog_ui.draft, CatalogDraftState::None) {
+                    return;
+                }
+                if catalog_ui.is_draft_dirty() {
+                    // Highlight Save vs Discard without silently losing edits (§2.4).
+                    catalog_ui.unsaved_warning = true;
+                    bridge.set_catalog_draft_unsaved_warning(true);
+                } else {
+                    catalog_ui.close_draft(&bridge, catalog);
+                    window.invoke_restore_window_focus();
+                }
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_draft_dismiss_unsaved_warning(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                state.borrow_mut().catalog_ui.unsaved_warning = false;
+                window
+                    .global::<AppBridge>()
+                    .set_catalog_draft_unsaved_warning(false);
+                // Recover focus after unmounting the unsaved-warning banner button (M3).
+                window.invoke_restore_window_focus();
+            });
+    }
+
+    // 6. Protected permanent deletion (CAT-07 / U04)
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_request_delete(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                if any_modal_open(&bridge) {
+                    return;
+                }
+                let mut st = state.borrow_mut();
+                if st.in_flight_mutation {
+                    return;
+                }
+                match evaluate_delete_guard(&st.catalog, &st.catalog_ui) {
+                    Ok((target, kind, name, scope_summary)) => {
+                        bridge.set_status_popover(StatusPopoverKind::None);
+                        st.catalog_ui.delete_gen = st.catalog_ui.delete_gen.wrapping_add(1);
+                        st.catalog_ui.delete_target = Some(target);
+                        bridge.set_catalog_delete_target_kind(kind.into());
+                        bridge.set_catalog_delete_target_name(name.into());
+                        bridge.set_catalog_delete_scope_summary(scope_summary.into());
+                        bridge.set_catalog_delete_error("".into());
+                        bridge.set_catalog_delete_dialog_open(true);
+                    }
+                    Err(reason) => {
+                        bridge.set_stage_notice_title("Exclusão bloqueada (CAT-07)".into());
+                        bridge.set_stage_notice_message(reason.into());
+                    }
+                }
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_cancel_delete(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                {
+                    let mut st = state.borrow_mut();
+                    st.catalog_ui.delete_gen = st.catalog_ui.delete_gen.wrapping_add(1);
+                    st.catalog_ui.delete_target = None;
+                }
+                let bridge = window.global::<AppBridge>();
+                bridge.set_catalog_delete_dialog_open(false);
+                bridge.set_catalog_delete_error("".into());
+                window.invoke_restore_window_focus();
+            });
+    }
+
+    {
+        let weak = window.as_weak();
+        let shared = Arc::clone(shared);
+        let state = Rc::clone(ui_state);
+        window
+            .global::<AppBridge>()
+            .on_request_catalog_confirm_delete(move || {
+                let Some(window) = weak.upgrade() else {
+                    return;
+                };
+                let bridge = window.global::<AppBridge>();
+                let cmd = {
+                    let mut st = state.borrow_mut();
+                    if st.in_flight_mutation {
+                        return;
+                    }
+                    let Some(target) = st.catalog_ui.delete_target.clone() else {
+                        return;
+                    };
+                    let delete_gen = st.catalog_ui.delete_gen;
+                    let query = st.active_query.clone();
+                    st.in_flight_mutation = true;
+                    match target {
+                        CatalogDeleteTarget::Section(section_id) => {
+                            WorkspaceCommand::DeleteCatalogSection {
+                                section_id,
+                                delete_gen,
+                                query,
+                            }
+                        }
+                        CatalogDeleteTarget::Garment(garment_id) => {
+                            WorkspaceCommand::DeleteCatalogGarment {
+                                garment_id,
+                                delete_gen,
+                                query,
+                            }
+                        }
+                    }
+                };
+                bridge.set_catalog_delete_error("".into());
+                bridge.set_projects_busy(true);
+                enqueue_workspace_command(&shared, cmd);
+            });
+    }
+}
+
+fn select_garment_from_tree_search(
+    bridge: &AppBridge<'_>,
+    catalog: &Catalog,
+    cat_ui: &mut CatalogUiState,
+    gid: &GarmentId,
+) {
+    let Some((ancestors, _garment)) = catalog.garment_path(gid) else {
+        return;
+    };
+    cat_ui.tree_search.selected_garment_id = Some(gid.clone());
+    cat_ui.tree_search.previous_selected_garment_id = Some(gid.clone());
+    cat_ui.tree_search.open = false;
+    // Clear query so the closed input reveals the active selection label cleanly (H5).
+    cat_ui.tree_search.query.clear();
+    cat_ui.section_stack = ancestors.into_iter().map(|s| s.id.clone()).collect();
+    clear_notice(bridge);
+    cat_ui.open_edit_garment(bridge, catalog, gid);
 }
 
 thread_local! {
@@ -1186,6 +2112,124 @@ fn execute_workspace_command(
                 query,
                 outcome,
             }
+        }
+        WorkspaceCommand::CreateCatalogSectionDraft {
+            draft,
+            draft_gen,
+            query,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.create_catalog_section_draft(&draft, &query)
+                    .map(|(_, snapshot)| snapshot)
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao criar seção no catálogo.".to_string()),
+            };
+            WorkspaceEvent::CatalogDraftSaved {
+                draft_gen,
+                query,
+                outcome,
+            }
+        }
+        WorkspaceCommand::CreateCatalogGarmentDraft {
+            draft,
+            draft_gen,
+            query,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.create_catalog_garment_draft(&draft, &query)
+                    .map(|(_, snapshot)| snapshot)
+            })) {
+                Ok(res) => res,
+                Err(_) => {
+                    Err("Erro interno inesperado ao criar vestimenta no catálogo.".to_string())
+                }
+            };
+            WorkspaceEvent::CatalogDraftSaved {
+                draft_gen,
+                query,
+                outcome,
+            }
+        }
+        WorkspaceCommand::SaveCatalogSectionEdit {
+            draft,
+            draft_gen,
+            query,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.save_catalog_section_edit(&draft, &query)
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao salvar seção do catálogo.".to_string()),
+            };
+            WorkspaceEvent::CatalogDraftSaved {
+                draft_gen,
+                query,
+                outcome,
+            }
+        }
+        WorkspaceCommand::SaveCatalogGarmentEdit {
+            draft,
+            draft_gen,
+            query,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.save_catalog_garment_edit(&draft, &query)
+            })) {
+                Ok(res) => res,
+                Err(_) => {
+                    Err("Erro interno inesperado ao salvar vestimenta do catálogo.".to_string())
+                }
+            };
+            WorkspaceEvent::CatalogDraftSaved {
+                draft_gen,
+                query,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DeleteCatalogSection {
+            section_id,
+            delete_gen,
+            query,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.delete_catalog_section(&section_id, &query)
+            })) {
+                Ok(res) => res,
+                Err(_) => Err("Erro interno inesperado ao excluir seção do catálogo.".to_string()),
+            };
+            WorkspaceEvent::CatalogItemDeleted {
+                delete_gen,
+                query,
+                outcome,
+            }
+        }
+        WorkspaceCommand::DeleteCatalogGarment {
+            garment_id,
+            delete_gen,
+            query,
+        } => {
+            let outcome = match catch_unwind(AssertUnwindSafe(|| {
+                port.delete_catalog_garment(&garment_id, &query)
+            })) {
+                Ok(res) => res,
+                Err(_) => {
+                    Err("Erro interno inesperado ao excluir vestimenta do catálogo.".to_string())
+                }
+            };
+            WorkspaceEvent::CatalogItemDeleted {
+                delete_gen,
+                query,
+                outcome,
+            }
+        }
+        WorkspaceCommand::LoadCatalogImage { path, draft_gen } => {
+            let outcome =
+                match catch_unwind(AssertUnwindSafe(|| port.load_catalog_image_file(&path))) {
+                    Ok(res) => res,
+                    Err(_) => Err("Erro interno inesperado ao ler arquivo de imagem.".to_string()),
+                };
+            WorkspaceEvent::CatalogImageLoaded { draft_gen, outcome }
         }
     }
 }
@@ -1370,6 +2414,7 @@ fn drain_events_onto_window(
                             if st.active_project_id.as_ref() == Some(&project_id) {
                                 st.active_project_id = None;
                                 st.active_project_name.clear();
+                                st.active_project_garment_ids.clear();
                                 true
                             } else {
                                 false
@@ -1461,6 +2506,109 @@ fn drain_events_onto_window(
                     }
                 }
             }
+            WorkspaceEvent::CatalogDraftSaved {
+                draft_gen,
+                query,
+                outcome,
+            } => {
+                ui_state.borrow_mut().in_flight_mutation = false;
+                let still_current = ui_state.borrow().catalog_ui.draft_gen == draft_gen
+                    && !matches!(ui_state.borrow().catalog_ui.draft, CatalogDraftState::None);
+                match outcome {
+                    Ok(snapshot) => {
+                        let query_matches = ui_state.borrow().active_query == query;
+                        if still_current {
+                            let mut st = ui_state.borrow_mut();
+                            let UiWorkspaceState {
+                                catalog,
+                                catalog_ui,
+                                ..
+                            } = &mut *st;
+                            catalog_ui.close_draft(&bridge, catalog);
+                            should_restore_focus = true;
+                        }
+                        apply_snapshot(&bridge, ui_state, snapshot, query_matches);
+                        if !query_matches {
+                            refresh_query_needed = Some(ui_state.borrow().active_query.clone());
+                        }
+                    }
+                    Err(err) => {
+                        if still_current {
+                            bridge.set_catalog_draft_error(sanitize_metadata_field(&err).into());
+                        }
+                    }
+                }
+            }
+            WorkspaceEvent::CatalogItemDeleted {
+                delete_gen,
+                query,
+                outcome,
+            } => {
+                ui_state.borrow_mut().in_flight_mutation = false;
+                let still_current = ui_state.borrow().catalog_ui.delete_gen == delete_gen
+                    && bridge.get_catalog_delete_dialog_open();
+                match outcome {
+                    Ok(snapshot) => {
+                        if still_current {
+                            {
+                                let mut st = ui_state.borrow_mut();
+                                st.catalog_ui.delete_target = None;
+                                let UiWorkspaceState {
+                                    catalog,
+                                    catalog_ui,
+                                    ..
+                                } = &mut *st;
+                                catalog_ui.close_draft(&bridge, catalog);
+                            }
+                            bridge.set_catalog_delete_dialog_open(false);
+                            bridge.set_catalog_delete_error("".into());
+                            should_restore_focus = true;
+                        }
+                        let query_matches = ui_state.borrow().active_query == query;
+                        apply_snapshot(&bridge, ui_state, snapshot, query_matches);
+                        if !query_matches {
+                            refresh_query_needed = Some(ui_state.borrow().active_query.clone());
+                        }
+                    }
+                    Err(err) => {
+                        if still_current {
+                            bridge.set_catalog_delete_error(sanitize_metadata_field(&err).into());
+                        }
+                    }
+                }
+            }
+            WorkspaceEvent::CatalogImageLoaded { draft_gen, outcome } => {
+                ui_state.borrow_mut().in_flight_mutation = false;
+                let still_current = ui_state.borrow().catalog_ui.draft_gen == draft_gen
+                    && !matches!(ui_state.borrow().catalog_ui.draft, CatalogDraftState::None);
+                if !still_current {
+                    continue;
+                }
+                match outcome {
+                    Ok((img, decoded_thumb)) => {
+                        let mut st = ui_state.borrow_mut();
+                        let UiWorkspaceState {
+                            catalog,
+                            catalog_ui,
+                            ..
+                        } = &mut *st;
+                        match catalog_ui.set_draft_image(img, &decoded_thumb) {
+                            Ok(()) => {
+                                catalog_ui.rep_tab = 2;
+                                catalog_ui.unsaved_warning = false;
+                                bridge.set_catalog_draft_error("".into());
+                            }
+                            Err(msg) => {
+                                bridge.set_catalog_draft_error(msg.into());
+                            }
+                        }
+                        project_draft_panel(&bridge, catalog, catalog_ui);
+                    }
+                    Err(err) => {
+                        bridge.set_catalog_draft_error(sanitize_metadata_field(&err).into());
+                    }
+                }
+            }
         }
     }
 
@@ -1488,13 +2636,45 @@ fn apply_snapshot(
     let active_id = {
         let mut st = ui_state.borrow_mut();
         st.catalog = snapshot.catalog;
+        st.catalog_ui.garment_usage_counts = snapshot.garment_usage_counts;
+        st.catalog_ui.unreadable_project_count = snapshot.unreadable_project_count;
+        st.catalog_ui.install_worker_thumbnails(snapshot.thumbnails);
         let UiWorkspaceState {
             catalog,
+            catalog_ui,
             draft_section_stack,
             active_project_id,
+            active_project_garment_ids,
             ..
         } = &mut *st;
-        draft_section_stack.retain(|sid| catalog.section(sid).is_some());
+        // Reconcile NewProjectDialog catalog breadcrumb with authoritative paths after moves/deletions.
+        if let Some(last_sid) = draft_section_stack.last().cloned() {
+            if let Some(path) = catalog.section_path(&last_sid) {
+                *draft_section_stack = path.into_iter().map(|s| s.id.clone()).collect();
+            } else {
+                draft_section_stack.retain(|sid| catalog.section(sid).is_some());
+            }
+        }
+        // Keep active project garment names synchronized when garments are renamed in CatalogView (CAT-05).
+        if active_project_id.is_some() {
+            let garments_text = if active_project_garment_ids.is_empty() {
+                "Nenhuma vestimenta inicial selecionada (pode adicionar na etapa Demanda)."
+                    .to_string()
+            } else {
+                active_project_garment_ids
+                    .iter()
+                    .map(|gid| {
+                        catalog
+                            .garment(gid)
+                            .map(|g| sanitize_metadata_field(&g.name))
+                            .unwrap_or_else(|| format!("Vestimenta ({})", gid.as_str()))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            };
+            bridge.set_active_project_garments_label(garments_text.into());
+        }
+        project_catalog_view(bridge, catalog, catalog_ui);
         active_project_id.clone()
     };
 
@@ -1525,6 +2705,7 @@ fn apply_opened_project(
         let mut st = ui_state.borrow_mut();
         st.active_project_id = Some(opened.project.id().clone());
         st.active_project_name.clone_from(&clean_name);
+        st.active_project_garment_ids = opened.project.garments().to_vec();
     }
 
     let summary = &opened.summary;
@@ -1635,25 +2816,43 @@ fn project_draft_catalog_view(bridge: &AppBridge<'_>, st: &UiWorkspaceState) {
 
     let section_rows: Vec<DraftSectionItem> = sections
         .iter()
-        .map(|sec| DraftSectionItem {
-            id: sec.id.as_str().into(),
-            name: sanitize_metadata_field(&sec.name).into(),
-            child_summary: format!(
-                "{} · {}",
-                plural(sec.sections.len() as u64, "subseção", "subseções"),
-                plural(sec.garments.len() as u64, "vestimenta", "vestimentas"),
-            )
-            .into(),
+        .map(|sec| {
+            let (rep_kind, icon_name, thumb, _) = project_representation_cached(
+                &sec.representation,
+                st.catalog_ui.cached_section_thumb(&sec.id),
+            );
+            DraftSectionItem {
+                id: sec.id.as_str().into(),
+                name: sanitize_metadata_field(&sec.name).into(),
+                child_summary: format!(
+                    "{} · {}",
+                    plural(sec.sections.len() as u64, "subseção", "subseções"),
+                    plural(sec.garments.len() as u64, "vestimenta", "vestimentas"),
+                )
+                .into(),
+                rep_kind,
+                icon_name: icon_name.into(),
+                image: thumb,
+            }
         })
         .collect();
     bridge.set_draft_sections(ModelRc::from(Rc::new(VecModel::from(section_rows))));
 
     let garment_rows: Vec<DraftGarmentItem> = garments
         .iter()
-        .map(|g| DraftGarmentItem {
-            id: g.id.as_str().into(),
-            name: sanitize_metadata_field(&g.name).into(),
-            selected: st.draft.garments().contains(&g.id),
+        .map(|g| {
+            let (rep_kind, icon_name, thumb, _) = project_representation_cached(
+                &g.representation,
+                st.catalog_ui.cached_garment_thumb(&g.id),
+            );
+            DraftGarmentItem {
+                id: g.id.as_str().into(),
+                name: sanitize_metadata_field(&g.name).into(),
+                selected: st.draft.garments().contains(&g.id),
+                rep_kind,
+                icon_name: icon_name.into(),
+                image: thumb,
+            }
         })
         .collect();
     // Update `draft-garments` in place when the same level's rows are already mounted so toggling
@@ -1751,6 +2950,19 @@ fn map_project_list_item(
 fn validate_user_name(raw: &str, empty_msg: &'static str) -> Result<String, &'static str> {
     if raw.chars().any(is_disallowed_control_or_bidi) {
         return Err("O nome não pode conter caracteres de controle ou formatação invisível.");
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(empty_msg);
+    }
+    Ok(trimmed.to_string())
+}
+
+fn validate_file_path(raw: &str, empty_msg: &'static str) -> Result<String, &'static str> {
+    if raw.chars().any(is_disallowed_control_or_bidi) {
+        return Err(
+            "O caminho do arquivo não pode conter caracteres de controle ou formatação invisível.",
+        );
     }
     let trimmed = raw.trim();
     if trimmed.is_empty() {

@@ -1890,6 +1890,7 @@ dependencies = [
  "grade-core",
  "grade-store",
  "i-slint-backend-testing",
+ "image",
  "slint",
  "slint-build",
 ]

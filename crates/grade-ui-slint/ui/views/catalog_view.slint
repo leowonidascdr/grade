@@ -1,0 +1,1400 @@
+// ui/views/catalog_view.slint
+// UI-04 Shared Hierarchical Catalog screen (CAT-01–07, U02–U04; CAT-08 formally dispensed):
+// - Reusable GTreeSearchSelect (CAT-03 / U02) with virtualized ListView & auto-scroll
+// - Strict level-by-level navigation with bounded breadcrumbs & < Voltar (CAT-02)
+// - Virtualized ListView of immediate level children with separate Enter vs Edit (CAT-02, §7.3)
+// - Explicit workspace error / retry state (zero false empty state on DB load failure)
+// - Transactional right-hand draft panel (CAT-04–07, U03–U04) with fixed header, pinned
+//   warning/error banners, scrollable form, fixed Save/Cancel footer, and Destructive Zone.
+
+import { ListView, ScrollView } from "std-widgets.slint";
+import { Tokens } from "../tokens.slint";
+import {
+    ButtonSize,
+    ButtonVariant,
+    CatalogBreadcrumbItem,
+    CatalogEditorMode,
+    CatalogLevelRow,
+    CatalogMoveDestination,
+    LucideIconOption,
+    TreeSearchRow,
+} from "../contracts.slint";
+import { GButton } from "../primitives/g_button.slint";
+import { GInput } from "../primitives/g_input.slint";
+import { GSegmentedThree } from "../primitives/g_segmented_tabs.slint";
+import { GTreeSearchSelect } from "../primitives/g_tree_search_select.slint";
+import { CatalogItemIcon } from "../primitives/catalog_item_icon.slint";
+
+component CatalogManageSectionRow inherits Rectangle {
+    in property <CatalogLevelRow> item;
+    in property <bool> busy: false;
+
+    callback enter();
+    callback edit();
+    callback explain-blocked(string, string);
+
+    height: 48px;
+    border-radius: Tokens.radius-md;
+    border-width: enter-focus.has-focus ? 2px : 1px;
+    border-color: enter-focus.has-focus ? Tokens.border-focus
+        : (root.item.is-editing ? Tokens.info-border : Tokens.border-subtle);
+    background: root.item.is-editing ? Tokens.info-bg
+        : (body-touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface);
+
+    animate background { duration: Tokens.dur-micro; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-2;
+        spacing: Tokens.space-2;
+
+        // Body enters the section level (strictly separated from Edit button — CAT-02)
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            background: transparent;
+
+            accessible-role: button;
+            accessible-label: "Abrir seção \{root.item.name}";
+            accessible-action-default => { root.enter(); }
+
+            enter-focus := FocusScope {
+                key-pressed(event) => {
+                    if (event.text == Key.Return || event.text == " ") {
+                        root.enter();
+                        return accept;
+                    }
+                    return reject;
+                }
+            }
+
+            body-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    enter-focus.focus();
+                    root.enter();
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        CatalogItemIcon {
+                            rep-kind: root.item.rep-kind;
+                            icon-name: root.item.icon-name;
+                            custom-image: root.item.image;
+                            is-section: true;
+                            tint: root.item.is-editing ? Tokens.info-fg : Tokens.text-secondary;
+                            icon-size: 16px;
+                            box-size: 26px;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+
+                        Text {
+                            min-width: 0px;
+                            text: root.item.name;
+                            font-size: Tokens.font-md;
+                            font-weight: 600;
+                            color: root.item.is-editing ? Tokens.info-fg : Tokens.text-primary;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            min-width: 0px;
+                            text: root.item.subtitle;
+                            font-size: Tokens.font-xs;
+                            font-family: "monospace";
+                            color: Tokens.text-muted;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Entrar ›";
+                    font-size: Tokens.font-xs;
+                    font-weight: 600;
+                    color: Tokens.text-secondary;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Explicit Edit button opens transactional draft without navigating inside (CAT-02)
+        VerticalLayout {
+            alignment: center;
+            GButton {
+                label: "Editar";
+                accessible-name: "Editar seção \{root.item.name}";
+                variant: root.item.is-editing ? ButtonVariant.primary : ButtonVariant.secondary;
+                size: ButtonSize.sm;
+                blocked: root.busy;
+                blocked-reason: "Aguarde a operação anterior no catálogo concluir.";
+                clicked => { root.edit(); }
+                blocked-clicked(reason) => {
+                    root.explain-blocked("Catálogo ocupado", reason);
+                }
+            }
+        }
+    }
+}
+
+component CatalogManageGarmentRow inherits Rectangle {
+    in property <CatalogLevelRow> item;
+    in property <bool> busy: false;
+
+    callback edit();
+    callback explain-blocked(string, string);
+
+    height: 48px;
+    border-radius: Tokens.radius-md;
+    border-width: row-focus.has-focus ? 2px : 1px;
+    border-color: row-focus.has-focus ? Tokens.border-focus
+        : (root.item.is-editing ? Tokens.info-border : Tokens.border-subtle);
+    background: root.item.is-editing ? Tokens.info-bg
+        : (body-touch.has-hover ? Tokens.bg-hover : Tokens.bg-surface);
+
+    animate background { duration: Tokens.dur-micro; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-2;
+        spacing: Tokens.space-2;
+
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            background: transparent;
+
+            row-focus := FocusScope {
+                focus-on-tab-navigation: false;
+            }
+
+            body-touch := TouchArea {
+                mouse-cursor: root.busy ? not-allowed : pointer;
+                clicked => {
+                    if (root.busy) {
+                        root.explain-blocked("Catálogo ocupado", "Aguarde a operação anterior no catálogo concluir.");
+                    } else {
+                        root.edit();
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        CatalogItemIcon {
+                            rep-kind: root.item.rep-kind;
+                            icon-name: root.item.icon-name;
+                            custom-image: root.item.image;
+                            is-section: false;
+                            tint: root.item.is-editing ? Tokens.info-fg : Tokens.text-primary;
+                            icon-size: 16px;
+                            box-size: 26px;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+
+                        Text {
+                            min-width: 0px;
+                            text: root.item.name;
+                            font-size: Tokens.font-md;
+                            font-weight: 600;
+                            color: root.item.is-editing ? Tokens.info-fg : Tokens.text-primary;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            min-width: 0px;
+                            text: root.item.subtitle;
+                            font-size: Tokens.font-xs;
+                            font-family: "monospace";
+                            color: Tokens.text-muted;
+                            overflow: elide;
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        border-radius: Tokens.radius-sm;
+                        border-width: 1px;
+                        border-color: root.item.in-use ? Tokens.warning-border : Tokens.border-subtle;
+                        background: root.item.in-use ? Tokens.warning-bg : Tokens.bg-subtle;
+
+                        HorizontalLayout {
+                            padding-left: Tokens.space-2;
+                            padding-right: Tokens.space-2;
+                            padding-top: 2px;
+                            padding-bottom: 2px;
+
+                            Text {
+                                text: root.item.usage-badge;
+                                font-size: Tokens.font-xs;
+                                font-weight: 600;
+                                color: root.item.in-use ? Tokens.warning-fg : Tokens.text-secondary;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            GButton {
+                label: "Editar";
+                accessible-name: "Editar vestimenta \{root.item.name}";
+                variant: root.item.is-editing ? ButtonVariant.primary : ButtonVariant.secondary;
+                size: ButtonSize.sm;
+                blocked: root.busy;
+                blocked-reason: "Aguarde a operação anterior no catálogo concluir.";
+                clicked => { root.edit(); }
+                blocked-clicked(reason) => {
+                    root.explain-blocked("Catálogo ocupado", reason);
+                }
+            }
+        }
+    }
+}
+
+component MoveDestinationRow inherits Rectangle {
+    in property <CatalogMoveDestination> dest;
+    in property <bool> drag-hovered: false;
+
+    callback chosen();
+
+    height: 30px;
+    border-radius: 4px;
+    border-width: focus-scope.has-focus || root.drag-hovered ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : (root.drag-hovered ? (root.dest.blocked ? Tokens.danger-solid : Tokens.info-fg)
+            : (root.dest.selected ? Tokens.info-border : transparent));
+    background: root.dest.blocked ? Tokens.bg-subtle
+        : (root.dest.selected || root.drag-hovered ? Tokens.info-bg
+            : (touch.has-hover ? Tokens.bg-hover : transparent));
+
+    accessible-role: button;
+    accessible-label: "Mover para destino \{root.dest.full-path}";
+    accessible-description: root.dest.blocked ? root.dest.blocked-reason : "";
+    accessible-action-default => { root.chosen(); }
+
+    focus-scope := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.chosen();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.dest.blocked ? not-allowed : pointer;
+        clicked => {
+            focus-scope.focus();
+            root.chosen();
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-2 + min(root.dest.depth, 5) * 12px;
+        padding-right: Tokens.space-2;
+        spacing: Tokens.space-2;
+        alignment: space-between;
+
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: (root.dest.selected ? "● " : (root.dest.blocked ? "✕ " : "○ ")) + root.dest.label;
+            font-size: Tokens.font-xs;
+            font-weight: root.dest.selected ? 700 : 500;
+            color: root.dest.blocked ? Tokens.text-muted
+                : (root.dest.selected ? Tokens.info-fg : Tokens.text-primary);
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        if root.dest.blocked: Text {
+            text: "[BLOQUEADO]";
+            font-size: Tokens.font-xs;
+            font-weight: 700;
+            color: Tokens.danger-fg;
+            vertical-alignment: center;
+        }
+
+        if !root.dest.blocked && root.dest.is-current: Text {
+            text: "Atual";
+            font-size: Tokens.font-xs;
+            color: Tokens.text-muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component CatalogView inherits VerticalLayout {
+    // GTreeSearchSelect bindings (CAT-03 / U02)
+    in property <bool> tree-search-open: false;
+    in-out property <string> tree-search-query: "";
+    in property <[TreeSearchRow]> tree-search-rows: [];
+    in property <string> tree-search-selected-label: "";
+    in property <string> tree-search-highlighted-path: "";
+    in property <int> tree-search-highlighted-index: -1;
+    in property <int> tree-search-highlighted-y-px: 0;
+
+    // Level navigation & virtualized listing (CAT-02, §7.3)
+    in property <[CatalogBreadcrumbItem]> breadcrumbs: [];
+    in property <string> full-path-label: "Raiz";
+    in property <string> current-level-title: "Seções na raiz do catálogo";
+    in property <string> level-summary: "0 seções · 0 vestimentas imediatas";
+    in property <bool> can-go-back: false;
+    in property <[CatalogLevelRow]> level-rows: [];
+    in property <bool> busy: false;
+    in property <string> error-message: "";
+
+    // Transactional draft panel (CAT-04 / CAT-05 / CAT-06 / CAT-07)
+    in property <CatalogEditorMode> editor-mode: CatalogEditorMode.none;
+    in property <string> draft-title: "";
+    in-out property <string> draft-name: "";
+    in property <bool> draft-dirty: false;
+    in property <bool> draft-unsaved-warning: false;
+    in property <string> draft-error: "";
+    in property <int> draft-rep-tab: 0;
+    in property <int> draft-rep-kind: 0;
+    in property <string> draft-rep-label: "";
+    in property <string> draft-icon-name: "";
+    in property <image> draft-image;
+    in-out property <string> draft-image-path: "";
+    in-out property <string> icon-search-query: "";
+    in property <[LucideIconOption]> icon-options: [];
+    in property <bool> icon-has-more: false;
+    in property <int> icon-total-matches: 0;
+    in property <string> draft-parent-label: "Raiz";
+    in property <[CatalogMoveDestination]> move-destinations: [];
+    in property <bool> draft-delete-blocked: false;
+    in property <string> draft-delete-blocked-reason: "";
+
+    // Internal drag-to-move tracking (CAT-06 / U03)
+    property <bool> drag-moving: false;
+    property <int> drag-hover-index: -1;
+
+    changed editor-mode => {
+        root.drag-moving = false;
+        root.drag-hover-index = -1;
+    }
+
+    // Callbacks
+    callback tree-search-open-requested();
+    callback tree-search-close-requested();
+    callback tree-search-query-changed(string);
+    callback tree-search-clear();
+    callback tree-search-move(int);
+    callback tree-search-confirm-highlighted();
+    callback tree-search-select(string);
+
+    callback enter-section(string);
+    callback go-back();
+    callback jump-breadcrumb(string);
+    callback retry-load();
+    callback start-create-section();
+    callback start-create-garment();
+    callback start-edit-section(string);
+    callback start-edit-garment(string);
+
+    callback draft-name-changed(string);
+    callback draft-set-rep-tab(int);
+    callback icon-search-changed(string);
+    callback icon-expand();
+    callback draft-select-icon(string);
+    callback draft-load-image();
+    callback draft-remove-rep();
+    callback draft-select-parent(string);
+    callback draft-save();
+    callback draft-cancel();
+    callback draft-dismiss-unsaved-warning();
+    callback request-delete();
+    callback explain-blocked(string, string);
+
+    spacing: Tokens.space-2;
+
+    // 1. Shared Hierarchical Search Selector (CAT-03 / U02)
+    GTreeSearchSelect {
+        open: root.tree-search-open;
+        query <=> root.tree-search-query;
+        rows: root.tree-search-rows;
+        selected-label: root.tree-search-selected-label;
+        highlighted-path: root.tree-search-highlighted-path;
+        highlighted-index: root.tree-search-highlighted-index;
+        highlighted-y-px: root.tree-search-highlighted-y-px;
+        open-requested => { root.tree-search-open-requested(); }
+        close-requested => { root.tree-search-close-requested(); }
+        query-changed(q) => { root.tree-search-query-changed(q); }
+        clear-query => { root.tree-search-clear(); }
+        move-highlight(delta) => { root.tree-search-move(delta); }
+        confirm-highlighted => { root.tree-search-confirm-highlighted(); }
+        select-garment(id) => { root.tree-search-select(id); }
+    }
+
+    // 2. Bounded Breadcrumb trail + < Voltar (CAT-02; deep trees collapse cleanly — M5)
+    Rectangle {
+        height: 36px;
+        border-radius: Tokens.radius-md;
+        border-width: 1px;
+        border-color: Tokens.border-subtle;
+        background: Tokens.bg-subtle;
+
+        HorizontalLayout {
+            padding-left: Tokens.space-3;
+            padding-right: Tokens.space-2;
+            spacing: Tokens.space-2;
+            alignment: space-between;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                clip: true;
+                background: transparent;
+
+                HorizontalLayout {
+                    spacing: Tokens.space-1;
+                    alignment: start;
+
+                    Text {
+                        text: "Trilha:";
+                        font-size: Tokens.font-xs;
+                        font-weight: 600;
+                        color: Tokens.text-muted;
+                        vertical-alignment: center;
+                    }
+
+                    for crumb[idx] in root.breadcrumbs: HorizontalLayout {
+                        spacing: Tokens.space-1;
+
+                        if idx > 0: Text {
+                            text: "/";
+                            font-size: Tokens.font-xs;
+                            color: Tokens.text-muted;
+                            vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            GButton {
+                                label: crumb.label;
+                                accessible-name: "Ir para ancestral \{crumb.label}";
+                                variant: crumb.is-current ? ButtonVariant.secondary : ButtonVariant.ghost;
+                                size: ButtonSize.sm;
+                                clicked => {
+                                    if (!crumb.is-current) {
+                                        root.jump-breadcrumb(crumb.id);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            VerticalLayout {
+                alignment: center;
+                GButton {
+                    label: "< Voltar";
+                    accessible-name: "Voltar um nível no catálogo";
+                    variant: ButtonVariant.secondary;
+                    size: ButtonSize.sm;
+                    blocked: !root.can-go-back;
+                    blocked-reason: "Você já está na raiz do catálogo compartilhado (CAT-02).";
+                    clicked => { root.go-back(); }
+                    blocked-clicked(reason) => {
+                        root.explain-blocked("Navegação na raiz", reason);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2b. Explicit workspace load error banner (M4)
+    if root.error-message != "": Rectangle {
+        border-radius: Tokens.radius-md;
+        border-width: 1px;
+        border-color: Tokens.danger-border;
+        background: Tokens.danger-bg;
+
+        HorizontalLayout {
+            padding: Tokens.space-2;
+            spacing: Tokens.space-2;
+            alignment: space-between;
+
+            Text {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                text: "✕ [ERRO] " + root.error-message;
+                font-size: Tokens.font-xs;
+                color: Tokens.danger-fg;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+
+            GButton {
+                label: "Tentar novamente";
+                accessible-name: "Tentar recarregar catálogo compartilhado";
+                variant: ButtonVariant.secondary;
+                size: ButtonSize.sm;
+                clicked => { root.retry-load(); }
+            }
+        }
+    }
+
+    // 3. Two-pane workspace: Left = Virtualized Level Children (CAT-02), Right = Transactional Draft Panel
+    HorizontalLayout {
+        vertical-stretch: 1;
+        spacing: Tokens.space-4;
+
+        // LEFT PANE: Immediate children + single creation action per type
+        Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: Tokens.border-default;
+            background: Tokens.bg-subtle;
+
+            VerticalLayout {
+                padding: Tokens.space-3;
+                spacing: Tokens.space-3;
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 2px;
+
+                        Text {
+                            min-width: 0px;
+                            text: root.current-level-title;
+                            font-size: Tokens.font-md;
+                            font-weight: 600;
+                            color: Tokens.text-primary;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            min-width: 0px;
+                            text: root.level-summary;
+                            font-size: Tokens.font-xs;
+                            font-family: "monospace";
+                            color: Tokens.text-muted;
+                            overflow: elide;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+                        alignment: end;
+
+                        VerticalLayout {
+                            alignment: center;
+                            GButton {
+                                label: "+ Nova seção";
+                                accessible-name: "Criar nova seção neste nível";
+                                variant: ButtonVariant.secondary;
+                                size: ButtonSize.sm;
+                                blocked: root.busy;
+                                blocked-reason: "Aguarde a operação anterior no catálogo concluir.";
+                                clicked => { root.start-create-section(); }
+                                blocked-clicked(reason) => {
+                                    root.explain-blocked("Catálogo ocupado", reason);
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            GButton {
+                                label: "+ Nova vestimenta";
+                                accessible-name: "Criar nova vestimenta neste nível";
+                                variant: ButtonVariant.secondary;
+                                size: ButtonSize.sm;
+                                blocked: !root.can-go-back || root.busy;
+                                blocked-reason: !root.can-go-back
+                                    ? "Entre em uma seção antes de cadastrar uma vestimenta (CAT-04)."
+                                    : "Aguarde a operação anterior no catálogo concluir.";
+                                clicked => { root.start-create-garment(); }
+                                blocked-clicked(reason) => {
+                                    root.explain-blocked("Vestimenta exige seção pai", reason);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Load failure state when catalog could not be loaded (never falsely claims empty — M4)
+                if root.level-rows.length == 0 && !root.busy && root.error-message != "": Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Tokens.radius-md;
+                    border-width: 1px;
+                    border-color: Tokens.danger-border;
+                    background: Tokens.bg-surface;
+
+                    VerticalLayout {
+                        padding: Tokens.space-6;
+                        spacing: Tokens.space-3;
+                        alignment: center;
+
+                        Text {
+                            text: "Não foi possível carregar o catálogo compartilhado";
+                            font-size: Tokens.font-md;
+                            font-weight: 600;
+                            color: Tokens.text-primary;
+                            horizontal-alignment: center;
+                        }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            GButton {
+                                label: "Tentar novamente";
+                                accessible-name: "Tentar carregar catálogo novamente";
+                                variant: ButtonVariant.secondary;
+                                size: ButtonSize.sm;
+                                clicked => { root.retry-load(); }
+                            }
+                        }
+                    }
+                }
+
+                // Empty level state (CAT-02: offer creation in current context)
+                if root.level-rows.length == 0 && root.error-message == "": Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Tokens.radius-md;
+                    border-width: 1px;
+                    border-color: Tokens.border-subtle;
+                    background: Tokens.bg-surface;
+
+                    VerticalLayout {
+                        padding: Tokens.space-6;
+                        spacing: Tokens.space-2;
+                        alignment: center;
+
+                        Text {
+                            text: "Nenhuma seção ou vestimenta neste nível";
+                            font-size: Tokens.font-md;
+                            font-weight: 600;
+                            color: Tokens.text-primary;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: root.can-go-back
+                                ? "Use + Nova seção ou + Nova vestimenta acima para cadastrar itens diretamente neste nível."
+                                : "Crie a primeira seção acima para estruturar o catálogo compartilhado.";
+                            font-size: Tokens.font-sm;
+                            color: Tokens.text-secondary;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Virtualized immediate subsections + garments list (§7.3 / M5)
+                if root.level-rows.length > 0: Rectangle {
+                    vertical-stretch: 1;
+                    border-radius: Tokens.radius-md;
+                    border-width: 1px;
+                    border-color: Tokens.border-subtle;
+                    background: Tokens.bg-surface;
+
+                    ListView {
+                        width: 100%;
+                        height: 100%;
+
+                        for row in root.level-rows: Rectangle {
+                            height: 54px;
+                            background: transparent;
+
+                            if row.is-section: CatalogManageSectionRow {
+                                x: 8px;
+                                y: 3px;
+                                width: max(120px, parent.width - 20px);
+                                item: row;
+                                busy: root.busy;
+                                enter => { root.enter-section(row.id); }
+                                edit => { root.start-edit-section(row.id); }
+                                explain-blocked(t, r) => { root.explain-blocked(t, r); }
+                            }
+
+                            if !row.is-section: CatalogManageGarmentRow {
+                                x: 8px;
+                                y: 3px;
+                                width: max(120px, parent.width - 20px);
+                                item: row;
+                                busy: root.busy;
+                                edit => { root.start-edit-garment(row.id); }
+                                explain-blocked(t, r) => { root.explain-blocked(t, r); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // RIGHT PANE: Transactional Draft Editor (CAT-04, CAT-05, CAT-06, CAT-07, U03, U04)
+        Rectangle {
+            width: 404px;
+            border-radius: Tokens.radius-lg;
+            border-width: 1px;
+            border-color: root.editor-mode == CatalogEditorMode.none
+                ? Tokens.border-default : Tokens.info-border;
+            background: Tokens.bg-subtle;
+
+            if root.editor-mode == CatalogEditorMode.none: VerticalLayout {
+                padding: Tokens.space-6;
+                spacing: Tokens.space-3;
+                alignment: center;
+
+                Text {
+                    text: "Painel de edição em rascunho";
+                    font-size: Tokens.font-lg;
+                    font-weight: 600;
+                    color: Tokens.text-primary;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "Clique em [Editar] em qualquer seção ou vestimenta — ou use + Nova seção / + Nova vestimenta — para alterar nome, ícone Lucide, imagem (≤ 400 KB) ou seção pai em rascunho 100% reversível (CAT-05 / CAT-06).";
+                    font-size: Tokens.font-sm;
+                    color: Tokens.text-secondary;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.editor-mode != CatalogEditorMode.none: VerticalLayout {
+                padding: Tokens.space-2;
+                spacing: 6px;
+
+                // Fixed Draft Header (always visible at 1280x720)
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    alignment: space-between;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 2px;
+
+                        Text {
+                            text: root.editor-mode == CatalogEditorMode.create_section
+                                || root.editor-mode == CatalogEditorMode.create_garment
+                                ? "[NOVO RASCUNHO · CAT-04]"
+                                : "[EDIÇÃO EM RASCUNHO · CAT-05/06]";
+                            font-size: Tokens.font-xs;
+                            font-weight: 700;
+                            color: Tokens.info-fg;
+                        }
+
+                        Text {
+                            min-width: 0px;
+                            text: root.draft-title;
+                            font-size: Tokens.font-md;
+                            font-weight: 600;
+                            color: Tokens.text-primary;
+                            overflow: elide;
+                        }
+                    }
+
+                    if root.draft-dirty: VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            border-radius: Tokens.radius-sm;
+                            border-width: 1px;
+                            border-color: Tokens.warning-border;
+                            background: Tokens.warning-bg;
+
+                            HorizontalLayout {
+                                padding-left: Tokens.space-2;
+                                padding-right: Tokens.space-2;
+                                padding-top: 2px;
+                                padding-bottom: 2px;
+
+                                Text {
+                                    text: "▲ Alterado";
+                                    font-size: Tokens.font-xs;
+                                    font-weight: 700;
+                                    color: Tokens.warning-fg;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pinned Unsaved Warning on Esc (OUTSIDE scroll so always visible; Descartar is reversible secondary — M1)
+                if root.draft-unsaved-warning: Rectangle {
+                    border-radius: Tokens.radius-sm;
+                    border-width: 1px;
+                    border-color: Tokens.warning-border;
+                    background: Tokens.warning-bg;
+
+                    VerticalLayout {
+                        padding: Tokens.space-2;
+                        spacing: Tokens.space-2;
+
+                        Text {
+                            text: "▲ [AVISO] Há alterações não salvas neste rascunho. Salve ou descarte explicitamente.";
+                            font-size: Tokens.font-xs;
+                            font-weight: 600;
+                            color: Tokens.warning-fg;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: Tokens.space-2;
+                            alignment: end;
+
+                            GButton {
+                                label: "Continuar editando";
+                                accessible-name: "Continuar editando rascunho";
+                                variant: ButtonVariant.ghost;
+                                size: ButtonSize.sm;
+                                clicked => { root.draft-dismiss-unsaved-warning(); }
+                            }
+
+                            GButton {
+                                label: "Descartar";
+                                accessible-name: "Descartar alterações não salvas";
+                                variant: ButtonVariant.secondary;
+                                size: ButtonSize.sm;
+                                clicked => { root.draft-cancel(); }
+                            }
+                        }
+                    }
+                }
+
+                // Pinned Inline Draft Error (OUTSIDE scroll so blocked move/cycle feedback is never off-screen — M1)
+                if root.draft-error != "": Rectangle {
+                    border-radius: Tokens.radius-sm;
+                    border-width: 1px;
+                    border-color: Tokens.danger-border;
+                    background: Tokens.danger-bg;
+
+                    HorizontalLayout {
+                        padding: Tokens.space-2;
+                        spacing: Tokens.space-2;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: "✕ [ERRO] " + root.draft-error;
+                            font-size: Tokens.font-xs;
+                            color: Tokens.danger-fg;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Scrollable Draft Form Body (Name, Representation, Parent Destination)
+                Rectangle {
+                    vertical-stretch: 1;
+                    background: transparent;
+
+                    draft-scroll := ScrollView {
+                        width: 100%;
+                        height: 100%;
+
+                        VerticalLayout {
+                            width: draft-scroll.visible-width;
+                            padding-right: Tokens.space-3;
+                            spacing: Tokens.space-2;
+                            alignment: start;
+
+                            // Name field
+                            VerticalLayout {
+                                spacing: Tokens.space-1;
+                                Text {
+                                    text: "Nome *";
+                                    font-size: Tokens.font-sm;
+                                    font-weight: 600;
+                                    color: Tokens.text-primary;
+                                }
+                                GInput {
+                                    control-height: Tokens.control-sm;
+                                    text <=> root.draft-name;
+                                    placeholder: "Informe o nome do item…";
+                                    accessible-name: "Nome no rascunho do catálogo";
+                                    has-error: root.draft-error != "";
+                                    edited(val) => { root.draft-name-changed(val); }
+                                    accepted => {
+                                        if (!root.busy) {
+                                            root.draft-save();
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Visual Representation Picker (CAT-05: Lucide icons + PNG/JPEG/WebP <= 400 KB)
+                            Rectangle {
+                                border-radius: Tokens.radius-md;
+                                border-width: 1px;
+                                border-color: Tokens.border-default;
+                                background: Tokens.bg-surface;
+
+                                VerticalLayout {
+                                    padding: 6px;
+                                    spacing: 6px;
+
+                                    HorizontalLayout {
+                                        spacing: Tokens.space-2;
+                                        alignment: space-between;
+
+                                        HorizontalLayout {
+                                            spacing: Tokens.space-2;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                CatalogItemIcon {
+                                                    rep-kind: root.draft-rep-kind;
+                                                    icon-name: root.draft-icon-name;
+                                                    custom-image: root.draft-image;
+                                                    is-section: root.editor-mode == CatalogEditorMode.create_section
+                                                        || root.editor-mode == CatalogEditorMode.edit_section;
+                                                    tint: Tokens.text-primary;
+                                                    icon-size: 15px;
+                                                    box-size: 22px;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+
+                                                Text {
+                                                    text: "Representação visual (CAT-05)";
+                                                    font-size: Tokens.font-xs;
+                                                    font-weight: 600;
+                                                    color: Tokens.text-primary;
+                                                }
+                                                Text {
+                                                    min-width: 0px;
+                                                    text: root.draft-rep-label;
+                                                    font-size: Tokens.font-xs;
+                                                    color: Tokens.text-secondary;
+                                                    overflow: elide;
+                                                }
+                                            }
+                                        }
+
+                                        if root.draft-rep-kind != 0: VerticalLayout {
+                                            alignment: center;
+                                            GButton {
+                                                label: "Remover";
+                                                accessible-name: "Remover representação visual do rascunho";
+                                                variant: ButtonVariant.ghost;
+                                                size: ButtonSize.sm;
+                                                clicked => { root.draft-remove-rep(); }
+                                            }
+                                        }
+                                    }
+
+                                    GSegmentedThree {
+                                        option-0: "Padrão";
+                                        option-1: "Ícone Lucide";
+                                        option-2: "Imagem ≤ 400 KB";
+                                        accessible-prefix: "Tipo de representação";
+                                        current-index: root.draft-rep-tab;
+                                        selected(idx) => { root.draft-set-rep-tab(idx); }
+                                    }
+
+                                    // Tab 1: Searchable & expandable free Lucide icon picker (CAT-05)
+                                    if root.draft-rep-tab == 1: VerticalLayout {
+                                        spacing: Tokens.space-2;
+
+                                        GInput {
+                                            control-height: Tokens.control-sm;
+                                            text <=> root.icon-search-query;
+                                            placeholder: "Pesquisar ícones Lucide (ex.: camisa, escudo)…";
+                                            accessible-name: "Pesquisar ícones Lucide";
+                                            edited(val) => { root.icon-search-changed(val); }
+                                        }
+
+                                        if root.icon-options.length == 0: Text {
+                                            text: "Nenhum ícone encontrado para esta consulta.";
+                                            font-size: Tokens.font-xs;
+                                            color: Tokens.text-muted;
+                                        }
+
+                                        for opt in root.icon-options: Rectangle {
+                                            height: 28px;
+                                            border-radius: 4px;
+                                            border-width: opt-focus.has-focus ? 2px : 1px;
+                                            border-color: opt-focus.has-focus ? Tokens.border-focus
+                                                : (opt.selected ? Tokens.info-border : Tokens.border-subtle);
+                                            background: opt.selected ? Tokens.info-bg
+                                                : (opt-touch.has-hover ? Tokens.bg-hover : Tokens.bg-subtle);
+
+                                            accessible-role: button;
+                                            accessible-label: "Selecionar ícone Lucide \{opt.slug}";
+                                            accessible-action-default => { root.draft-select-icon(opt.slug); }
+
+                                            opt-focus := FocusScope {
+                                                key-pressed(event) => {
+                                                    if (event.text == Key.Return || event.text == " ") {
+                                                        root.draft-select-icon(opt.slug);
+                                                        return accept;
+                                                    }
+                                                    return reject;
+                                                }
+                                            }
+
+                                            opt-touch := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    opt-focus.focus();
+                                                    root.draft-select-icon(opt.slug);
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                padding-left: Tokens.space-2;
+                                                padding-right: Tokens.space-2;
+                                                spacing: Tokens.space-2;
+                                                alignment: space-between;
+
+                                                HorizontalLayout {
+                                                    spacing: Tokens.space-2;
+                                                    VerticalLayout {
+                                                        alignment: center;
+                                                        CatalogItemIcon {
+                                                            rep-kind: 1;
+                                                            icon-name: opt.slug;
+                                                            tint: opt.selected ? Tokens.info-fg : Tokens.text-primary;
+                                                            icon-size: 14px;
+                                                            box-size: 18px;
+                                                        }
+                                                    }
+                                                    Text {
+                                                        text: "\{opt.label} (\{opt.slug})";
+                                                        font-size: Tokens.font-xs;
+                                                        font-weight: opt.selected ? 600 : 500;
+                                                        color: opt.selected ? Tokens.info-fg : Tokens.text-primary;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                if opt.selected: Text {
+                                                    text: "● Ativo";
+                                                    font-size: Tokens.font-xs;
+                                                    font-weight: 700;
+                                                    color: Tokens.info-fg;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        if root.icon-has-more: GButton {
+                                            label: "Ampliar resultados (\{root.icon-total-matches} ícones)";
+                                            accessible-name: "Ampliar resultados de ícones Lucide";
+                                            variant: ButtonVariant.ghost;
+                                            size: ButtonSize.sm;
+                                            clicked => { root.icon-expand(); }
+                                        }
+                                    }
+
+                                    // Tab 2: Custom image upload (PNG/JPEG/WebP <= 400 KB, read off-UI-thread)
+                                    if root.draft-rep-tab == 2: VerticalLayout {
+                                        spacing: Tokens.space-2;
+
+                                        Text {
+                                            text: "Formatos aceitos: PNG, JPEG ou WebP de até 400 KB. Alteração fica apenas no rascunho até salvar.";
+                                            font-size: Tokens.font-xs;
+                                            color: Tokens.text-secondary;
+                                            wrap: word-wrap;
+                                        }
+
+                                        HorizontalLayout {
+                                            spacing: Tokens.space-2;
+
+                                            GInput {
+                                                horizontal-stretch: 1;
+                                                control-height: Tokens.control-sm;
+                                                text <=> root.draft-image-path;
+                                                placeholder: "/caminho/para/imagem.png";
+                                                accessible-name: "Caminho do arquivo de imagem do catálogo";
+                                                accepted => {
+                                                    if (!root.busy) {
+                                                        root.draft-load-image();
+                                                    }
+                                                }
+                                            }
+
+                                            GButton {
+                                                label: "Carregar";
+                                                accessible-name: "Carregar imagem para o rascunho";
+                                                variant: ButtonVariant.secondary;
+                                                size: ButtonSize.sm;
+                                                blocked: root.busy;
+                                                blocked-reason: "Aguarde a operação anterior concluir.";
+                                                clicked => { root.draft-load-image(); }
+                                                blocked-clicked(reason) => {
+                                                    root.explain-blocked("Catálogo ocupado", reason);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Parent section hierarchy / Move destination (CAT-06 / U03)
+                            if root.editor-mode == CatalogEditorMode.edit_section
+                                || root.editor-mode == CatalogEditorMode.edit_garment: Rectangle {
+                                border-radius: Tokens.radius-md;
+                                border-width: 1px;
+                                border-color: Tokens.border-default;
+                                background: Tokens.bg-surface;
+
+                                VerticalLayout {
+                                    padding: Tokens.space-2;
+                                    spacing: Tokens.space-2;
+
+                                    HorizontalLayout {
+                                        alignment: space-between;
+                                        spacing: Tokens.space-2;
+
+                                        Text {
+                                            text: "Seção pai (CAT-06)";
+                                            font-size: Tokens.font-xs;
+                                            font-weight: 600;
+                                            color: Tokens.text-primary;
+                                        }
+
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            text: root.draft-parent-label;
+                                            font-size: Tokens.font-xs;
+                                            font-family: "monospace";
+                                            color: Tokens.info-fg;
+                                            horizontal-alignment: right;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    // Pointer drag-and-drop move handle (CAT-06 / U03 / H7)
+                                    drag-handle := Rectangle {
+                                        height: 26px;
+                                        border-radius: 4px;
+                                        border-width: 1px;
+                                        border-color: root.drag-moving ? Tokens.info-fg : Tokens.border-subtle;
+                                        background: root.drag-moving ? Tokens.info-bg : Tokens.bg-subtle;
+
+                                        accessible-role: button;
+                                        accessible-label: "Arrastar item para mover de seção pai";
+
+                                        drag-touch := TouchArea {
+                                            mouse-cursor: root.drag-moving ? grabbing : grab;
+                                            pointer-event(event) => {
+                                                // Handle cancel BEFORE checking left button (Slint sends Cancel with button=Other — H7).
+                                                if (event.kind == PointerEventKind.cancel) {
+                                                    root.drag-moving = false;
+                                                    root.drag-hover-index = -1;
+                                                    return;
+                                                }
+                                                if (event.button != PointerEventButton.left) {
+                                                    return;
+                                                }
+                                                if (event.kind == PointerEventKind.down) {
+                                                    root.drag-moving = true;
+                                                    root.drag-hover-index = -1;
+                                                } else if (event.kind == PointerEventKind.up) {
+                                                    if (root.drag-moving
+                                                        && root.drag-hover-index >= 0
+                                                        && root.drag-hover-index < root.move-destinations.length) {
+                                                        root.draft-select-parent(root.move-destinations[root.drag-hover-index].id);
+                                                    }
+                                                    root.drag-moving = false;
+                                                    root.drag-hover-index = -1;
+                                                }
+                                            }
+                                            moved => {
+                                                if (root.drag-moving) {
+                                                    if (self.mouse-x >= 0px
+                                                        && self.mouse-x <= self.width
+                                                        && self.mouse-y >= 34px) {
+                                                        if (floor((self.mouse-y - 34px) / 32px) < root.move-destinations.length) {
+                                                            root.drag-hover-index = floor((self.mouse-y - 34px) / 32px);
+                                                        } else {
+                                                            root.drag-hover-index = -1;
+                                                        }
+                                                    } else {
+                                                        root.drag-hover-index = -1;
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        HorizontalLayout {
+                                            padding-left: Tokens.space-2;
+                                            padding-right: Tokens.space-2;
+                                            alignment: center;
+
+                                            Text {
+                                                text: root.drag-moving
+                                                    ? "Solte sobre a seção de destino abaixo…"
+                                                    : "⋮⋮ Arraste para um destino abaixo ou selecione por clique/teclado";
+                                                font-size: Tokens.font-xs;
+                                                font-weight: 500;
+                                                color: root.drag-moving ? Tokens.info-fg : Tokens.text-secondary;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        spacing: 2px;
+
+                                        for dest[idx] in root.move-destinations: MoveDestinationRow {
+                                            dest: dest;
+                                            drag-hovered: root.drag-moving && root.drag-hover-index == idx;
+                                            chosen => { root.draft-select-parent(dest.id); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Destination info on Create mode
+                            if root.editor-mode == CatalogEditorMode.create_section
+                                || root.editor-mode == CatalogEditorMode.create_garment: Text {
+                                text: root.editor-mode == CatalogEditorMode.create_garment
+                                    ? "Destino: \{root.draft-parent-label} · Recebe grupo Padrão (PP, P, M, G, GG)."
+                                    : "Destino: \{root.draft-parent-label}.";
+                                font-size: Tokens.font-xs;
+                                color: Tokens.text-secondary;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                // Fixed Footer: Primary Save & Cancel bar (ALWAYS visible without scrolling — CAT-05 / CAT-06)
+                Rectangle {
+                    height: 1px;
+                    background: Tokens.border-subtle;
+                }
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    alignment: end;
+
+                    GButton {
+                        label: "Cancelar";
+                        accessible-name: "Cancelar edição do catálogo";
+                        variant: ButtonVariant.secondary;
+                        size: ButtonSize.sm;
+                        clicked => { root.draft-cancel(); }
+                    }
+
+                    GButton {
+                        label: root.editor-mode == CatalogEditorMode.create_section
+                            || root.editor-mode == CatalogEditorMode.create_garment
+                            ? "Confirmar criação" : "Salvar alterações";
+                        accessible-name: "Salvar alterações do catálogo";
+                        variant: ButtonVariant.primary;
+                        size: ButtonSize.sm;
+                        blocked: root.busy;
+                        blocked-reason: "Aguarde a gravação em curso concluir.";
+                        clicked => { root.draft-save(); }
+                        blocked-clicked(reason) => {
+                            root.explain-blocked("Gravação em curso", reason);
+                        }
+                    }
+                }
+
+                // Fixed Physically Separated Destructive Zone (CAT-07 / U04 — ONLY on existing items)
+                if root.editor-mode == CatalogEditorMode.edit_section
+                    || root.editor-mode == CatalogEditorMode.edit_garment: Rectangle {
+                    border-radius: Tokens.radius-md;
+                    border-width: 1px;
+                    border-color: Tokens.danger-border;
+                    background: Tokens.danger-bg;
+
+                    VerticalLayout {
+                        padding: 6px;
+                        spacing: 4px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: Tokens.space-2;
+
+                            Text {
+                                text: "ZONA DESTRUTIVA (CAT-07)";
+                                font-size: Tokens.font-xs;
+                                font-weight: 700;
+                                color: Tokens.danger-fg;
+                                vertical-alignment: center;
+                            }
+
+                            GButton {
+                                label: "Excluir definitivamente…";
+                                accessible-name: "Excluir definitivamente do catálogo";
+                                variant: ButtonVariant.destructive;
+                                size: ButtonSize.sm;
+                                show-icon: true;
+                                icon: @image-url("../icons/trash.svg");
+                                blocked: root.draft-delete-blocked || root.busy;
+                                blocked-reason: root.busy
+                                    ? "Aguarde a gravação anterior concluir."
+                                    : root.draft-delete-blocked-reason;
+                                clicked => { root.request-delete(); }
+                                blocked-clicked(reason) => {
+                                    root.explain-blocked("Exclusão bloqueada (CAT-07)", reason);
+                                }
+                            }
+                        }
+
+                        if root.draft-delete-blocked: Text {
+                            text: "▲ " + root.draft-delete-blocked-reason;
+                            font-size: Tokens.font-xs;
+                            color: Tokens.danger-fg;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

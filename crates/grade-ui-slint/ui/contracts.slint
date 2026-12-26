@@ -1,5 +1,5 @@
 // ui/contracts.slint
-// UI-01 + UI-02 + UI-03 hexagonal boundary contracts (pure projection + user intent callbacks).
+// UI-01 + UI-02 + UI-03 + UI-04 hexagonal boundary contracts (pure projection + user intent callbacks).
 
 import { ThemeMode, MotionProfile } from "tokens.slint";
 
@@ -85,21 +85,110 @@ export struct ProjectListItem {
     error-detail: string,
 }
 
+export enum CatalogEditorMode {
+    none,
+    create_section,
+    create_garment,
+    edit_section,
+    edit_garment,
+}
+
 export struct DraftSectionItem {
     id: string,
     name: string,
     child-summary: string,
+    // 0 = none, 1 = Lucide icon, 2 = custom image
+    rep-kind: int,
+    icon-name: string,
+    image: image,
 }
 
 export struct DraftGarmentItem {
     id: string,
     name: string,
     selected: bool,
+    rep-kind: int,
+    icon-name: string,
+    image: image,
 }
 
 export struct SelectedGarmentPill {
     id: string,
     name: string,
+}
+
+export struct TreeSearchRow {
+    id: string,
+    label: string,
+    full-path: string,
+    depth: int,
+    is-section: bool,
+    is-selected: bool,
+    is-highlighted: bool,
+    rep-kind: int,
+    icon-name: string,
+    image: image,
+    size-summary: string,
+}
+
+export struct CatalogBreadcrumbItem {
+    // Empty string represents root ("Raiz").
+    id: string,
+    label: string,
+    is-current: bool,
+}
+
+export struct CatalogSectionListItem {
+    id: string,
+    name: string,
+    child-summary: string,
+    rep-kind: int,
+    icon-name: string,
+    image: image,
+    is-editing: bool,
+}
+
+export struct CatalogGarmentListItem {
+    id: string,
+    name: string,
+    groups-summary: string,
+    usage-badge: string,
+    in-use: bool,
+    rep-kind: int,
+    icon-name: string,
+    image: image,
+    is-editing: bool,
+}
+
+export struct CatalogLevelRow {
+    id: string,
+    is-section: bool,
+    name: string,
+    subtitle: string,
+    usage-badge: string,
+    in-use: bool,
+    rep-kind: int,
+    icon-name: string,
+    image: image,
+    is-editing: bool,
+}
+
+export struct CatalogMoveDestination {
+    // Empty string represents root ("Raiz").
+    id: string,
+    label: string,
+    full-path: string,
+    depth: int,
+    selected: bool,
+    is-current: bool,
+    blocked: bool,
+    blocked-reason: string,
+}
+
+export struct LucideIconOption {
+    slug: string,
+    label: string,
+    selected: bool,
 }
 
 export global AppBridge {
@@ -156,6 +245,54 @@ export global AppBridge {
     in-out property <bool> delete-project-dialog-open: false;
     in-out property <string> delete-project-target-name: "";
     in-out property <string> delete-project-error: "";
+
+    // Shared Catalog & GTreeSearchSelect state (UI-04: CAT-01–07, U02–U04; CAT-08 dispensed)
+    in-out property <bool> catalog-tree-search-open: false;
+    in-out property <string> catalog-tree-search-query: "";
+    in-out property <[TreeSearchRow]> catalog-tree-search-rows: [];
+    in-out property <string> catalog-tree-search-selected-id: "";
+    in-out property <string> catalog-tree-search-selected-label: "";
+    in-out property <string> catalog-tree-search-highlighted-id: "";
+    in-out property <string> catalog-tree-search-highlighted-path: "";
+    in-out property <int> catalog-tree-search-highlighted-index: -1;
+    in-out property <int> catalog-tree-search-highlighted-y-px: 0;
+
+    in-out property <[CatalogBreadcrumbItem]> catalog-breadcrumbs: [];
+    in-out property <string> catalog-full-path-label: "Raiz";
+    in-out property <string> catalog-current-level-title: "Seções na raiz do catálogo";
+    in-out property <string> catalog-level-summary: "0 seções · 0 vestimentas imediatas";
+    in-out property <bool> catalog-can-go-back: false;
+    in-out property <[CatalogSectionListItem]> catalog-level-sections: [];
+    in-out property <[CatalogGarmentListItem]> catalog-level-garments: [];
+    in-out property <[CatalogLevelRow]> catalog-level-rows: [];
+
+    in-out property <CatalogEditorMode> catalog-editor-mode: CatalogEditorMode.none;
+    in-out property <string> catalog-draft-title: "";
+    in-out property <string> catalog-draft-name: "";
+    in-out property <bool> catalog-draft-dirty: false;
+    in-out property <bool> catalog-draft-unsaved-warning: false;
+    in-out property <string> catalog-draft-error: "";
+    // 0 = Sem ícone, 1 = Ícone Lucide, 2 = Imagem <= 400 KB
+    in-out property <int> catalog-draft-rep-tab: 0;
+    in-out property <int> catalog-draft-rep-kind: 0;
+    in-out property <string> catalog-draft-rep-label: "Padrão do catálogo (sem ícone personalizado)";
+    in-out property <string> catalog-draft-icon-name: "";
+    in-out property <image> catalog-draft-image;
+    in-out property <string> catalog-draft-image-path: "";
+    in-out property <string> catalog-icon-search-query: "";
+    in-out property <[LucideIconOption]> catalog-icon-options: [];
+    in-out property <bool> catalog-icon-has-more: false;
+    in-out property <int> catalog-icon-total-matches: 0;
+    in-out property <string> catalog-draft-parent-label: "Raiz";
+    in-out property <[CatalogMoveDestination]> catalog-move-destinations: [];
+    in-out property <bool> catalog-draft-delete-blocked: false;
+    in-out property <string> catalog-draft-delete-blocked-reason: "";
+
+    in-out property <bool> catalog-delete-dialog-open: false;
+    in-out property <string> catalog-delete-target-kind: "";
+    in-out property <string> catalog-delete-target-name: "";
+    in-out property <string> catalog-delete-scope-summary: "";
+    in-out property <string> catalog-delete-error: "";
 
     // Editor & Diagnostics state (UI-02: PLG-01, PLG-04, LOT-04)
     in-out property <UiEditorKind> selected-editor: UiEditorKind.tracedraw;
@@ -238,4 +375,38 @@ export global AppBridge {
     callback request-open-delete-project-dialog(string, string);
     callback request-close-delete-project-dialog();
     callback request-confirm-delete-project();
+
+    // Intent callbacks handled in Rust (`workspace_vm.rs` + `catalog_vm.rs` — UI-04)
+    callback request-catalog-tree-search-open();
+    callback request-catalog-tree-search-close();
+    callback request-catalog-tree-search-query(string);
+    callback request-catalog-tree-search-clear();
+    callback request-catalog-tree-search-move(int);
+    callback request-catalog-tree-search-confirm-highlighted();
+    callback request-catalog-tree-search-select(string);
+
+    callback request-catalog-enter-section(string);
+    callback request-catalog-go-back();
+    callback request-catalog-jump-breadcrumb(string);
+    callback request-catalog-start-create-section();
+    callback request-catalog-start-create-garment();
+    callback request-catalog-start-edit-section(string);
+    callback request-catalog-start-edit-garment(string);
+
+    callback request-catalog-draft-name-changed(string);
+    callback request-catalog-draft-set-rep-tab(int);
+    callback request-catalog-icon-search(string);
+    callback request-catalog-icon-expand();
+    callback request-catalog-draft-select-icon(string);
+    callback request-catalog-draft-load-image();
+    callback request-catalog-draft-remove-rep();
+    callback request-catalog-draft-select-parent(string);
+    callback request-catalog-draft-save();
+    callback request-catalog-draft-cancel();
+    callback request-catalog-draft-escape();
+    callback request-catalog-draft-dismiss-unsaved-warning();
+
+    callback request-catalog-request-delete();
+    callback request-catalog-cancel-delete();
+    callback request-catalog-confirm-delete();
 }

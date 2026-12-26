@@ -291,4 +291,79 @@ fn software_renderer_verifies_all_six_theme_combinations_about_slint_contrast_an
     assert_ne!(projects_light, delete_light);
     assert_ne!(rename_light, delete_light);
     bridge.invoke_request_close_delete_project_dialog();
+
+    // 6. UI-04 CatalogView, GTreeSearchSelect dropdown, transactional draft panel, and
+    // CatalogDeleteDialog (GHoldConfirmButton) parity on the real CPU software renderer.
+    bridge.invoke_request_open_utility(UtilityView::Catalog);
+    tokens.set_theme_mode(ThemeMode::Light);
+    let catalog_light = render_frame(1280, 720);
+    assert_eq!(
+        pixel_at(&catalog_light, 1280, 1268, 678),
+        (0xff, 0xff, 0xff),
+        "CatalogView outer margin must render bg-surface (#ffffff) in Light mode"
+    );
+
+    tokens.set_theme_mode(ThemeMode::Dark);
+    let catalog_dark = render_frame(1280, 720);
+    assert_eq!(
+        pixel_at(&catalog_dark, 1280, 1268, 678),
+        (0x11, 0x11, 0x13),
+        "CatalogView outer margin must render bg-surface (#111113) in Dark mode"
+    );
+    assert_ne!(catalog_light, catalog_dark);
+
+    // Open GTreeSearchSelect dropdown -> must change rendered frame cleanly in both themes.
+    bridge.invoke_request_catalog_tree_search_open();
+    let catalog_search_dark = render_frame(1280, 720);
+    assert_ne!(catalog_dark, catalog_search_dark);
+    tokens.set_theme_mode(ThemeMode::Light);
+    let catalog_search_light = render_frame(1280, 720);
+    assert_ne!(catalog_light, catalog_search_light);
+    bridge.invoke_request_catalog_tree_search_close();
+
+    // Open transactional draft panel (Create Section + Lucide icon tab) -> distinct rendered state.
+    bridge.invoke_request_catalog_start_create_section();
+    bridge.invoke_request_catalog_draft_set_rep_tab(1);
+    let catalog_draft_light = render_frame(1280, 720);
+    assert_ne!(catalog_light, catalog_draft_light);
+    tokens.set_theme_mode(ThemeMode::Dark);
+    let catalog_draft_dark = render_frame(1280, 720);
+    assert_ne!(catalog_dark, catalog_draft_dark);
+    bridge.invoke_request_catalog_draft_cancel();
+
+    // Open CatalogDeleteDialog (GHoldConfirmButton) -> elevated modal surface renders cleanly
+    // and GHoldConfirmButton text has crisp high contrast in both Light and Dark themes (H2).
+    bridge.set_catalog_delete_target_kind("seção".into());
+    bridge.set_catalog_delete_target_name("Seção Vazia".into());
+    bridge.set_catalog_delete_scope_summary(
+        "A seção vazia será removida permanentemente do catálogo compartilhado.".into(),
+    );
+    bridge.set_catalog_delete_dialog_open(true);
+    let cat_del_dark = render_frame(1280, 720);
+    assert_ne!(catalog_dark, cat_del_dark);
+    assert_eq!(
+        pixel_at(&cat_del_dark, 1280, 640, 200),
+        (0x18, 0x18, 0x1b),
+        "CatalogDeleteDialog card must render Tokens.bg-elevated (#18181b) in Dark mode"
+    );
+    tokens.set_theme_mode(ThemeMode::Light);
+    let cat_del_light = render_frame(1280, 720);
+    assert_eq!(
+        pixel_at(&cat_del_light, 1280, 640, 200),
+        (0xff, 0xff, 0xff),
+        "CatalogDeleteDialog card must render Tokens.bg-elevated (#ffffff) in Light mode"
+    );
+    // Verify Destructive Zone + EditSection mode also render cleanly on software renderer.
+    bridge.invoke_request_catalog_cancel_delete();
+    bridge.set_catalog_editor_mode(grade_ui_slint::CatalogEditorMode::EditSection);
+    bridge.set_catalog_draft_title("Seção: Esportiva".into());
+    bridge.set_catalog_draft_delete_blocked(true);
+    bridge
+        .set_catalog_draft_delete_blocked_reason("Bloqueado: esta seção possui 1 subseção.".into());
+    let cat_edit_light = render_frame(1280, 720);
+    assert_ne!(catalog_light, cat_edit_light);
+    tokens.set_theme_mode(ThemeMode::Dark);
+    let cat_edit_dark = render_frame(1280, 720);
+    assert_ne!(catalog_dark, cat_edit_dark);
+    bridge.invoke_request_catalog_draft_cancel();
 }

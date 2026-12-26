@@ -1,0 +1,207 @@
+// ui/primitives/g_hold_confirm_button.slint
+// KokonutUI-inspired Hold-to-Confirm destructive button (§3.5, CAT-07, REC-01):
+// - Pointer: press and hold across `hold-duration-ms` (crisp 4px bottom progress bar over
+//   uniform high-contrast Tokens.danger-bg — zero Light/Dark contrast inversion).
+//   Releasing early, dragging outside bounds, pointer cancel (PointerEventKind.cancel),
+//   blur, Escape, or becoming blocked immediately aborts the hold without confirming.
+// - Keyboard: 1st Enter/Space arms the control (solid Tokens.danger-solid + #fafafa text),
+//   2nd Enter/Space confirms. Escape or focus loss disarms safely.
+
+import { Tokens } from "../tokens.slint";
+
+export component GHoldConfirmButton inherits Rectangle {
+    in property <string> label: "Sim, tenho certeza";
+    in property <string> armed-label: "Confirmar (Enter)";
+    in property <string> accessible-name: root.label;
+    in property <bool> blocked: false;
+    in property <string> blocked-reason: "";
+    in property <int> hold-duration-ms: 600;
+
+    out property <bool> has-focus: focus-scope.has-focus;
+    out property <bool> keyboard-armed: false;
+    out property <string> interaction-hint: "";
+
+    property <bool> pointer-holding: false;
+    property <int> elapsed-ms: 0;
+    property <float> fill-ratio: root.pointer-holding
+        ? min(1.0, root.elapsed-ms / max(1, root.hold-duration-ms))
+        : (root.keyboard-armed ? 1.0 : 0.0);
+
+    forward-focus: focus-scope;
+
+    callback confirmed();
+    callback blocked-clicked(string);
+
+    height: Tokens.control-lg;
+    min-width: 204px;
+    border-radius: Tokens.radius-sm;
+    border-width: focus-scope.has-focus ? 2px : 1px;
+    border-color: focus-scope.has-focus ? Tokens.border-focus
+        : (root.blocked ? Tokens.border-subtle : Tokens.danger-solid);
+    background: root.blocked ? Tokens.bg-subtle
+        : (root.keyboard-armed ? Tokens.danger-solid
+            : (touch.has-hover ? Tokens.danger-bg : Tokens.bg-surface));
+    clip: true;
+
+    changed blocked => {
+        if (root.blocked) {
+            root.pointer-holding = false;
+            root.elapsed-ms = 0;
+            root.keyboard-armed = false;
+        }
+    }
+
+    accessible-role: button;
+    accessible-label: root.accessible-name;
+    accessible-description: root.blocked ? root.blocked-reason
+        : "Mantenha pressionado para confirmar ou pressione Enter duas vezes.";
+    accessible-action-default => {
+        if (root.blocked) {
+            root.interaction-hint = root.blocked-reason;
+            root.blocked-clicked(root.blocked-reason);
+        } else if (root.keyboard-armed) {
+            root.keyboard-armed = false;
+            root.pointer-holding = false;
+            root.elapsed-ms = 0;
+            root.interaction-hint = "";
+            root.confirmed();
+        } else {
+            root.pointer-holding = false;
+            root.elapsed-ms = 0;
+            root.keyboard-armed = true;
+            root.interaction-hint = "Armado: pressione Enter novamente para efetivar.";
+        }
+    }
+
+    hold-timer := Timer {
+        interval: 16ms;
+        running: root.pointer-holding && !root.blocked;
+        triggered => {
+            root.elapsed-ms += 16;
+            if (root.elapsed-ms >= root.hold-duration-ms) {
+                root.pointer-holding = false;
+                root.elapsed-ms = 0;
+                root.keyboard-armed = false;
+                root.interaction-hint = "";
+                root.confirmed();
+            }
+        }
+    }
+
+    focus-scope := FocusScope {
+        changed has-focus => {
+            if (!self.has-focus) {
+                if (root.pointer-holding) {
+                    root.pointer-holding = false;
+                    root.elapsed-ms = 0;
+                }
+                if (root.keyboard-armed) {
+                    root.keyboard-armed = false;
+                    root.interaction-hint = "";
+                }
+            }
+        }
+
+        key-pressed(event) => {
+            if (event.text == Key.Escape && (root.keyboard-armed || root.pointer-holding)) {
+                root.keyboard-armed = false;
+                root.pointer-holding = false;
+                root.elapsed-ms = 0;
+                root.interaction-hint = "";
+                return accept;
+            }
+            if (event.text == Key.Return || event.text == " ") {
+                if (root.blocked) {
+                    root.interaction-hint = root.blocked-reason;
+                    root.blocked-clicked(root.blocked-reason);
+                } else if (root.keyboard-armed) {
+                    root.keyboard-armed = false;
+                    root.pointer-holding = false;
+                    root.elapsed-ms = 0;
+                    root.interaction-hint = "";
+                    root.confirmed();
+                } else {
+                    root.pointer-holding = false;
+                    root.elapsed-ms = 0;
+                    root.keyboard-armed = true;
+                    root.interaction-hint = "Armado: pressione Enter novamente para efetivar.";
+                }
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: root.blocked ? not-allowed : pointer;
+        pointer-event(event) => {
+            // Slint always emits PointerEventKind.cancel with PointerEventButton.other —
+            // MUST check cancel BEFORE filtering by left button (C1).
+            if (event.kind == PointerEventKind.cancel) {
+                if (root.pointer-holding) {
+                    root.pointer-holding = false;
+                    root.elapsed-ms = 0;
+                    root.interaction-hint = "Confirmação interrompida. Segure novamente ou confirme com 2× Enter.";
+                }
+                return;
+            }
+            if (event.button != PointerEventButton.left) {
+                return;
+            }
+            if (event.kind == PointerEventKind.down) {
+                focus-scope.focus();
+                if (root.blocked) {
+                    root.interaction-hint = root.blocked-reason;
+                    root.blocked-clicked(root.blocked-reason);
+                    return;
+                }
+                root.keyboard-armed = false;
+                root.elapsed-ms = 0;
+                root.pointer-holding = true;
+                root.interaction-hint = "Continue segurando para confirmar…";
+            } else if (event.kind == PointerEventKind.up) {
+                if (root.pointer-holding) {
+                    root.pointer-holding = false;
+                    root.elapsed-ms = 0;
+                    root.interaction-hint = "Segure até completar a barra ou confirme com 2× Enter.";
+                }
+            }
+        }
+
+        moved => {
+            if (root.pointer-holding
+                && (self.mouse-x < 0px || self.mouse-x > self.width
+                    || self.mouse-y < 0px || self.mouse-y > self.height)) {
+                root.pointer-holding = false;
+                root.elapsed-ms = 0;
+                root.interaction-hint = "Ponteiro saiu do botão — confirmação cancelada.";
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        spacing: Tokens.space-2;
+        alignment: center;
+
+        Text {
+            text: root.pointer-holding ? "Segurando…"
+                : (root.keyboard-armed ? root.armed-label : root.label);
+            font-size: Tokens.font-sm;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: root.blocked ? Tokens.text-muted
+                : (root.keyboard-armed ? #fafafa : Tokens.danger-fg);
+        }
+    }
+
+    // Crisp 4px bottom progress bar during pointer hold (high contrast in both Light & Dark — H2)
+    if root.pointer-holding: Rectangle {
+        x: 0px;
+        y: parent.height - 4px;
+        width: parent.width * root.fill-ratio;
+        height: 4px;
+        background: Tokens.danger-solid;
+    }
+}
